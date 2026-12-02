@@ -1,0 +1,372 @@
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import path from "node:path";
+import { TroperoError, toTroperoError, type SessionId } from "@tropero/core";
+import { loadRoster, resolveRosterDirs } from "@tropero/definitions";
+import type { HostAdapter } from "@tropero/host";
+import { Ledger } from "@tropero/ledger";
+import { createMcpHandler } from "@tropero/mcp";
+import { Orchestrator, type OrchestratorOptions, type QuestionView } from "@tropero/orchestrator";
+import { Rooms } from "@tropero/rooms";
+import { Runtime } from "@tropero/runtime";
+
+export const DEFAULT_PORT = 6810;
+const LEASE_KEY = "daemon";
+const LEASE_TTL_MS = 30_000;
+/** Thân của một lời gọi điều khiển không bao giờ cần lớn hơn chừng này. */
+const CONTROL_BODY_MAX = 1024 * 1024;
+const WATCHDOG_MS = 60_000;
+const DEFAULT_MAX_RSS_MB = 1536;
+
+export interface DaemonOptions {
+  /** Thư mục dữ liệu: sổ cái `ledger.db` và `daemon.json`. */
+  home: string;
+  host: HostAdapter;
+  /** Cổng của MCP và API điều khiển. `0`: để hệ điều hành chọn (chỉ dùng cho kiểm thử). */
+  port?: number;
+  log?: (line: string) => void;
+  orchestrator?: Pick<OrchestratorOptions, "onUnsupported" | "limits" | "coalesceMs" | "sweepMs" | "debounceMs" | "retentionMs">;
+  outbox?: { deliverTimeoutMs?: number; resendGraceMs?: number; confirmGraceMs?: number };
+  /** `false`: agent chạy với cấu hình của máy thay vì trong room. Mặc định: room ở `<home>/rooms`. */
+  rooms?: Rooms | false;
+  /**
+   * Lệnh shell chạy mỗi khi một câu hỏi cần người trả lời, ví dụ để bắn thông báo ra màn hình.
+   * Chi tiết nằm trong biến môi trường `TROPERO_AGENT`, `TROPERO_OWNER`, `TROPERO_TITLE`, `TROPERO_QUESTION`, `TROPERO_WAITING_SECONDS`.
+   */
+  notifyCommand?: string | null;
+  /** Bộ nhớ thường trú vượt mức này thì tiến trình tự dừng có trật tự, để bộ giám sát khởi động lại thay vì bị hệ điều hành giết. */
+  maxRssMb?: number;
+  /** Tiến trình không nên chạy tiếp (mất lease, quá bộ nhớ). Người gọi đóng daemon và thoát với mã lỗi. */
+  onFatal?: (reason: string) => void;
+}
+
+/** Nội dung `<home>/daemon.json`: cách CLI tìm và xác thực với daemon đang chạy. */
+export interface DaemonInfo {
+  pid: number;
+  port: number;
+  adminToken: string;
+  startedAt: number;
+}
+
+export interface Daemon {
+  info: DaemonInfo;
+  ledger: Ledger;
+  orchestrator: Orchestrator;
+  close(): Promise<void>;
+}
+
+export interface StatusReport {
+  pid: number;
+  host: { name: string; version: string | null; connected: boolean };
+  sessions: Array<{ handle: string | null; role: string; definition: string | null; provider: string; owner: string | null; state: string; hostSessionId: string }>;
+  openRequests: number;
+  unconfirmedMessages: number;
+  uptimeMs: number;
+  memory: { rssMb: number; heapUsedMb: number };
+  /** Câu hỏi đang mở, cũ trước. `needsHuman`: đã leo tới người. */
+  questions: QuestionView[];
+  /** Số đo nội bộ: kích thước các bảng trong bộ nhớ, số dòng sổ cái, thời gian một vòng xử lý. */
+  counters: Record<string, number>;
+}
+
+const infoFile = (home: string) => path.join(home, "daemon.json");
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** Mỗi sổ cái chỉ có một daemon. Lease của tiến trình đã chết thì được lấy lại ngay. */
+function acquireDaemonLease(ledger: Ledger, holder: string): void {
+  if (ledger.acquireLease(LEASE_KEY, holder, LEASE_TTL_MS)) return;
+  const current = ledger.leaseHolder(LEASE_KEY);
+  const pid = Number(current?.split(":")[1]);
+  if (current && Number.isInteger(pid) && !pidAlive(pid) && ledger.releaseLease(LEASE_KEY, current) && ledger.acquireLease(LEASE_KEY, holder, LEASE_TTL_MS)) {
+    return;
+  }
+  throw new TroperoError({
+    category: "invalid_request",
+    operation: "daemon.start",
+    message: `Another tropero daemon is already running on this home (${current ?? "unknown holder"}).`,
+    nextAction: "Stop it first, or use a different TROPERO_HOME.",
+  });
+}
+
+async function readBody(req: http.IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length;
+    if (size > CONTROL_BODY_MAX) {
+      throw new TroperoError({ category: "invalid_request", operation: "control.body", message: `The request body is larger than ${CONTROL_BODY_MAX} bytes.` });
+    }
+    chunks.push(chunk as Buffer);
+  }
+  const text = Buffer.concat(chunks).toString("utf8");
+  return text === "" ? {} : JSON.parse(text);
+}
+
+const megabytes = (bytes: number) => Math.round(bytes / 1024 / 1024);
+
+const describeWait = (ms: number) => (ms < 90_000 ? `${Math.round(ms / 1000)}s` : ms < 90 * 60_000 ? `${Math.round(ms / 60_000)}m` : `${Math.round(ms / 3_600_000)}h`);
+
+/**
+ * Tiến trình tropero: nối sổ cái với host, chạy bộ điều phối, và mở một cổng HTTP cục bộ cho
+ * `/mcp` (agent gọi tool) và `/control/*` (CLI điều khiển).
+ */
+export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
+  const log = options.log ?? (() => {});
+  mkdirSync(options.home, { recursive: true });
+  const ledger = Ledger.open(path.join(options.home, "ledger.db"));
+  const holder = `pid:${process.pid}:${randomBytes(4).toString("hex")}`;
+  try {
+    acquireDaemonLease(ledger, holder);
+  } catch (error) {
+    ledger.close();
+    throw error;
+  }
+
+  const adminToken = randomBytes(32).toString("base64url");
+  const onError = (error: unknown) => log(`error: ${error instanceof Error ? error.message : String(error)}`);
+  const closers: Array<() => void | Promise<void>> = [() => ledger.close(), () => void ledger.releaseLease(LEASE_KEY, holder)];
+  const unwind = async () => {
+    for (const close of closers.splice(0).reverse()) await Promise.resolve(close()).catch(onError);
+  };
+
+  try {
+    const server = http.createServer();
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(options.port ?? DEFAULT_PORT, "127.0.0.1", resolve);
+    });
+    closers.push(
+      () =>
+        new Promise<void>((resolve) => {
+          server.closeAllConnections();
+          server.close(() => resolve());
+        }),
+    );
+    const port = (server.address() as AddressInfo).port;
+    // URL của MCP nằm trong cấu hình của mọi phiên đã tạo: đổi cổng thì phiên cũ mất tool.
+    const previousPort = ledger.getConfig("daemon.port");
+    if (previousPort && previousPort !== String(port)) {
+      log(`warning: the port changed from ${previousPort} to ${port}; sessions created earlier can no longer reach their tools`);
+    }
+    ledger.setConfig("daemon.port", String(port));
+
+    const rooms = options.rooms === false ? null : (options.rooms ?? new Rooms({ home: options.home }));
+    if (!rooms) log("rooms are off: agents run with this machine's own agent configuration");
+    for (const room of (await rooms?.all()) ?? []) {
+      log(`room ${room.provider}: ${room.dir} (login: ${room.login})`);
+      if (room.login === "missing") for (const note of room.notes) log(`warning: ${note}`);
+    }
+
+    const runtime = new Runtime({ host: options.host, ledger, onError, ...(options.outbox ? { outbox: options.outbox } : {}) });
+    const orchestrator = new Orchestrator({
+      host: options.host,
+      ledger,
+      outbox: runtime.outbox,
+      rosterFor: (cwd) => loadRoster(resolveRosterDirs({ cwd, home: options.home }).dirs),
+      mcpUrl: `http://127.0.0.1:${port}/mcp`,
+      ...(rooms ? { sessionDefaults: (provider: string) => rooms.launchFor(provider) } : {}),
+      onError,
+      onNeedsHuman: (question) => needsHuman(question),
+      ...options.orchestrator,
+    });
+
+    /** Một câu hỏi không còn cấp nào bên dưới xử lý: ghi ra log và chạy lệnh thông báo của người dùng, nếu có. */
+    const needsHuman = (question: QuestionView): void => {
+      const text = question.question.replaceAll(/\s+/g, " ").slice(0, 200);
+      log(
+        `needs you: ${question.agent} has waited ${describeWait(question.waitingMs)} for an answer${question.owner ? ` from ${question.owner}` : ""}: ${text} ` +
+          `(answer with: tropero answer ${question.agent} "<your answer>")`,
+      );
+      if (!options.notifyCommand) return;
+      try {
+        const child = spawn("sh", ["-c", options.notifyCommand], {
+          stdio: "ignore",
+          timeout: 30_000,
+          env: {
+            ...process.env,
+            TROPERO_EVENT: "question",
+            TROPERO_AGENT: question.agent,
+            TROPERO_OWNER: question.owner ?? "",
+            TROPERO_TITLE: question.title,
+            TROPERO_QUESTION: question.question,
+            TROPERO_WAITING_SECONDS: String(Math.round(question.waitingMs / 1000)),
+          },
+        });
+        child.on("error", (error) => log(`warning: the notify command could not run: ${error.message}`));
+        child.unref();
+      } catch (error) {
+        log(`warning: the notify command could not run: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    };
+    const startedAt = Date.now();
+
+    const mcp = createMcpHandler({ resolveToken: (token) => ledger.resolveToken(token), surface: orchestrator });
+    const status = (): StatusReport => {
+      const handleOf = (id: SessionId | null) => (id ? (ledger.getSession(id)?.handle ?? id) : null);
+      return {
+        pid: process.pid,
+        host: { name: options.host.info().host, version: options.host.info().version, connected: options.host.isConnected() },
+        sessions: ledger.listOpenSessions().map((session) => {
+          const request = ledger.latestRequestFor(session.id);
+          return {
+            handle: session.handle,
+            role: session.role,
+            definition: session.definition,
+            provider: session.provider,
+            owner: handleOf(ledger.ownerOf(session.id)),
+            state:
+              session.attention ??
+              (ledger.openQuestion(session.id) ? "blocked" : request ? (request.state === "accepted" ? "working" : "settling") : session.observedStatus),
+            hostSessionId: session.hostSessionId,
+          };
+        }),
+        openRequests: ledger.openRequests().length,
+        unconfirmedMessages: ledger.unconfirmedMessages().length,
+        uptimeMs: Date.now() - startedAt,
+        memory: { rssMb: megabytes(process.memoryUsage.rss()), heapUsedMb: megabytes(process.memoryUsage().heapUsed) },
+        questions: orchestrator.openQuestions(),
+        counters: {
+          ...orchestrator.stats(),
+          ...Object.fromEntries(Object.entries(options.host.diagnostics?.() ?? {}).map(([key, value]) => [`host.${key}`, value])),
+          ...Object.fromEntries(Object.entries(ledger.counts()).map(([key, value]) => [`ledger.${key}`, value])),
+        },
+      };
+    };
+    const control = async (req: http.IncomingMessage, res: http.ServerResponse, route: string): Promise<void> => {
+      const send = (code: number, body: unknown) => {
+        res.writeHead(code, { "content-type": "application/json" });
+        res.end(JSON.stringify(body));
+      };
+      if (req.headers.authorization !== `Bearer ${adminToken}`) return send(401, { error: { message: "Missing or wrong admin token." } });
+      try {
+        if (req.method === "GET" && route === "status") return send(200, status());
+        if (req.method === "POST" && route === "lead") {
+          const body = (await readBody(req)) as { provider?: unknown; cwd?: unknown; prompt?: unknown; title?: unknown };
+          if (typeof body.provider !== "string" || typeof body.cwd !== "string") {
+            throw new TroperoError({ category: "invalid_request", operation: "control.lead", message: '"provider" and "cwd" are required.' });
+          }
+          const lead = await orchestrator.createLead({
+            provider: body.provider,
+            cwd: body.cwd,
+            ...(typeof body.prompt === "string" && body.prompt !== "" ? { prompt: body.prompt } : {}),
+            ...(typeof body.title === "string" && body.title !== "" ? { title: body.title } : {}),
+          });
+          log(`lead ${lead.handle} created on ${lead.provider} (${lead.hostSessionId})`);
+          return send(200, { handle: lead.handle, id: lead.id, hostSessionId: lead.hostSessionId, provider: lead.provider, cwd: lead.cwd });
+        }
+        if (req.method === "POST" && route === "answer") {
+          const body = (await readBody(req)) as { agent?: unknown; answer?: unknown };
+          if (typeof body.agent !== "string" || typeof body.answer !== "string" || body.answer.trim() === "") {
+            throw new TroperoError({ category: "invalid_request", operation: "control.answer", message: '"agent" and a non-empty "answer" are required.' });
+          }
+          const answered = await orchestrator.answerAsUser({ agent: body.agent, answer: body.answer });
+          log(`the user answered the question of ${answered.handle}`);
+          return send(200, answered);
+        }
+        return send(404, { error: { message: `No such control route: ${req.method} ${route}.` } });
+      } catch (error) {
+        const failure = toTroperoError(error, `control.${route}`);
+        return send(failure.category === "internal_failure" ? 500 : 400, { error: failure.toJSON() });
+      }
+    };
+    server.on("request", (req, res) => {
+      const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
+      if (pathname === "/mcp") return void mcp(req, res);
+      if (pathname.startsWith("/control/")) return void control(req, res, pathname.slice("/control/".length));
+      res.writeHead(404).end();
+    });
+
+    let fatal = false;
+    const giveUp = (reason: string) => {
+      if (fatal) return;
+      fatal = true;
+      log(`error: ${reason}`);
+      options.onFatal?.(reason);
+    };
+    const renew = setInterval(() => {
+      // Mất lease nghĩa là một daemon khác đang ghi cùng sổ cái: chạy tiếp sẽ giao tin trùng.
+      try {
+        if (!ledger.acquireLease(LEASE_KEY, holder, LEASE_TTL_MS)) giveUp("lost the daemon lease to another process");
+      } catch (error) {
+        log(`error: could not renew the daemon lease: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }, LEASE_TTL_MS / 3);
+    renew.unref();
+    closers.push(() => clearInterval(renew));
+
+    const maxRssMb = options.maxRssMb ?? DEFAULT_MAX_RSS_MB;
+    const watchdog = setInterval(() => {
+      const rssMb = megabytes(process.memoryUsage.rss());
+      if (rssMb > maxRssMb) giveUp(`memory use is ${rssMb} MB, over the ${maxRssMb} MB limit; stopping so the supervisor can restart a clean process`);
+    }, WATCHDOG_MS);
+    watchdog.unref();
+    closers.push(() => clearInterval(watchdog));
+
+    await runtime.start();
+    orchestrator.start();
+    closers.push(() => {
+      orchestrator.stop();
+      runtime.stop();
+    });
+
+    const info: DaemonInfo = { pid: process.pid, port, adminToken, startedAt: Date.now() };
+    writeFileSync(infoFile(options.home), `${JSON.stringify(info, null, 2)}\n`, { mode: 0o600 });
+    closers.push(() => rmSync(infoFile(options.home), { force: true }));
+    log(`listening on http://127.0.0.1:${port} (host ${options.host.info().host} ${options.host.info().version ?? "unknown"})`);
+
+    return { info, ledger, orchestrator, close: unwind };
+  } catch (error) {
+    await unwind();
+    throw error;
+  }
+}
+
+/** Đọc `daemon.json` và kiểm tra tiến trình còn sống. */
+export function readDaemonInfo(home: string): DaemonInfo {
+  let info: DaemonInfo;
+  try {
+    info = JSON.parse(readFileSync(infoFile(home), "utf8")) as DaemonInfo;
+  } catch {
+    info = { pid: 0, port: 0, adminToken: "", startedAt: 0 };
+  }
+  if (!info.pid || !pidAlive(info.pid)) {
+    throw new TroperoError({
+      category: "host_unavailable",
+      operation: "daemon.connect",
+      message: "The tropero daemon is not running.",
+      nextAction: 'Start it with "tropero serve".',
+    });
+  }
+  return info;
+}
+
+/** Gọi API điều khiển của daemon đang chạy. */
+export async function controlRequest<T>(home: string, method: "GET" | "POST", route: string, body?: unknown): Promise<T> {
+  const info = readDaemonInfo(home);
+  const response = await fetch(`http://127.0.0.1:${info.port}/control/${route}`, {
+    method,
+    headers: { authorization: `Bearer ${info.adminToken}`, "content-type": "application/json" },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const payload = (await response.json()) as { error?: { message?: string; category?: string; nextAction?: string | null } };
+  if (!response.ok) {
+    throw new TroperoError({
+      category: (payload.error?.category as "invalid_request" | undefined) ?? "internal_failure",
+      operation: `control.${route}`,
+      message: payload.error?.message ?? `The daemon answered ${response.status}.`,
+      ...(payload.error?.nextAction ? { nextAction: payload.error.nextAction } : {}),
+    });
+  }
+  return payload as T;
+}

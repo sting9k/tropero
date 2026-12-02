@@ -1,0 +1,1479 @@
+import assert from "node:assert/strict";
+import { afterEach, describe, it } from "node:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { TroperoError, isTroperoError, newRequestId, requestMarker, sleep, type SessionId } from "@tropero/core";
+import type { AgentDefinition, Roster } from "@tropero/definitions";
+import { FakeHost } from "@tropero/host";
+import { Ledger, type SessionRow } from "@tropero/ledger";
+import { MCP_SERVER_NAME, Orchestrator, UPDATES_KIND, type OrchestratorOptions, type QuestionView } from "@tropero/orchestrator";
+import { Runtime, createTrackedSession } from "@tropero/runtime";
+
+// Dừng mọi bộ hẹn giờ sau mỗi ca, để tiến trình kiểm thử thoát ngay khi xong.
+const worlds: Array<() => void> = [];
+afterEach(() => {
+  for (const stop of worlds.splice(0)) stop();
+});
+
+const reply = (word: string) => `Reply with exactly ${word} and nothing else.`;
+const busy = (word: string, ms: number) => `[[sleep:${ms}]] ${reply(word)}`;
+
+function definition(name: string, extra: Partial<AgentDefinition> = {}): AgentDefinition {
+  return {
+    name,
+    description: `The ${name} agent`,
+    enabled: true,
+    provider: null,
+    model: null,
+    thinking: null,
+    systemPromptMode: "append",
+    capabilities: null,
+    agents: [],
+    body: `You are ${name}.`,
+    sources: [],
+    ...extra,
+  };
+}
+
+function rosterOf(...definitions: AgentDefinition[]): Roster {
+  return { definitions: new Map(definitions.map((d) => [d.name, d])), layers: [] };
+}
+
+const ROSTER = rosterOf(
+  definition("scout", { capabilities: ["read", "search"] }),
+  definition("implementer"),
+  definition("retired", { enabled: false }),
+);
+
+type Tuning = Partial<Pick<OrchestratorOptions, "limits" | "coalesceMs" | "onUnsupported" | "mcpUrl" | "neverStartedGraceMs" | "debounceMs" | "sessionDefaults" | "onNeedsHuman" | "retentionMs">>;
+
+/** Có URL MCP thì agent có tool của tropero, và phải kết thúc bằng `report_result`. */
+const TOOLS: Tuning = { mcpUrl: "http://127.0.0.1:1/mcp" };
+const MINUTE = 60_000;
+
+/** Một "thế giới" kiểm thử. `crash()` bỏ mọi trạng thái trong bộ nhớ; `boot()` dựng lại từ sổ cái, như khởi động lại tiến trình. */
+async function world(hostOptions: ConstructorParameters<typeof FakeHost>[0] = {}, tuning: Tuning = {}) {
+  const host = new FakeHost(hostOptions);
+  await host.connect();
+  // Đồng hồ chỉnh được: `advance(ms)` cho thời gian trôi mà không phải chờ thật.
+  let skew = 0;
+  const clock = { now: () => Date.now() + skew };
+  const ledger = Ledger.open(":memory:", { clock });
+  const errors: unknown[] = [];
+  let runtime!: Runtime;
+  let orchestrator!: Orchestrator;
+
+  const boot = async () => {
+    runtime = new Runtime({ host, ledger, outbox: { clock, deliverTimeoutMs: 500, resendGraceMs: 0, confirmGraceMs: 300 } });
+    orchestrator = new Orchestrator({
+      host,
+      ledger,
+      clock,
+      outbox: runtime.outbox,
+      rosterFor: () => ROSTER,
+      coalesceMs: 0,
+      debounceMs: 5,
+      sweepMs: 60_000,
+      onError: (error) => errors.push(error),
+      ...tuning,
+    });
+    await runtime.start();
+    orchestrator.start();
+  };
+  const crash = () => {
+    orchestrator.stop();
+    runtime.stop();
+  };
+  await boot();
+  worlds.push(() => crash());
+
+  const lead = await orchestrator.createLead({ provider: "fake/model", cwd: "/tmp" });
+  const delegate = async (agent: string, title: string, task: string, files?: string[]) => {
+    const result = await orchestrator.call(lead.id, "delegate_agent", { agent, title, task, ...(files ? { files } : {}) });
+    assert.equal(result.isError, undefined, result.text);
+    const handle = /^Accepted: (\S+)/.exec(result.text)?.[1] as string;
+    return ledger.findSessionByHandle(handle) as SessionRow;
+  };
+  /** Số lần kết quả của một agent thật sự vào một lượt của Lead. */
+  const deliveries = async (handle: string) =>
+    (await host.readTranscript(lead.hostSessionId, { limit: 500 })).filter(
+      (entry) => entry.role === "user" && entry.turnId !== null && entry.text.includes(`<agent-result agent="${handle}"`),
+    ).length;
+  const leadInbox = async () =>
+    (await host.readTranscript(lead.hostSessionId, { limit: 500 })).filter((entry) => entry.role === "user" && entry.text.startsWith("[tropero]"));
+
+  /** Gọi một tool và trả về văn bản; `ok` khẳng định lời gọi không lỗi. */
+  const tool = async (caller: SessionRow, name: string, args: Record<string, unknown> = {}) => orchestrator.call(caller.id, name, args);
+  const ok = async (caller: SessionRow, name: string, args: Record<string, unknown> = {}) => {
+    const result = await tool(caller, name, args);
+    assert.equal(result.isError, undefined, result.text);
+    return result.text;
+  };
+
+  /** Ticket như agent thấy nó: đọc từ tin gần nhất của tropero trong transcript của agent, không đọc từ sổ cái. */
+  const ticketOf = async (agent: SessionRow): Promise<string> => {
+    const entries = await host.readTranscript(agent.hostSessionId, { limit: 500 });
+    const found = entries.findLast((entry) => entry.role === "user" && /ticket `tk-[0-9a-f]{6}`/.test(entry.text));
+    const ticket = /ticket `(tk-[0-9a-f]{6})`/.exec(found?.text ?? "")?.[1];
+    assert.ok(ticket, `${agent.handle} was never told a ticket`);
+    return ticket;
+  };
+  /** Đóng vai agent: gọi `report_result` với ticket nó được giao. */
+  const report = async (agent: SessionRow, text: string, status: "completed" | "failed" = "completed") =>
+    ok(agent, "report_result", { ticket: await ticketOf(agent), status, report: text });
+  /** Các tin tropero gửi cho một agent, cũ trước. */
+  const inboxOf = async (agent: SessionRow) =>
+    (await host.readTranscript(agent.hostSessionId, { limit: 500 })).filter((entry) => entry.role === "user" && entry.text.startsWith("[tropero]")).map((entry) => entry.text);
+
+  return {
+    host,
+    ledger,
+    lead,
+    errors,
+    boot,
+    crash,
+    delegate,
+    deliveries,
+    leadInbox,
+    tool,
+    ok,
+    ticketOf,
+    report,
+    inboxOf,
+    advance: (ms: number) => void (skew += ms),
+    get orchestrator() {
+      return orchestrator;
+    },
+    get runtime() {
+      return runtime;
+    },
+  };
+}
+
+async function until(probe: () => boolean | Promise<boolean>, what: string, timeoutMs = 3_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!(await probe())) {
+    if (Date.now() > deadline) assert.fail(`timed out waiting for: ${what}`);
+    await sleep(10);
+  }
+}
+
+/** Chờ hệ thống lắng xuống rồi khẳng định không có lỗi nền và sổ cái nhất quán. */
+type World = Awaited<ReturnType<typeof world>>;
+
+/** Gắn một agent con vào `owner` mà không qua `delegate_agent`: uỷ quyền lồng nhau chưa mở cho agent. */
+async function nest(w: World, owner: SessionRow, handle: string, prompt: string): Promise<SessionRow> {
+  const id = newRequestId();
+  return createTrackedSession(
+    { host: w.host, ledger: w.ledger },
+    { provider: "fake/model", cwd: "/tmp", parentId: owner.hostSessionId, prompt: `${prompt}\n\n${requestMarker(id)}` },
+    {
+      role: "agent",
+      ownerId: owner.id,
+      handle,
+      onCommit: (row) => void w.ledger.insertRequest({ id, kind: "task", ownerId: owner.id, targetId: row.id, title: handle, body: prompt }),
+    },
+  );
+}
+
+async function quiesce(w: World): Promise<void> {
+  await sleep(60);
+  await w.orchestrator.pump();
+  await w.orchestrator.settled();
+  assert.deepEqual(w.errors, []);
+  assert.deepEqual(w.ledger.check(), []);
+}
+
+describe("delegation", () => {
+  it("accepts at once, then delivers the result to the owner exactly once and stops the agent", async () => {
+    const w = await world();
+    const before = Date.now();
+    const scout = await w.delegate("scout", "Find the entry point", busy("FOUND-IT", 80));
+    assert.ok(Date.now() - before < 70, "delegation returns before the agent finishes");
+    assert.equal(scout.handle, "scout-1");
+    assert.equal(w.ledger.ownerOf(scout.id), w.lead.id);
+
+    const spec = w.host.specOf(scout.hostSessionId);
+    assert.equal(spec?.parentId, w.lead.hostSessionId);
+    assert.equal(spec?.unattended, true);
+    assert.deepEqual(spec?.capabilities, ["read", "search"]);
+    assert.equal(spec?.systemPrompt, "You are scout.");
+    assert.match(spec?.prompt ?? "", /^You are `scout-1`, an agent working for `lead-1`\./);
+    assert.match(spec?.prompt ?? "", /# Task: Find the entry point/);
+    assert.equal(spec?.mcpServers, undefined, "an agent with no tropero tools gets no MCP server");
+
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the result reaches the lead");
+    const [message] = await w.leadInbox();
+    assert.match(message?.text ?? "", /^\[tropero\] 1 result from your agents\. No other agents are working for you\./);
+    assert.match(message?.text ?? "", /<agent-result agent="scout-1" definition="scout" task="Find the entry point" status="completed" ref="result:scout-1#1">\nFOUND-IT\n<\/agent-result>/);
+
+    await until(() => w.ledger.getSession(scout.id)?.closedAt !== null, "the agent is cleaned up");
+    assert.equal((await w.host.getSession(scout.hostSessionId))?.archived, true);
+    assert.equal(w.ledger.ownerOf(scout.id), null);
+    assert.deepEqual(w.orchestrator.listAgents(w.lead.id), []);
+    await quiesce(w);
+    assert.equal(await w.deliveries("scout-1"), 1);
+  });
+
+  it("reports only the final message of the agent's turn", async () => {
+    const w = await world();
+    await w.delegate("scout", "Look around", `[[tool]] ${reply("CONCLUSION")}`);
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the result reaches the lead");
+    const text = (await w.leadInbox())[0]?.text ?? "";
+    assert.match(text, /status="completed" ref="result:scout-1#1">\nCONCLUSION\n<\/agent-result>/);
+    assert.doesNotMatch(text, /Let me look/);
+  });
+
+  it("holds results while the owner is busy and delivers them together when it becomes idle", async () => {
+    const w = await world();
+    await w.host.deliver(w.lead.hostSessionId, { messageId: "user-1", text: busy("THINKING", 250), behavior: "queue" });
+    await w.delegate("scout", "First", reply("ONE"));
+    await w.delegate("scout", "Second", reply("TWO"));
+    await w.delegate("implementer", "Third", reply("THREE"));
+
+    await until(() => w.ledger.undeliveredResults(w.lead.id).length === 3, "three results are captured");
+    assert.deepEqual((await w.leadInbox()).length, 0, "nothing is sent while the owner's turn is running");
+    assert.deepEqual(
+      w.orchestrator.listAgents(w.lead.id).map((agent) => `${agent.handle}:${agent.state}`),
+      ["scout-1:settling", "scout-2:settling", "implementer-1:settling"],
+    );
+
+    await until(async () => (await w.leadInbox()).length === 1, "one message carries the results");
+    const text = (await w.leadInbox())[0]?.text ?? "";
+    assert.match(text, /^\[tropero\] 3 results from your agents\./);
+    for (const handle of ["scout-1", "scout-2", "implementer-1"]) assert.equal(await w.deliveries(handle), 1);
+    await quiesce(w);
+    assert.equal((await w.leadInbox()).length, 1);
+    assert.equal(w.ledger.listOpenSessions().length, 1, "only the lead is left");
+  });
+
+  it("tells the owner which agents are still working", async () => {
+    const w = await world();
+    await w.delegate("scout", "Quick look", reply("FAST"));
+    await w.delegate("implementer", "Long job", busy("SLOW", 300));
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the fast result arrives first");
+    assert.match((await w.leadInbox())[0]?.text ?? "", /Still working: implementer-1 \("Long job"\)\./);
+    await until(() => w.orchestrator.listAgents(w.lead.id).length === 1, "the delivered agent leaves the list");
+    assert.deepEqual(
+      w.orchestrator.listAgents(w.lead.id).map((agent) => `${agent.handle}:${agent.state}`),
+      ["implementer-1:working"],
+    );
+    await until(async () => (await w.deliveries("implementer-1")) === 1, "the slow result arrives");
+    await quiesce(w);
+  });
+
+  it("waits a moment so results finishing close together travel in one message", async () => {
+    const w = await world({}, { coalesceMs: 150 });
+    await w.delegate("scout", "A", reply("ONE"));
+    await w.delegate("scout", "B", busy("TWO", 90));
+    await until(async () => (await w.leadInbox()).length === 1, "a message arrives");
+    assert.match((await w.leadInbox())[0]?.text ?? "", /2 results from your agents/);
+    await quiesce(w);
+  });
+
+  it("delivers a failure report when the agent's turn fails", async () => {
+    const w = await world();
+    await w.delegate("scout", "Doomed", "[[fail:429 Too Many Requests]] do something");
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the failure reaches the lead");
+    const text = (await w.leadInbox())[0]?.text ?? "";
+    assert.match(text, /status="failed" ref="result:scout-1#1" reason="429 Too Many Requests">\n\(the agent left no report\)/);
+    assert.match(text, /A failed or canceled agent did not finish its task/);
+    await quiesce(w);
+  });
+
+  it("truncates a long result in the message but keeps it whole in the ledger", async () => {
+    const w = await world({}, { limits: { resultMaxChars: 40 } });
+    const scout = await w.delegate("scout", "Verbose", reply("A".repeat(100)));
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the result reaches the lead");
+    assert.match((await w.leadInbox())[0]?.text ?? "", /A{24}\n\n\[… 60 characters omitted by tropero …\]\n\nA{16}\n/);
+    assert.equal(w.ledger.resultsOf(scout.id)[0]?.body, "A".repeat(100));
+  });
+});
+
+describe("delegation rules", () => {
+  it("shows a lead the tools to delegate and control agents, and an agent only the tools to reach its owner", async () => {
+    const w = await world();
+    const scout = await w.delegate("scout", "Hold on", busy("X", 200));
+    const leadTools = w.orchestrator.toolsFor(w.lead.id);
+    assert.deepEqual(leadTools.map((tool) => tool.name), ["delegate_agent", "list_agents", "reply_agent", "steer_agent", "interrupt_agent", "resume_agent", "stop_agent", "inspect_agent", "read_agent_transcript", "read_evidence"]);
+    assert.match(leadTools[0]?.description ?? "", /- scout: The scout agent\n- implementer: The implementer agent$/);
+    assert.deepEqual(w.orchestrator.toolsFor(scout.id).map((tool) => tool.name), ["report_result", "await_owner", "notify_owner", "read_evidence", "attach_handoff"]);
+
+    // Lead không có chủ để hỏi; agent không điều khiển được agent khác.
+    assert.match((await w.orchestrator.call(w.lead.id, "await_owner", { question: "?" })).text, /"await_owner" is not available to this session/);
+    assert.match((await w.orchestrator.call(scout.id, "stop_agent", { agent: "scout-1" })).text, /"stop_agent" is not available to this session/);
+
+    const refused = await w.orchestrator.call(scout.id, "delegate_agent", { agent: "scout", title: "Nested", task: "x" });
+    assert.equal(refused.isError, true);
+    assert.match(refused.text, /"delegate_agent" is not available to this session/);
+    assert.equal(w.ledger.childrenOf(scout.id).length, 0);
+  });
+
+  it("rejects an unknown or disabled agent and names the valid ones", async () => {
+    const w = await world();
+    for (const agent of ["ghost", "retired"]) {
+      const result = await w.orchestrator.call(w.lead.id, "delegate_agent", { agent, title: "T", task: "x" });
+      assert.equal(result.isError, true);
+      assert.equal(result.text, `There is no agent named "${agent}".\nUse one of: scout, implementer.`);
+    }
+    const missing = await w.orchestrator.call(w.lead.id, "delegate_agent", { agent: "scout", title: "T" });
+    assert.match(missing.text, /"task" is required/);
+    assert.equal(w.ledger.listOpenSessions().length, 1);
+  });
+
+  it("refuses to exceed the number of agents working at once", async () => {
+    const w = await world({}, { limits: { maxActiveAgents: 2 } });
+    await w.delegate("scout", "One", busy("A", 150));
+    await w.delegate("scout", "Two", busy("B", 150));
+    const third = await w.orchestrator.call(w.lead.id, "delegate_agent", { agent: "scout", title: "Three", task: "x" });
+    assert.equal(third.isError, true);
+    assert.match(third.text, /^You already have 2 agents working, which is the limit: scout-1, scout-2\.\nWait for a result/);
+    await until(async () => (await w.deliveries("scout-2")) === 1, "results arrive");
+    await w.delegate("scout", "Three", reply("C"));
+    await quiesce(w);
+  });
+
+  it("runs a definition whose tool limits the provider cannot enforce, and says so", async () => {
+    const w = await world({ capabilities: { restrictCapabilities: false } });
+    const result = await w.orchestrator.call(w.lead.id, "delegate_agent", { agent: "scout", title: "Loose", task: reply("OK") });
+    assert.equal(result.isError, undefined, result.text);
+    assert.match(result.text, /Note: the definition's "capabilities" setting is not enforced for this agent/);
+
+    const strict = await world({ capabilities: { restrictCapabilities: false } }, { onUnsupported: "fail" });
+    const refused = await strict.orchestrator.call(strict.lead.id, "delegate_agent", { agent: "scout", title: "Strict", task: "x" });
+    assert.equal(refused.isError, true);
+    assert.match(refused.text, /cannot run on provider "fake": capabilities/);
+    assert.equal(strict.ledger.listOpenSessions().length, 1);
+  });
+
+  it("leaves nothing behind when the host refuses to create the agent", async () => {
+    const w = await world();
+    const create = w.host.createSession.bind(w.host);
+    w.host.createSession = async () => {
+      throw new TroperoError({ category: "host_unavailable", operation: "host.createSession", message: "The host is overloaded." });
+    };
+    const result = await w.orchestrator.call(w.lead.id, "delegate_agent", { agent: "scout", title: "T", task: "x" });
+    w.host.createSession = create;
+    assert.equal(result.isError, true);
+    assert.equal(result.text, "The host is overloaded.");
+    assert.equal(w.ledger.listOpenSessions().length, 1);
+    assert.deepEqual(w.ledger.openRequests(), []);
+    assert.deepEqual(w.ledger.openOperations(), []);
+    assert.deepEqual(w.orchestrator.listAgents(w.lead.id), []);
+  });
+
+  it("gives a lead its own token for the tropero MCP server", async () => {
+    const w = await world({}, { mcpUrl: "http://127.0.0.1:1/mcp" });
+    const server = w.host.specOf(w.lead.hostSessionId)?.mcpServers?.[MCP_SERVER_NAME];
+    assert.ok(server && server.type === "http");
+    assert.equal(server.url, "http://127.0.0.1:1/mcp");
+    const token = /^Bearer (trp_\S+)$/.exec(server.headers?.Authorization ?? "")?.[1] as string;
+    assert.equal(w.ledger.resolveToken(token), w.lead.id);
+    assert.equal(w.ledger.resolveToken(`${token}x`), null);
+
+    const other = await w.orchestrator.createLead({ provider: "fake/model", cwd: "/tmp" });
+    const otherServer = w.host.specOf(other.hostSessionId)?.mcpServers?.[MCP_SERVER_NAME];
+    assert.notEqual(otherServer?.type === "http" ? otherServer.headers?.Authorization : "", server.headers?.Authorization);
+    assert.equal(other.handle, "lead-2");
+  });
+});
+
+describe("crash recovery", () => {
+  it("delivers once when tropero dies before it sees the agent finish", async () => {
+    const w = await world();
+    const scout = await w.delegate("scout", "Survivor", busy("DONE", 60));
+    w.crash();
+    await w.host.waitForTurn(scout.hostSessionId, 1_000);
+    await sleep(30);
+    assert.equal(w.ledger.resultsOf(scout.id).length, 0, "nothing was captured while tropero was down");
+
+    await w.boot();
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the result is delivered after the restart");
+    await quiesce(w);
+    assert.equal(await w.deliveries("scout-1"), 1);
+    assert.equal(w.ledger.resultsOf(scout.id).length, 1);
+  });
+
+  it("delivers once when tropero dies after recording the result but before sending it", async () => {
+    const w = await world();
+    const deliver = w.host.deliver.bind(w.host);
+    w.host.deliver = async () => {
+      throw new TroperoError({ category: "host_unavailable", operation: "host.deliver", message: "The connection dropped." });
+    };
+    const scout = await w.delegate("scout", "Recorded", reply("DONE"));
+    await until(() => w.ledger.unconfirmedMessages(w.lead.id).some((message) => message.kind === UPDATES_KIND), "the result message is written");
+    w.crash();
+    w.host.deliver = deliver;
+    assert.equal(await w.deliveries("scout-1"), 0);
+
+    await w.boot();
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the result is delivered after the restart");
+    await quiesce(w);
+    assert.equal(await w.deliveries("scout-1"), 1);
+    assert.equal(w.ledger.resultsOf(scout.id).length, 1);
+  });
+
+  it("does not deliver again when tropero dies after sending but before confirming", async () => {
+    const w = await world();
+    w.runtime.outbox.flush = async () => ({ confirmed: [], resent: [], failed: [], deferred: [] });
+    await w.delegate("scout", "Sent", reply("DONE"));
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the result is sent");
+    assert.equal(w.ledger.unconfirmedMessages(w.lead.id).length, 1, "the receipt was never recorded");
+    w.crash();
+
+    await w.boot();
+    await until(() => w.ledger.unconfirmedMessages(w.lead.id).length === 0, "the receipt is recorded after the restart");
+    await quiesce(w);
+    assert.equal(await w.deliveries("scout-1"), 1);
+    assert.equal((await w.leadInbox()).length, 1);
+  });
+
+  for (const [flavor, hostOptions, reason] of [
+    ["without reporting it (Claude)", {}, /status="failed" ref="result:scout-1#1" reason="The agent's turn was lost: the host stopped while it was running\."/],
+    ["and reports the turn as failed (Pi)", { restartReportsFailure: true, queueSurvivesRestart: true }, /status="failed" ref="result:scout-1#1" reason="agent process exited"/],
+  ] as const) {
+    it(`reports a lost task once when the host restarts mid-turn ${flavor}`, async () => {
+      const w = await world(hostOptions);
+      const scout = await w.delegate("scout", "Interrupted", busy("NEVER", 5_000));
+      await until(async () => (await w.host.getSession(scout.hostSessionId))?.status === "running", "the agent is working");
+      await w.host.simulateRestart();
+      await until(async () => (await w.deliveries("scout-1")) === 1, "the failure reaches the lead");
+      assert.match((await w.leadInbox())[0]?.text ?? "", reason);
+      await quiesce(w);
+      assert.equal(await w.deliveries("scout-1"), 1);
+      assert.equal(w.ledger.resultsOf(scout.id)[0]?.status, "failed");
+    });
+  }
+
+  it("delivers once when the host restarts while the owner is reading the result", async () => {
+    const w = await world();
+    // Host khởi động lại ngay khi tin kết quả vừa vào lượt của Lead, trước khi tropero kịp ghi biên nhận.
+    const deliver = w.host.deliver.bind(w.host);
+    let restart: Promise<void> | null = null;
+    w.host.deliver = async (id, delivery) => {
+      const ack = await deliver(id, delivery);
+      if (id === w.lead.hostSessionId) restart ??= w.host.simulateRestart();
+      return ack;
+    };
+    // Tiêu đề nằm trong tin kết quả, nên lượt đọc kết quả của Lead cũng kéo dài 300 ms.
+    await w.delegate("scout", "[[sleep:300]] slow reader", reply("DONE"));
+    await until(() => restart !== null, "the result is sent to the lead", 5_000);
+    await restart;
+
+    await until(() => w.ledger.unconfirmedMessages(w.lead.id).length === 0, "the result is confirmed after the restart", 5_000);
+    await quiesce(w);
+    assert.equal(await w.deliveries("scout-1"), 1, "the killed turn does not count; the resent one does");
+    assert.equal(w.ledger.resultsOf(w.ledger.findSessionByHandle("scout-1")?.id as SessionId).length, 1);
+  });
+
+  it("does not resend a result the owner already read when the host restarts before the receipt is recorded", async () => {
+    const w = await world();
+    w.runtime.outbox.flush = async () => ({ confirmed: [], resent: [], failed: [], deferred: [] });
+    await w.delegate("scout", "Read already", reply("DONE"));
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the result is sent");
+    await w.host.waitForTurn(w.lead.hostSessionId, 1_000);
+    w.crash();
+    // Sau khi host khởi động lại, không mục nào còn `turnId`; bằng chứng là câu trả lời của Lead ngay sau tin.
+    await w.host.simulateRestart();
+
+    await w.boot();
+    await until(() => w.ledger.unconfirmedMessages(w.lead.id).length === 0, "the receipt is recorded after both restarts");
+    await quiesce(w);
+    assert.equal((await w.leadInbox()).length, 1, "the result was not sent a second time");
+  });
+
+  it("does not claim completion for an agent that finished unseen before the host restarted", async () => {
+    const w = await world();
+    const scout = await w.delegate("scout", "Unseen", busy("FINISHED-UNSEEN", 60));
+    w.crash();
+    await w.host.waitForTurn(scout.hostSessionId, 1_000);
+    await w.host.simulateRestart();
+
+    await w.boot();
+    await until(async () => (await w.leadInbox()).length === 1, "a report reaches the lead");
+    const text = (await w.leadInbox())[0]?.text ?? "";
+    assert.match(text, /status="failed" ref="result:scout-1#1" reason="The host restarted before tropero saw this agent finish, so its work may be incomplete\. Its last message, if any, is included\.">\nFINISHED-UNSEEN\n/);
+    await quiesce(w);
+    assert.equal((await w.leadInbox()).length, 1);
+    assert.equal(w.ledger.resultsOf(scout.id).length, 1);
+  });
+
+  it("records exactly one result however often the same turn is examined", async () => {
+    const w = await world();
+    const scout = await w.delegate("scout", "Once", reply("DONE"));
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the result reaches the lead");
+    for (let round = 0; round < 5; round++) await w.orchestrator.pump();
+    assert.equal(w.ledger.resultsOf(scout.id).length, 1);
+    assert.equal((await w.leadInbox()).length, 1);
+    const request = w.ledger.latestRequestFor(scout.id);
+    assert.equal(request?.state, "settled");
+    assert.equal(w.ledger.recordResult({ requestId: request?.id as never, status: "failed", body: "again" }), null);
+  });
+
+  it("fails a task the agent never picked up, once the grace period is over", async () => {
+    const w = await world({}, { neverStartedGraceMs: 0 });
+    const scout = await w.delegate("scout", "Normal", busy("OK", 50));
+    // Xoá dấu của yêu cầu khỏi transcript, như thể prompt đầu tiên không bao giờ tới agent.
+    const request = w.ledger.latestRequestFor(scout.id);
+    const read = w.host.readTranscript.bind(w.host);
+    const strip = (entries: Awaited<ReturnType<typeof read>>) => entries.filter((entry) => !entry.text.includes(requestMarker(request?.id as never)));
+    w.host.readTranscript = async (id, options) => strip(await read(id, options));
+    const readLast = w.host.readLastTurn.bind(w.host);
+    w.host.readLastTurn = async (id) => strip(await readLast(id));
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the failure reaches the lead");
+    assert.match((await w.leadInbox())[0]?.text ?? "", /status="failed" ref="result:scout-1#1" reason="The agent never started the task\."/);
+  });
+
+  it("fails the result message, and still cleans up, when the owner is gone", async () => {
+    const w = await world();
+    const scout = await w.delegate("scout", "Orphan", busy("DONE", 80));
+    w.ledger.closeSession(w.lead.id);
+    await until(() => w.ledger.getSession(scout.id)?.closedAt !== null, "the agent is cleaned up");
+    assert.equal(w.ledger.resultsOf(scout.id).length, 1);
+    assert.equal(w.ledger.unconfirmedMessages().length, 0);
+    assert.deepEqual(w.errors.filter((error) => !isTroperoError(error)), []);
+  });
+});
+
+describe("questions to the owner", () => {
+  it("pauses an agent on its question and continues the same task when the owner answers 30 minutes later", async () => {
+    const w = await world({}, TOOLS);
+    const scout = await w.delegate("scout", "Pick a branch", busy("WAITING", 60));
+    assert.deepEqual(Object.keys(w.host.specOf(scout.hostSessionId)?.mcpServers ?? {}), ["tropero"]);
+    assert.match(w.host.specOf(scout.hostSessionId)?.prompt ?? "", /call `await_owner` with one self-contained question and then end your turn at once/);
+
+    const asked = await w.ok(scout, "await_owner", { question: "Compare against main or against release?" });
+    assert.match(asked, /^Question recorded and sent to lead-1\. You will NOT receive the answer in this turn\. End your turn now/);
+    await until(async () => (await w.leadInbox()).length === 1, "the question reaches the lead");
+    const question = (await w.leadInbox())[0]?.text ?? "";
+    assert.match(question, /^\[tropero\] 1 question from your agents\. No other agents are working for you\./);
+    assert.match(question, /<agent-question agent="scout-1" definition="scout" task="Pick a branch">\nCompare against main or against release\?\n<\/agent-question>/);
+    assert.match(question, /paused until you answer it with reply_agent/);
+
+    // Lượt hỏi đã kết thúc, nhưng đó không phải kết quả.
+    await w.host.waitForTurn(scout.hostSessionId, 1_000);
+    w.advance(30 * 60_000);
+    await quiesce(w);
+    assert.equal(w.ledger.resultsOf(scout.id).length, 0);
+    assert.equal(w.ledger.getSession(scout.id)?.closedAt, null);
+    assert.equal((await w.host.getSession(scout.hostSessionId))?.archived, false);
+    assert.match(await w.ok(w.lead, "list_agents"), /- scout-1 \(scout\) "Pick a branch": paused, waiting for your answer, 30m\n {2}Its question: Compare against main or against release\?\nAnswer a paused agent with reply_agent/);
+
+    assert.match(await w.ok(w.lead, "reply_agent", { agent: "scout-1", answer: `Against main. ${busy("COMPARED", 80)}` }), /^Answer sent\. scout-1 continues its task/);
+    await until(async () => (await w.inboxOf(scout)).length === 1, "the answer reaches the agent");
+    await w.report(scout, "Compared against main: 3 files differ.");
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the result reaches the lead");
+    await quiesce(w);
+
+    const [answer = ""] = await w.inboxOf(scout);
+    assert.match(answer, /^\[tropero\] `lead-1` answered your question\.\n\n<your-question>\nCompare against main or against release\?\n<\/your-question>\n\n<answer>\nAgainst main\./);
+    const [result] = w.ledger.resultsOf(scout.id);
+    assert.equal(w.ledger.resultsOf(scout.id).length, 1);
+    assert.equal(result?.status, "completed");
+    assert.equal(result?.body, "Compared against main: 3 files differ.", "the result is what the agent reported after the answer, not anything from the turn that asked");
+    assert.equal(await w.deliveries("scout-1"), 1);
+    assert.equal((await w.host.getSession(scout.hostSessionId))?.archived, true);
+  });
+
+  it("allows one open question at a time, a limited number per task, and one answer per question", async () => {
+    const w = await world({}, { limits: { maxQuestionsPerTask: 2 } });
+    const scout = await w.delegate("scout", "Ask a lot", busy("WAITING", 40));
+    await w.ok(scout, "await_owner", { question: "First?" });
+
+    const second = await w.tool(scout, "await_owner", { question: "Second?" });
+    assert.equal(second.isError, true);
+    assert.match(second.text, /You already have a question waiting for your owner's answer\.\nEnd your turn now/);
+    const note = await w.tool(scout, "notify_owner", { message: "still here" });
+    assert.match(note.text, /You already have a question waiting/, "an agent with an open question must end its turn, not keep sending");
+
+    // Chờ lượt hỏi kết thúc: trả lời sớm hơn thì host giả gộp cả hai câu trả lời vào một lượt.
+    await w.host.waitForTurn(scout.hostSessionId, 1_000);
+    await w.ok(w.lead, "reply_agent", { agent: "scout-1", answer: `[[sleep:150]] ${reply("WAITING")}` });
+    const again = await w.tool(w.lead, "reply_agent", { agent: "scout-1", answer: "Once more" });
+    assert.equal(again.isError, true);
+    assert.match(again.text, /scout-1 has no question waiting for an answer\.\nTo send it guidance while it works, use steer_agent\./);
+
+    await w.ok(scout, "await_owner", { question: "Second, properly?" });
+    await w.ok(w.lead, "reply_agent", { agent: "scout-1", answer: `[[sleep:150]] ${reply("DONE")}` });
+    const third = await w.tool(scout, "await_owner", { question: "Third?" });
+    assert.equal(third.isError, true);
+    assert.match(third.text, /You have already asked 2 questions on this task, which is the limit\.\nDecide this one yourself/);
+
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the result reaches the lead");
+    await quiesce(w);
+    assert.equal(w.ledger.resultsOf(scout.id)[0]?.body, "DONE");
+    const late = await w.tool(scout, "await_owner", { question: "After the end?" });
+    assert.equal(late.isError, true);
+  });
+
+  it("delivers notes one way, together with whatever else is waiting for the owner", async () => {
+    const w = await world({}, { limits: { maxNotesPerTask: 1 } });
+    await w.host.deliver(w.lead.hostSessionId, { messageId: "user-1", text: busy("THINKING", 150), behavior: "queue" });
+    const scout = await w.delegate("scout", "Look around", busy("FOUND", 30));
+    assert.match(await w.ok(scout, "notify_owner", { message: "The repo has no tests directory." }), /^Note sent to lead-1\. There will be no reply; keep working\.$/);
+    assert.match((await w.tool(scout, "notify_owner", { message: "And another thing" })).text, /You have already sent 1 notes on this task, which is the limit\.\nPut the rest in your final report\./);
+
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the result reaches the lead");
+    await quiesce(w);
+    const inbox = await w.leadInbox();
+    assert.equal(inbox.length, 1, "the note and the result travel in one message once the owner is idle");
+    assert.match(inbox[0]?.text ?? "", /^\[tropero\] 1 note and 1 result from your agents\./);
+    assert.match(inbox[0]?.text ?? "", /<agent-note agent="scout-1" definition="scout" task="Look around">\nThe repo has no tests directory\.\n<\/agent-note>\n\n<agent-result agent="scout-1"/);
+  });
+
+  it("reminds the owner of questions it has not answered when other updates arrive", async () => {
+    const w = await world();
+    const asker = await w.delegate("scout", "Needs input", busy("WAITING", 30));
+    await w.ok(asker, "await_owner", { question: "Which one?" });
+    await until(async () => (await w.leadInbox()).length === 1, "the question reaches the lead");
+    await w.delegate("implementer", "Quick job", busy("BUILT", 60));
+    await until(async () => (await w.deliveries("implementer-1")) === 1, "the other result reaches the lead");
+    assert.match((await w.leadInbox())[1]?.text ?? "", /^\[tropero\] 1 result from your agents\. No other agents are working for you\. Still waiting for your answer: scout-1\./);
+  });
+
+  it("keeps an agent paused across a tropero restart and a host restart, then delivers one result", async () => {
+    const w = await world();
+    const scout = await w.delegate("scout", "Survive", busy("WAITING", 30));
+    await w.ok(scout, "await_owner", { question: "Proceed?" });
+    await until(async () => (await w.leadInbox()).length === 1, "the question reaches the lead");
+    await w.host.waitForTurn(scout.hostSessionId, 1_000);
+
+    w.crash();
+    await w.host.simulateRestart();
+    await w.boot();
+    await quiesce(w);
+    assert.equal(w.ledger.resultsOf(scout.id).length, 0, "a paused agent whose host restarted is still paused, not lost");
+    assert.match(await w.ok(w.lead, "list_agents"), /scout-1 .*paused, waiting for your answer/);
+
+    await w.ok(w.lead, "reply_agent", { agent: "scout-1", answer: `Yes. ${reply("PROCEEDED")}` });
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the result reaches the lead");
+    await quiesce(w);
+    assert.equal(w.ledger.resultsOf(scout.id)[0]?.body, "PROCEEDED");
+    assert.equal(await w.deliveries("scout-1"), 1);
+  });
+
+  it("delivers the answer once when tropero dies right after the owner replied", async () => {
+    const w = await world();
+    const scout = await w.delegate("scout", "Answer in flight", busy("WAITING", 30));
+    await w.ok(scout, "await_owner", { question: "Proceed?" });
+    await w.host.waitForTurn(scout.hostSessionId, 1_000);
+    await until(async () => (await w.leadInbox()).length === 1, "the question reaches the lead");
+    await w.ok(w.lead, "reply_agent", { agent: "scout-1", answer: `[[sleep:80]] ${reply("ANSWERED")}` });
+    w.crash();
+    await sleep(200);
+    await w.boot();
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the result reaches the lead");
+    await quiesce(w);
+    const answers = (await w.host.readTranscript(scout.hostSessionId)).filter((entry) => entry.role === "user" && entry.text.includes("answered your question"));
+    assert.equal(answers.length, 1, "the answer must not be delivered twice");
+    assert.equal(w.ledger.resultsOf(scout.id)[0]?.body, "ANSWERED");
+  });
+
+  it("cancels the task of an agent that is waiting for an owner that is gone", async () => {
+    const w = await world();
+    const scout = await w.delegate("scout", "Orphaned question", busy("WAITING", 30));
+    await w.ok(scout, "await_owner", { question: "Anyone there?" });
+    await w.host.waitForTurn(scout.hostSessionId, 1_000);
+    w.ledger.closeSession(w.lead.id);
+    await w.orchestrator.pump();
+    await quiesce(w);
+    const [result] = w.ledger.resultsOf(scout.id);
+    assert.equal(result?.status, "canceled");
+    assert.match(result?.detail ?? "", /its owner is gone/);
+    assert.notEqual(w.ledger.getSession(scout.id)?.closedAt, null);
+    assert.equal((await w.host.getSession(scout.hostSessionId))?.archived, true);
+  });
+});
+
+describe("steering and interrupting", () => {
+  it("adds guidance to a running agent without restarting it, and still delivers one result", async () => {
+    const w = await world();
+    const scout = await w.delegate("scout", "Write report", busy("REPORT", 150));
+    assert.match(await w.ok(w.lead, "steer_agent", { agent: "scout-1", message: "Also append the word APPENDIX" }), /^Sent\. scout-1 will read it at its next step/);
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the result reaches the lead");
+    await quiesce(w);
+    const [result] = w.ledger.resultsOf(scout.id);
+    assert.equal(w.ledger.resultsOf(scout.id).length, 1);
+    assert.equal(result?.body, "REPORT APPENDIX", "the guidance joined the running turn");
+    const steer = (await w.host.readTranscript(scout.hostSessionId)).find((entry) => entry.text.includes("<guidance>"))?.text ?? "";
+    assert.match(steer, /^\[tropero\] Guidance from `lead-1` while you work\. It adds to your task; it does not replace it\./);
+  });
+
+  it("takes the result from the steered turn when the guidance arrives just after the agent stopped", async () => {
+    // Bộ xử lý nền chạy tay, để chỉ dẫn tới đúng lúc lượt đã xong mà kết quả chưa được ghi.
+    const w = await world({}, { debounceMs: 60_000 });
+    const scout = await w.delegate("scout", "Too quick", busy("FIRST", 20));
+    await w.host.waitForTurn(scout.hostSessionId, 1_000);
+    await w.ok(w.lead, "steer_agent", { agent: "scout-1", message: `[[sleep:80]] One more thing. ${reply("SECOND")}` });
+    await w.orchestrator.pump();
+    assert.equal(w.ledger.resultsOf(scout.id).length, 0, "no result while the guidance is still on its way or being worked on");
+    await w.host.waitForTurn(scout.hostSessionId, 1_000);
+    await w.orchestrator.pump();
+    await w.orchestrator.pump();
+    assert.equal(w.ledger.resultsOf(scout.id).length, 1);
+    assert.equal(w.ledger.resultsOf(scout.id)[0]?.body, "SECOND");
+    await until(async () => (await w.deliveries("scout-1")) === 1 || ((await w.orchestrator.pump()), false), "the result reaches the lead");
+  });
+
+  it("refuses to steer an agent that is paused on a question or has already finished", async () => {
+    const w = await world();
+    const asker = await w.delegate("scout", "Paused", busy("WAITING", 30));
+    await w.ok(asker, "await_owner", { question: "Which?" });
+    const paused = await w.tool(w.lead, "steer_agent", { agent: "scout-1", message: "hurry" });
+    assert.equal(paused.isError, true);
+    assert.match(paused.text, /scout-1 is paused, waiting for your answer to its question\.\nAnswer it with reply_agent/);
+
+    const quick = await w.delegate("implementer", "Quick", busy("DONE", 10));
+    await until(() => w.ledger.resultsOf(quick.id).length === 1, "the quick agent has a result");
+    const finished = await w.tool(w.lead, "steer_agent", { agent: "implementer-1", message: "too late" });
+    assert.equal(finished.isError, true);
+    assert.match(finished.text, /implementer-1 has already finished/);
+
+    const unknown = await w.tool(w.lead, "steer_agent", { agent: "ghost-9", message: "hello" });
+    assert.match(unknown.text, /^You have no agent named "ghost-9"\.\nYour agents: scout-1/);
+  });
+
+  for (const eventsOmitTurnId of [false, true]) {
+    it(`replaces a running task without producing two results${eventsOmitTurnId ? ", on a host whose events carry no turn id" : ""}`, async () => {
+      const w = await world({ eventsOmitTurnId });
+      const scout = await w.delegate("scout", "Old task", busy("OLD", 400));
+      await sleep(40);
+      const text = await w.ok(w.lead, "interrupt_agent", { agent: "scout-1", title: "New task", task: `[[sleep:80]] ${reply("NEW")}` });
+      assert.equal(text, 'scout-1 has been told to drop its previous task and work on "New task". One result will arrive, for the new task.');
+      await until(async () => (await w.deliveries("scout-1")) === 1, "the result reaches the lead");
+      await sleep(450);
+      await quiesce(w);
+
+      const results = w.ledger.resultsOf(scout.id);
+      assert.equal(results.length, 1);
+      assert.equal(results[0]?.status, "completed");
+      assert.equal(results[0]?.body, "NEW");
+      const inbox = (await w.leadInbox()).map((entry) => entry.text).join("\n");
+      assert.equal(inbox.match(/<agent-result /g)?.length, 1);
+      assert.match(inbox, /<agent-result agent="scout-1" definition="scout" task="New task" status="completed" ref="result:scout-1#1">\nNEW\n/);
+      assert.ok(!inbox.includes("OLD"));
+      const brief = (await w.host.readTranscript(scout.hostSessionId)).find((entry) => entry.text.includes("# New task: New task"))?.text ?? "";
+      assert.match(brief, /^\[tropero\] `lead-1` has replaced your task\. Stop the previous task/);
+    });
+  }
+
+  it("withdraws the open question of an agent whose task is replaced", async () => {
+    const w = await world();
+    const scout = await w.delegate("scout", "Asks then is redirected", busy("WAITING", 30));
+    await w.ok(scout, "await_owner", { question: "Old question?" });
+    await w.host.waitForTurn(scout.hostSessionId, 1_000);
+    await w.ok(w.lead, "interrupt_agent", { agent: "scout-1", task: `[[sleep:60]] ${reply("REDIRECTED")}` });
+    const late = await w.tool(w.lead, "reply_agent", { agent: "scout-1", answer: "The old answer" });
+    assert.equal(late.isError, true);
+    assert.match(late.text, /scout-1 has no question waiting for an answer/);
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the result reaches the lead");
+    await quiesce(w);
+    assert.equal(w.ledger.resultsOf(scout.id)[0]?.body, "REDIRECTED");
+    assert.ok(!(await w.host.readTranscript(scout.hostSessionId)).some((entry) => entry.text.includes("The old answer")));
+  });
+});
+
+describe("stopping agents", () => {
+  it("stops an agent for good and reports it in the call itself, not as a result", async () => {
+    const w = await world();
+    const scout = await w.delegate("scout", "Long job", `[[tool]] ${busy("NEVER", 5_000)}`);
+    await w.ok(scout, "await_owner", { question: "A question nobody will answer" });
+    const text = await w.ok(w.lead, "stop_agent", { agent: "scout-1", reason: "no longer needed" });
+    assert.match(text, /^Stopped scout-1\. No result will be delivered for a stopped agent\.\nscout-1 had not written a message in its last turn\.$/);
+    await quiesce(w);
+
+    const [result] = w.ledger.resultsOf(scout.id);
+    assert.equal(result?.status, "canceled");
+    assert.equal(result?.detail, "Stopped by lead-1: no longer needed");
+    assert.equal(result?.inline, true);
+    assert.equal((await w.host.getSession(scout.hostSessionId))?.archived, true);
+    assert.notEqual(w.ledger.getSession(scout.id)?.closedAt, null);
+    assert.equal(w.ledger.openQuestion(scout.id), null);
+    assert.equal(await w.ok(w.lead, "list_agents"), "No agents are working for you.");
+    assert.deepEqual(await w.leadInbox(), [], "neither the withdrawn question nor a result is sent for a stopped agent");
+
+    const again = await w.tool(w.lead, "stop_agent", { agent: "scout-1" });
+    assert.match(again.text, /scout-1 has already finished and its session is closed/);
+    assert.equal(w.orchestrator.toolsFor(scout.id).length, 0, "a stopped agent loses its tools");
+  });
+
+  it("does not stop an agent whose result was recorded while the stop was waiting its turn", async () => {
+    const w = await world({}, { debounceMs: 60_000 });
+    const scout = await w.delegate("scout", "Just finished", busy("FINISHED", 20));
+    await w.host.waitForTurn(scout.hostSessionId, 1_000);
+    const pumping = w.orchestrator.pump();
+    const stop = await w.tool(w.lead, "stop_agent", { agent: "scout-1" });
+    await pumping;
+    assert.equal(stop.isError, true);
+    assert.match(stop.text, /^scout-1 has already finished; its result is about to be delivered\./);
+    const [result] = w.ledger.resultsOf(scout.id);
+    assert.equal(result?.status, "completed");
+    assert.equal(result?.inline, false, "the result is still delivered as a message");
+  });
+
+  it("stops a three-level tree from the bottom up and leaves no agent behind", async () => {
+    const w = await world();
+    const top = await w.delegate("implementer", "Top", busy("TOP", 5_000));
+    const middle = await nest(w, top, "middle-1", busy("MIDDLE", 5_000));
+    const leaf = await nest(w, middle, "leaf-1", busy("LEAF", 5_000));
+    const order: string[] = [];
+    w.host.subscribe((event) => {
+      if (event.type === "session" && event.session.archived) order.push(event.session.id);
+    });
+
+    const text = await w.ok(w.lead, "stop_agent", { agent: "implementer-1" });
+    assert.match(text, /^Stopped implementer-1 and the agents it had started \(leaf-1, middle-1\)\./);
+    assert.deepEqual(order, [leaf.hostSessionId, middle.hostSessionId, top.hostSessionId]);
+    await quiesce(w);
+    for (const row of [top, middle, leaf]) {
+      assert.notEqual(w.ledger.getSession(row.id)?.closedAt, null);
+      assert.equal(w.ledger.resultsOf(row.id)[0]?.status, "canceled");
+    }
+    assert.deepEqual((await w.host.listSessions()).map((session) => session.id), [w.lead.hostSessionId], "only the lead is left on the host");
+    assert.deepEqual(await w.leadInbox(), []);
+  });
+
+  it("keeps the owner of an agent that cannot be stopped, and says so", async () => {
+    const w = await world();
+    const top = await w.delegate("implementer", "Top", busy("TOP", 300));
+    const stuck = await nest(w, top, "stuck-1", busy("STUCK", 5_000));
+    const sibling = await nest(w, top, "sibling-1", busy("SIBLING", 5_000));
+    w.host.failTerminate(stuck.hostSessionId, "the agent process does not respond");
+
+    const refused = await w.tool(w.lead, "stop_agent", { agent: "implementer-1" });
+    assert.equal(refused.isError, true);
+    assert.match(refused.text, /^Could not stop stuck-1: the agent process does not respond\nLeft running because an agent below it could not be stopped: implementer-1\.\nStopped: sibling-1\.\nimplementer-1 is still running\. Try stop_agent again in a moment\.$/);
+    assert.equal(w.ledger.getSession(top.id)?.closedAt, null, "the owner of the stuck agent stays registered, so the stuck agent is not orphaned");
+    assert.equal(w.ledger.getSession(stuck.id)?.closedAt, null);
+    assert.equal(w.ledger.ownerOf(stuck.id), top.id);
+    assert.notEqual(w.ledger.getSession(sibling.id)?.closedAt, null);
+    assert.equal(w.ledger.openRequests(top.id).length, 1, "the kept agent still owes its result");
+
+    w.host.failTerminate(stuck.hostSessionId, null);
+    assert.match(await w.ok(w.lead, "stop_agent", { agent: "implementer-1" }), /^Stopped implementer-1 and the agents it had started \(stuck-1\)\./);
+    await quiesce(w);
+    assert.deepEqual((await w.host.listSessions()).map((session) => session.id), [w.lead.hostSessionId]);
+  });
+});
+
+describe("looking at an agent", () => {
+  it("shows what an agent is doing, what it asked, and how it ended", async () => {
+    const w = await world();
+    const scout = await w.delegate("scout", "Inspect me", `[[tool]] ${busy("FINDINGS", 80)}`);
+    assert.match(await w.ok(w.lead, "inspect_agent", { agent: "scout-1" }), /^scout-1 \(scout on fake\/model\)\nTask: "Inspect me"\nState: working for \d+s\.\nHost status: running\.\nIt has not written a message this turn\.$/);
+
+    await w.ok(scout, "await_owner", { question: "Is this the right module?" });
+    assert.match(await w.ok(w.lead, "inspect_agent", { agent: "scout-1" }), /State: paused for \d+s, waiting for your answer\. Answer with reply_agent\.\nIts question:\nIs this the right module\?/);
+    await w.host.waitForTurn(scout.hostSessionId, 1_000);
+    assert.match(await w.ok(w.lead, "inspect_agent", { agent: "scout-1" }), /Host status: idle\.\nTool calls this turn: 1; latest: Read\.\nIts latest message:\nFINDINGS$/);
+
+    await w.ok(w.lead, "reply_agent", { agent: "scout-1", answer: reply("FINAL") });
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the result reaches the lead");
+    await quiesce(w);
+    assert.match(await w.ok(w.lead, "inspect_agent", { agent: "scout-1" }), /^scout-1 \(scout on fake\/model\)\nTask: "Inspect me"\nState: finished with status "completed"; its session is closed\. Result ref: result:scout-1#1\.$/);
+  });
+
+  it("reads the latest steps of an agent, shortened, also after it finished", async () => {
+    const w = await world({}, { limits: { entryMaxChars: 80, transcriptMaxChars: 400 } });
+    const scout = await w.delegate("scout", "Read me", `[[tool]] ${reply("SHORT")} ${"padding ".repeat(60)}`);
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the result reaches the lead");
+    await quiesce(w);
+    const text = await w.ok(w.lead, "read_agent_transcript", { agent: "scout-1" });
+    assert.match(text, /^The last 4 entries of scout-1, oldest first\.\n\n\[user\] You are `scout-1`/);
+    assert.match(text, /characters omitted by tropero/);
+    assert.match(text, /\n\n\[assistant\] Let me look\.\n\n\[tool\] Read\n\n\[assistant\] SHORT$/);
+    assert.ok(text.length < 600);
+
+    const two = await w.ok(w.lead, "read_agent_transcript", { agent: "scout-1", limit: 2 });
+    assert.match(two, /^The last 2 entries of scout-1, oldest first\. Pass a larger limit to see further back\.\n\n\[tool\] Read\n\n\[assistant\] SHORT$/);
+    assert.match((await w.tool(w.lead, "read_agent_transcript", { agent: "scout-1", limit: 0 })).text, /"limit" must be a whole number from 1 to 200/);
+    void scout;
+  });
+
+  it("does not let a lead look at or control another lead's agent", async () => {
+    const w = await world();
+    await w.delegate("scout", "Mine", busy("MINE", 200));
+    const other = await w.orchestrator.createLead({ provider: "fake/model", cwd: "/tmp" });
+    for (const [name, args] of [
+      ["inspect_agent", {}],
+      ["read_agent_transcript", {}],
+      ["stop_agent", {}],
+      ["steer_agent", { message: "x" }],
+      ["interrupt_agent", { task: "x" }],
+      ["reply_agent", { answer: "x" }],
+    ] as const) {
+      const refused = await w.tool(other, name, { agent: "scout-1", ...args });
+      assert.equal(refused.isError, true, name);
+      assert.match(refused.text, /^You have no agent named "scout-1"\.\nYou have no agents right now\.$/, name);
+    }
+  });
+});
+
+describe("rooms", () => {
+  it("launches every session with the room of its provider", async () => {
+    const w = await world({}, { sessionDefaults: (provider) => ({ env: { ROOM_OF: provider.split("/")[0] ?? "" }, providerSettings: { excluded: ["/home/me/.agent/**"] } }) });
+    const scout = await w.delegate("scout", "In a room", busy("X", 20));
+    const lead = await w.orchestrator.createLead({ provider: "fake/model", cwd: "/tmp" });
+    for (const row of [scout, lead]) {
+      const spec = w.host.specOf(row.hostSessionId);
+      assert.deepEqual(spec?.env, { ROOM_OF: "fake" });
+      assert.deepEqual(spec?.providerSettings, { excluded: ["/home/me/.agent/**"] });
+    }
+  });
+});
+
+describe("reporting a result", () => {
+  it("takes the report an agent files with report_result as the result, not its last message", async () => {
+    const w = await world({}, TOOLS);
+    const scout = await w.delegate("scout", "Count files", busy("CHATTER", 150));
+    const brief = w.host.specOf(scout.hostSessionId)?.prompt ?? "";
+    assert.match(brief, /call `report_result` with ticket `tk-[0-9a-f]{6}`, exactly once, as your LAST action\. Its `report` is the only thing your owner receives/);
+    assert.match(brief, /A turn may end in only two ways: after `report_result` \(you are finished\) or after `await_owner` \(you need a decision\)\./);
+
+    assert.match(await w.report(scout, "There are 7 files."), /^Report recorded for "Count files"\. End your turn now: do not call any other tool\./);
+    assert.equal(w.ledger.resultsOf(scout.id).length, 0, "a report becomes the result only when the agent's turn ends");
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the result reaches the lead");
+    const text = (await w.leadInbox())[0]?.text ?? "";
+    assert.match(text, /status="completed" ref="result:scout-1#1">\nThere are 7 files\.\n<\/agent-result>/);
+    assert.doesNotMatch(text, /CHATTER/);
+    await quiesce(w);
+    assert.deepEqual(await w.inboxOf(scout), [], "an agent that reported is not reminded of anything");
+  });
+
+  it("keeps the last report when an agent reports twice, with the status it gave", async () => {
+    const w = await world({}, TOOLS);
+    const scout = await w.delegate("scout", "Try the build", busy("X", 150));
+    await w.report(scout, "The build passes.");
+    await w.report(scout, "Correction: the build fails on step 3.", "failed");
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the result reaches the lead");
+    assert.match((await w.leadInbox())[0]?.text ?? "", /status="failed" ref="result:scout-1#1">\nCorrection: the build fails on step 3\.\n<\/agent-result>/);
+    assert.equal(w.ledger.resultsOf(scout.id).length, 1);
+    await quiesce(w);
+  });
+
+  it("rejects a report for a task that was replaced, and says which task and ticket are current", async () => {
+    const w = await world({}, TOOLS);
+    const scout = await w.delegate("scout", "Old task", busy("OLD", 400));
+    const old = await w.ticketOf(scout);
+    await w.ok(w.lead, "interrupt_agent", { agent: "scout-1", title: "New task", task: busy("NEW", 250) });
+    await until(async () => (await w.inboxOf(scout)).length === 1, "the new task reaches the agent");
+    assert.match((await w.inboxOf(scout))[0] ?? "", /Stop the previous task: .* Its ticket is no longer valid; do not report on it\./);
+    const fresh = await w.ticketOf(scout);
+    assert.notEqual(fresh, old);
+
+    const stale = await w.tool(scout, "report_result", { ticket: old, status: "completed", report: "The old task is done." });
+    assert.equal(stale.isError, true);
+    assert.equal(
+      stale.text,
+      `Ticket "${old}" does not belong to your current task, so this report was not recorded.\n` +
+        `Your current task is "New task", ticket ${fresh}. If your earlier task was replaced, do not report on it: do the current task, then report with the current ticket.`,
+    );
+    assert.match((await w.tool(scout, "report_result", { ticket: fresh, status: "done", report: "x" })).text, /^"status" must be "completed" or "failed"\.$/);
+    assert.match((await w.tool(scout, "report_result", { ticket: fresh, status: "completed", report: "  " })).text, /^"report" is required and must be a non-empty string\.$/);
+    assert.equal(w.ledger.latestRequestFor(scout.id)?.report, null, "none of the refused calls left a report behind");
+
+    await w.report(scout, "The new task is done.");
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the result reaches the lead");
+    assert.match((await w.leadInbox())[0]?.text ?? "", /task="New task" status="completed" ref="result:scout-1#1">\nThe new task is done\.\n/);
+    await quiesce(w);
+    assert.equal(w.ledger.resultsOf(scout.id).length, 1);
+  });
+
+  it("reminds an agent that ends its turn without reporting, and takes the report it files then", async () => {
+    const w = await world({}, TOOLS);
+    // Tiêu đề nằm trong lời nhắc, nên lượt đọc lời nhắc của agent cũng kéo dài 250 ms: đủ để nó báo cáo.
+    const scout = await w.delegate("scout", "[[sleep:250]] Summarize", reply("ALL-DONE-IN-PROSE"));
+    await until(async () => (await w.inboxOf(scout)).length === 1, "the reminder reaches the agent", 5_000);
+    const [nudge = ""] = await w.inboxOf(scout);
+    assert.match(nudge, /^\[tropero\] Automated system notice\. This is not a reply from your owner and not an approval of anything\.\n\nYour turn ended without a report, so your owner has received nothing from you: plain-text messages are not delivered\./);
+    assert.match(nudge, new RegExp(`ticket \`${await w.ticketOf(scout)}\``));
+    assert.doesNotMatch(nudge, /final reminder/);
+    assert.equal(w.ledger.resultsOf(scout.id).length, 0, "a turn that just ends is never taken as a finished task");
+    assert.deepEqual(w.orchestrator.listAgents(w.lead.id).map((agent) => agent.state), ["working"]);
+
+    await w.report(scout, "Summary: three modules, no tests.");
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the result reaches the lead", 5_000);
+    assert.match((await w.leadInbox())[0]?.text ?? "", /status="completed" ref="result:scout-1#1">\nSummary: three modules, no tests\.\n/);
+    await quiesce(w);
+    assert.equal((await w.inboxOf(scout)).length, 1, "one reminder was enough");
+  });
+
+  it("records a failure, with the agent's last message, when it never reports after two reminders", async () => {
+    const w = await world({}, TOOLS);
+    const scout = await w.delegate("scout", "Chatty", reply("PROSE-ONLY"));
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the failure reaches the lead", 5_000);
+    const text = (await w.leadInbox())[0]?.text ?? "";
+    assert.match(
+      text,
+      /status="failed" ref="result:scout-1#1" reason="The agent ended its turn 3 times without calling report_result or await_owner\. Its last message is included; treat it as unverified\.">\nOK\n<\/agent-result>/,
+    );
+    const nudges = await w.inboxOf(scout);
+    assert.equal(nudges.length, 2);
+    assert.doesNotMatch(nudges[0] ?? "", /final reminder/);
+    assert.match(nudges[1] ?? "", /This is the final reminder\. If this turn also ends without `report_result` or `await_owner`, the task is recorded as failed\.\n\n<tropero-message /);
+    await quiesce(w);
+    assert.equal(w.ledger.resultsOf(scout.id).length, 1);
+    assert.equal(w.orchestrator.stats().nudges, 2);
+  });
+
+  it("drops a report when the owner steers afterwards, so the agent reports again with the guidance applied", async () => {
+    const w = await world({}, TOOLS);
+    const scout = await w.delegate("scout", "Write notes", busy("X", 300));
+    await w.report(scout, "Notes written.");
+    await w.ok(w.lead, "steer_agent", { agent: "scout-1", message: "Also cover the CLI." });
+    assert.equal(w.ledger.latestRequestFor(scout.id)?.report, null);
+    await until(async () => (await w.inboxOf(scout)).length === 1, "the guidance reaches the agent");
+    assert.match((await w.inboxOf(scout))[0] ?? "", /If you had already called `report_result`, that report was discarded: apply the guidance, then call `report_result` again with ticket `tk-[0-9a-f]{6}`/);
+    await w.report(scout, "Notes written, CLI included.");
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the result reaches the lead");
+    await quiesce(w);
+    assert.equal(w.ledger.resultsOf(scout.id)[0]?.body, "Notes written, CLI included.");
+  });
+
+  it("lets the later of a report and a question win", async () => {
+    const w = await world({}, TOOLS);
+    // Báo cáo rồi mới hỏi: câu hỏi thắng, agent tạm dừng, báo cáo sớm bị bỏ.
+    const first = await w.delegate("scout", "Report then ask", busy("X", 60));
+    await w.report(first, "Premature.");
+    await w.ok(first, "await_owner", { question: "Wait: main or release?" });
+    await until(async () => (await w.leadInbox()).length === 1, "the question reaches the lead");
+    await w.host.waitForTurn(first.hostSessionId, 1_000);
+    await quiesce(w);
+    assert.equal(w.ledger.resultsOf(first.id).length, 0);
+    assert.deepEqual(w.orchestrator.listAgents(w.lead.id).map((agent) => agent.state), ["blocked"]);
+    await w.ok(w.lead, "reply_agent", { agent: "scout-1", answer: "[[sleep:200]] Main." });
+    await until(async () => (await w.inboxOf(first)).length === 1, "the answer reaches the agent");
+    await w.report(first, "Done on main.");
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the first result reaches the lead");
+    assert.equal(w.ledger.resultsOf(first.id)[0]?.body, "Done on main.");
+
+    // Hỏi rồi mới báo cáo: báo cáo thắng, câu hỏi được rút lại.
+    const second = await w.delegate("scout", "Ask then report", busy("X", 150));
+    await w.ok(second, "await_owner", { question: "Tabs or spaces?" });
+    await w.report(second, "Decided myself: spaces.");
+    assert.equal(w.ledger.openQuestion(second.id), null);
+    await until(async () => (await w.deliveries("scout-2")) === 1, "the second result reaches the lead");
+    assert.equal(w.ledger.resultsOf(second.id)[0]?.body, "Decided myself: spaces.");
+    const late = await w.tool(w.lead, "reply_agent", { agent: "scout-2", answer: "Tabs." });
+    assert.equal(late.isError, true);
+    await quiesce(w);
+  });
+
+  it("uses the report an agent filed even when the host restarted before tropero saw its turn end", async () => {
+    const w = await world({}, TOOLS);
+    const scout = await w.delegate("scout", "Unseen", busy("X", 80));
+    await w.report(scout, "Reported before everything went down.");
+    w.crash();
+    await w.host.waitForTurn(scout.hostSessionId, 1_000);
+    await w.host.simulateRestart();
+
+    await w.boot();
+    await until(async () => (await w.leadInbox()).length === 1, "a result reaches the lead");
+    assert.match((await w.leadInbox())[0]?.text ?? "", /status="completed" ref="result:scout-1#1">\nReported before everything went down\.\n/);
+    await quiesce(w);
+    assert.equal(w.ledger.resultsOf(scout.id).length, 1);
+  });
+
+  it("falls back to the final message for an agent whose provider cannot be given tropero tools", async () => {
+    const w = await world({ capabilities: { mcpServers: false } }, TOOLS);
+    const scout = await w.delegate("scout", "No tools", reply("PLAIN-ANSWER"));
+    const brief = w.host.specOf(scout.hostSessionId)?.prompt ?? "";
+    assert.match(brief, /When your turn ends, your last message is taken as the final result/);
+    assert.doesNotMatch(brief, /report_result|ticket/);
+    assert.equal(w.host.specOf(scout.hostSessionId)?.mcpServers, undefined);
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the result reaches the lead");
+    assert.match((await w.leadInbox())[0]?.text ?? "", /status="completed" ref="result:scout-1#1">\nPLAIN-ANSWER\n/);
+    await quiesce(w);
+  });
+});
+
+describe("questions nobody answers", () => {
+  it("repeats an unanswered question to its owner after 5 and 15 minutes, then stops repeating but keeps it open", async () => {
+    const w = await world();
+    const scout = await w.delegate("scout", "Pick a branch", busy("WAITING", 30));
+    await w.ok(scout, "await_owner", { question: "Main or release?" });
+    await until(async () => (await w.leadInbox()).length === 1, "the question reaches the lead");
+    await quiesce(w);
+
+    w.advance(4 * MINUTE);
+    await quiesce(w);
+    assert.equal((await w.leadInbox()).length, 1, "nothing is repeated before 5 minutes");
+
+    w.advance(MINUTE);
+    await w.orchestrator.pump();
+    await until(async () => (await w.leadInbox()).length === 2, "the first reminder reaches the lead");
+    const first = (await w.leadInbox())[1]?.text ?? "";
+    assert.match(first, /^\[tropero\] 1 reminder of an unanswered question from your agents\. No other agents are working for you\./);
+    assert.match(first, /<agent-question agent="scout-1" definition="scout" task="Pick a branch" waiting="5m" reminder="1">\nMain or release\?\n<\/agent-question>/);
+    assert.match(first, /A reminder means the question is still open: answer it now, or stop the agent with stop_agent\. A question left open is raised to the user\./);
+    await quiesce(w);
+
+    w.advance(9 * MINUTE);
+    await quiesce(w);
+    assert.equal((await w.leadInbox()).length, 2, "the second reminder waits 10 more minutes");
+    w.advance(MINUTE);
+    await w.orchestrator.pump();
+    await until(async () => (await w.leadInbox()).length === 3, "the second reminder reaches the lead");
+    assert.match((await w.leadInbox())[2]?.text ?? "", /waiting="15m" reminder="2">\nMain or release\?/);
+    await quiesce(w);
+
+    w.advance(10 * MINUTE);
+    await quiesce(w);
+    assert.equal((await w.leadInbox()).length, 3, "two reminders, then no more");
+    assert.equal(w.orchestrator.stats().reminders, 2);
+    assert.equal(w.ledger.resultsOf(scout.id).length, 0);
+    assert.notEqual(w.ledger.openQuestion(scout.id), null, "the question is never dropped on its own");
+
+    await w.ok(w.lead, "reply_agent", { agent: "scout-1", answer: `Main. ${reply("ON-MAIN")}` });
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the result reaches the lead");
+    await quiesce(w);
+    assert.equal(w.ledger.resultsOf(scout.id)[0]?.body, "ON-MAIN");
+  });
+
+  it("raises a question its owner ignores to the owner's owner, then to the user, and repeats it there", async () => {
+    const humans: QuestionView[] = [];
+    const w = await world({}, { onNeedsHuman: (question) => humans.push(question) });
+    const top = await w.delegate("implementer", "Build it", busy("TOP", 60_000));
+    const leaf = await nest(w, top, "leaf-1", busy("WAITING", 30));
+    await w.ok(leaf, "await_owner", { question: "Which schema?" });
+    await w.host.waitForTurn(leaf.hostSessionId, 1_000);
+
+    w.advance(29 * MINUTE);
+    await quiesce(w);
+    assert.deepEqual(await w.leadInbox(), [], "nothing reaches the level above before 30 minutes");
+
+    w.advance(MINUTE);
+    await w.orchestrator.pump();
+    await until(async () => (await w.leadInbox()).length === 1, "the escalation reaches the lead");
+    const text = (await w.leadInbox())[0]?.text ?? "";
+    assert.match(text, /^\[tropero\] 1 escalation from your agents\. Still working: implementer-1 \("Build it"\)\./);
+    assert.match(text, /<agent-escalation agent="leaf-1" task="leaf-1" waiting="30m" unanswered-by="implementer-1" your-agent="implementer-1">\nWhich schema\?\n<\/agent-escalation>/);
+    assert.match(text, /You cannot answer in the owner's place: push your own agent \(named in your-agent\) with steer_agent, or stop it if it is stuck\./);
+    const refused = await w.tool(w.lead, "reply_agent", { agent: "leaf-1", answer: "v2" });
+    assert.match(refused.text, /^You have no agent named "leaf-1"\./, "the level above is told, but cannot answer in the owner's place");
+    assert.equal(humans.length, 0);
+    await quiesce(w);
+
+    // Phía trên Lead không còn ai: bậc kế tiếp là người.
+    w.advance(30 * MINUTE);
+    await quiesce(w);
+    assert.equal(humans.length, 1);
+    assert.deepEqual([humans[0]?.agent, humans[0]?.owner, humans[0]?.question, humans[0]?.needsHuman], ["leaf-1", "implementer-1", "Which schema?", true]);
+    assert.ok((humans[0]?.waitingMs ?? 0) >= 60 * MINUTE);
+    w.advance(29 * MINUTE);
+    await quiesce(w);
+    assert.equal(humans.length, 1);
+    w.advance(MINUTE);
+    await quiesce(w);
+    assert.equal(humans.length, 2, "an open question keeps coming back to the user; it never goes silent");
+    assert.equal(w.ledger.resultsOf(leaf.id).length, 0);
+    assert.equal(w.ledger.getSession(leaf.id)?.closedAt, null, "the waiting agent is neither canceled nor stopped");
+    assert.deepEqual(w.orchestrator.openQuestions().map((question) => [question.agent, question.needsHuman]), [["leaf-1", true]]);
+
+    assert.deepEqual(await w.orchestrator.answerAsUser({ agent: "leaf-1", answer: `Use v2. ${reply("MIGRATED")}` }), { handle: "leaf-1", owner: "implementer-1" });
+    await until(() => w.ledger.resultsOf(leaf.id).length === 1, "the agent finishes with the user's answer");
+    assert.equal(w.ledger.resultsOf(leaf.id)[0]?.body, "MIGRATED");
+    assert.match((await w.inboxOf(leaf))[0] ?? "", /^\[tropero\] The user answered your question directly, in place of `implementer-1`\./);
+    assert.deepEqual(w.orchestrator.openQuestions(), []);
+    await w.ok(w.lead, "stop_agent", { agent: "implementer-1" });
+    assert.deepEqual(w.errors.filter((error) => !isTroperoError(error)), []);
+  });
+
+  it("tells the owner when the user answered in its place, so it does not answer again", async () => {
+    const humans: QuestionView[] = [];
+    const w = await world({}, { onNeedsHuman: (question) => humans.push(question) });
+    const scout = await w.delegate("scout", "Pick a branch", busy("WAITING", 30));
+    await w.ok(scout, "await_owner", { question: "Main or release?" });
+    await until(async () => (await w.leadInbox()).length === 1, "the question reaches the lead");
+    await quiesce(w);
+    w.advance(30 * MINUTE);
+    await quiesce(w);
+    assert.deepEqual(humans.map((question) => [question.agent, question.owner, question.title]), [["scout-1", "lead-1", "Pick a branch"]]);
+
+    await assert.rejects(w.orchestrator.answerAsUser({ agent: "ghost-9", answer: "x" }), /There is no agent named "ghost-9"\./);
+    assert.deepEqual(await w.orchestrator.answerAsUser({ agent: "scout-1", answer: `Main. ${reply("ON-MAIN")}` }), { handle: "scout-1", owner: "lead-1" });
+    const again = await w.tool(w.lead, "reply_agent", { agent: "scout-1", answer: "Release." });
+    assert.equal(again.isError, true, "a question takes one answer, whoever gives it");
+
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the result reaches the lead");
+    await quiesce(w);
+    const inbox = (await w.leadInbox()).map((entry) => entry.text).join("\n\n");
+    assert.match(inbox, /<user-answered agent="scout-1" definition="scout" task="Pick a branch">\nQuestion:\nMain or release\?\n\nThe user's answer:\nMain\. Reply with exactly ON-MAIN and nothing else\.\n<\/user-answered>/);
+    assert.match(inbox, /The user answered those questions themselves; the agents have the answers and are working again\. Do not answer them again\./);
+    assert.equal(w.ledger.resultsOf(scout.id)[0]?.body, "ON-MAIN");
+    await assert.rejects(w.orchestrator.answerAsUser({ agent: "scout-1", answer: "x" }), /scout-1 has no question waiting for an answer\./);
+  });
+});
+
+describe("running for a long time", () => {
+  it("finishes a stop that a crash cut short, and reports it as canceled, not as a lost agent", async () => {
+    const w = await world();
+    const scout = await w.delegate("scout", "Long job", busy("NEVER", 5_000));
+    // Tiến trình chết ngay sau khi host đã dừng agent, trước khi sổ cái kịp ghi gì.
+    const terminate = w.host.terminate.bind(w.host);
+    const transaction = w.ledger.transaction.bind(w.ledger);
+    w.host.terminate = async (id) => {
+      await terminate(id);
+      w.crash();
+      w.ledger.transaction = () => {
+        throw new Error("the process died here");
+      };
+    };
+    const cut = await w.tool(w.lead, "stop_agent", { agent: "scout-1", reason: "no longer needed" });
+    assert.equal(cut.isError, true);
+    w.host.terminate = terminate;
+    w.ledger.transaction = transaction;
+    w.errors.length = 0;
+    assert.equal(w.ledger.getSession(scout.id)?.closedAt, null, "the ledger still believes the agent is working");
+    assert.equal((await w.host.getSession(scout.hostSessionId))?.archived, true);
+
+    await w.boot();
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the stop is reported to the lead");
+    await quiesce(w);
+    const inbox = (await w.leadInbox()).map((entry) => entry.text).join("\n\n");
+    assert.match(inbox, /status="canceled" ref="result:scout-1#1" reason="Stopped by lead-1: no longer needed \(completed after tropero restarted\)">/);
+    assert.equal(inbox.match(/<agent-result /g)?.length, 1);
+    assert.doesNotMatch(inbox, /status="failed"/);
+    assert.notEqual(w.ledger.getSession(scout.id)?.closedAt, null);
+    assert.deepEqual(w.ledger.openOperations(), []);
+    assert.equal(w.orchestrator.stats().recoveredStops, 1);
+  });
+
+  it("stays the same size after many delegations, and trims what is old while keeping every report readable", async () => {
+    const WAVES = 6;
+    const PER_WAVE = 25;
+    const w = await world({}, { limits: { maxActiveAgents: PER_WAVE } });
+    for (let wave = 0; wave < WAVES; wave++) {
+      await Promise.all(Array.from({ length: PER_WAVE }, (_, index) => w.delegate("scout", `Job ${wave}-${index}`, reply("DONE"))));
+      await until(() => w.ledger.listOpenSessions().length === 1 && w.ledger.unconfirmedMessages().length === 0, `wave ${wave} is delivered and cleaned up`, 20_000);
+    }
+    await quiesce(w);
+    const total = WAVES * PER_WAVE;
+    assert.equal(w.ledger.counts().results, total);
+    assert.equal((await w.host.listSessions()).length, 1, "only the lead is left on the host");
+
+    // Bộ nhớ chỉ giữ việc đang chạy, không giữ mọi việc đã từng chạy.
+    const stats = w.orchestrator.stats();
+    assert.deepEqual([stats.starting, stats.hints, stats.dirty, stats.watchedStatuses], [0, 0, 0, 1]);
+
+    // Một vòng xử lý lúc rảnh không hỏi host điều gì, dù lịch sử dài bao nhiêu.
+    let hostCalls = 0;
+    for (const name of ["getSession", "readTranscript", "readLastTurn"] as const) {
+      const original = w.host[name].bind(w.host) as (...args: unknown[]) => unknown;
+      (w.host as unknown as Record<string, unknown>)[name] = (...args: unknown[]) => {
+        hostCalls++;
+        return original(...args);
+      };
+    }
+    await w.orchestrator.pump();
+    assert.equal(hostCalls, 0);
+
+    // Tám ngày sau: nội dung tin đã giao và các thao tác đã xong được dọn; báo cáo thì còn nguyên.
+    assert.ok(w.ledger.counts().operations >= total);
+    w.advance(8 * 24 * 60 * MINUTE);
+    await w.orchestrator.pump();
+    assert.equal(w.ledger.counts().operations, 0);
+    assert.ok((w.orchestrator.stats().pruned ?? 0) > total, "message bodies were trimmed too");
+    assert.match(await w.ok(w.lead, "read_evidence", { ref: "result:scout-1#1" }), /Lines 1-1 of 1\.\n\nDONE\n\nEnd of the report\.$/);
+    assert.deepEqual(w.ledger.check(), []);
+  });
+});
+
+describe("passing results on", () => {
+  it("hands a finished agent's report to a new agent by its ref, after the first agent is gone", async () => {
+    const w = await world();
+    const scout = await w.delegate("scout", "Find the entry point", reply("ENTRY-IS-MAIN"));
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the result reaches the lead");
+    assert.match((await w.leadInbox())[0]?.text ?? "", /To hand a result to another agent, put its ref in "files" of delegate_agent; to have the same agent continue, call resume_agent with the ref\.\n\n<tropero-message /);
+    await until(() => w.ledger.getSession(scout.id)?.closedAt !== null, "the first agent is cleaned up");
+
+    const implementer = await w.delegate("implementer", "Change it", busy("CHANGED", 30), ["result:scout-1#1"]);
+    const brief = w.host.specOf(implementer.hostSessionId)?.prompt ?? "";
+    assert.match(
+      brief,
+      /# Attached\nRead these before you start\.\n- `result:scout-1#1`: the report of scout-1 on "Find the entry point" \(status completed\)\n<attached-result ref="result:scout-1#1">\nENTRY-IS-MAIN\n<\/attached-result>\n\n# How to finish/,
+    );
+    assert.equal(await w.ok(w.lead, "read_evidence", { ref: "result:scout-1#1" }), 'result:scout-1#1: report of scout-1 on "Find the entry point", status completed. Lines 1-1 of 1.\n\nENTRY-IS-MAIN\n\nEnd of the report.');
+    await until(async () => (await w.deliveries("implementer-1")) === 1, "the second result reaches the lead");
+    assert.match((await w.leadInbox())[1]?.text ?? "", /ref="result:implementer-1#2">\nCHANGED\n/);
+    await quiesce(w);
+  });
+
+  it("attaches files by path, and starts nothing when any attachment is unusable", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "tropero-attach-"));
+    try {
+      writeFileSync(path.join(dir, "contract.md"), "GET /items\n");
+      writeFileSync(path.join(dir, "big.bin"), "x".repeat(2_000));
+      const w = await world({}, { limits: { attachmentMaxBytes: 1_000 } });
+      const lead = await w.orchestrator.createLead({ provider: "fake/model", cwd: dir });
+
+      const bad = await w.tool(lead, "delegate_agent", { agent: "scout", title: "T", task: "x", files: ["contract.md", "missing.md", ".", "big.bin", "result:ghost-1#9"] });
+      assert.equal(bad.isError, true);
+      assert.equal(
+        bad.text,
+        [
+          "Nothing was started: 4 of 5 attachments cannot be used.",
+          `- missing.md: no such file (looked for ${path.join(dir, "missing.md")})`,
+          "- .: not a file; name the files one by one",
+          "- big.bin: 2.0 KB is over the 1000 B limit",
+          '- result:ghost-1#9: You have no result "result:ghost-1#9".',
+          'Fix "files" and call again.',
+        ].join("\n"),
+      );
+      assert.equal(w.ledger.listOpenSessions().length, 2, "only the two leads exist");
+      assert.match((await w.tool(lead, "delegate_agent", { agent: "scout", title: "T", task: "x", files: "contract.md" })).text, /^"files" must be a list of non-empty strings\.$/);
+      assert.match((await w.tool(lead, "delegate_agent", { agent: "scout", title: "T", task: "x", files: Array.from({ length: 21 }, (_, i) => `f${i}`) })).text, /^"files" takes at most 20 entries; you passed 21\.$/);
+
+      const accepted = await w.ok(lead, "delegate_agent", { agent: "scout", title: "Follow the contract", task: busy("X", 20), files: ["contract.md"] });
+      const scout = w.ledger.findSessionByHandle(/^Accepted: (\S+)/.exec(accepted)?.[1] ?? "") as SessionRow;
+      assert.match(w.host.specOf(scout.hostSessionId)?.prompt ?? "", new RegExp(`# Attached\\nRead these before you start\\.\\n- \`${path.join(dir, "contract.md")}\` \\(file, 11 B\\)\\n\\n# How to finish`));
+
+      const replaced = await w.tool(lead, "interrupt_agent", { agent: scout.handle, task: "y", files: ["missing.md"] });
+      assert.match(replaced.text, /^Nothing was started: 1 of 1 attachments cannot be used\./);
+      assert.equal(w.ledger.latestRequestFor(scout.id)?.title, "Follow the contract", "a refused replacement leaves the running task alone");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("pages through a long report, and shows it only to those it was given to", async () => {
+    const w = await world({}, { ...TOOLS, limits: { resultMaxChars: 200, attachmentInlineChars: 200 } });
+    const ref = "result:scout-1#1";
+    const scout = await w.delegate("scout", "Survey", busy("X", 100));
+    await w.report(scout, Array.from({ length: 250 }, (_, index) => `finding ${index + 1}`).join("\n"));
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the result reaches the lead");
+    assert.match((await w.leadInbox())[0]?.text ?? "", /characters omitted by tropero[\s\S]*\n\[Shortened\. Read all of it with read_evidence, ref "result:scout-1#1"\.\]\n<\/agent-result>/);
+
+    const first = await w.ok(w.lead, "read_evidence", { ref, limit: 100 });
+    assert.match(first, /^result:scout-1#1: report of scout-1 on "Survey", status completed\. Lines 1-100 of 250\.\n\nfinding 1\nfinding 2\n/);
+    assert.match(first, /\nfinding 100\n\nMore follows: call read_evidence again with offset 100\.$/);
+    assert.match(await w.ok(w.lead, "read_evidence", { ref, offset: 200 }), /Lines 201-250 of 250\.\n\nfinding 201\n[\s\S]*\nfinding 250\n\nEnd of the report\.$/);
+    assert.equal((await w.tool(w.lead, "read_evidence", { ref, offset: 250 })).text, "result:scout-1#1 has 250 lines; offset 250 is past the end.");
+    assert.equal((await w.tool(w.lead, "read_evidence", { ref: "scout-1" })).text, '"scout-1" is not a result ref.\nA result ref looks like "result:scout-1#4".');
+
+    // Không tồn tại và không được đọc trả cùng một lỗi: không lộ ra kết quả nào có thật.
+    const stranger = await w.orchestrator.createLead({ provider: "fake/model", cwd: "/tmp" });
+    for (const [caller, wanted] of [[stranger, ref], [w.lead, "result:scout-1#99"], [w.lead, "result:ghost-1#1"]] as const) {
+      const refused = await w.tool(caller, "read_evidence", { ref: wanted });
+      assert.equal(refused.text, `You have no result "${wanted}".\nUse a ref exactly as it appears on a result you received or on an attachment of your task.`);
+    }
+
+    const implementer = await w.delegate("implementer", "Act on it", busy("X", 300), [ref]);
+    const bystander = await w.delegate("scout", "Unrelated", busy("X", 300));
+    assert.match(w.host.specOf(implementer.hostSessionId)?.prompt ?? "", /\n\[Shortened\. Read all of it with read_evidence, ref "result:scout-1#1"\.\]\n<\/attached-result>/);
+    assert.match(await w.ok(implementer, "read_evidence", { ref, limit: 1 }), /Lines 1-1 of 250\.\n\nfinding 1\n\nMore follows/);
+    assert.match((await w.tool(bystander, "read_evidence", { ref })).text, /^You have no result "result:scout-1#1"\./);
+  });
+
+  it("lets an agent pass results it holds up to its owner with attach_handoff", async () => {
+    const w = await world({}, TOOLS);
+    const top = await w.delegate("implementer", "Build it", busy("X", 600));
+    const leaf = await nest(w, top, "leaf-1", reply("LEAF-FOUND-IT"));
+    await until(() => w.ledger.resultsOf(leaf.id).length === 1, "the nested agent has a result");
+    assert.match((await w.tool(w.lead, "read_evidence", { ref: "result:leaf-1#1" })).text, /^You have no result/, "a result two levels down is not readable until it is handed up");
+    assert.match((await w.tool(top, "attach_handoff", { results: ["result:ghost-1#7"] })).text, /^You have no result "result:ghost-1#7"\./);
+
+    assert.equal(await w.ok(top, "attach_handoff", { results: ["result:leaf-1#1"] }), "These results will travel with your report: result:leaf-1#1.");
+    await w.report(top, "Built. The details are in the attached result.");
+    await until(async () => (await w.deliveries("implementer-1")) === 1, "the result reaches the lead");
+    assert.match((await w.leadInbox())[0]?.text ?? "", /<agent-result agent="implementer-1" definition="implementer" task="Build it" status="completed" ref="result:implementer-1#2" attached="result:leaf-1#1">/);
+    assert.match(await w.ok(w.lead, "read_evidence", { ref: "result:leaf-1#1" }), /\n\nLEAF-FOUND-IT\n\nEnd of the report\.$/);
+    assert.match(await w.ok(w.lead, "read_evidence", { ref: "result:implementer-1#2" }), /Lines 1-1 of 1\.\nResults attached to it: result:leaf-1#1\.\n\nBuilt\./);
+    assert.deepEqual(w.errors.filter((error) => !isTroperoError(error)), []);
+  });
+});
+
+describe("continuing a finished agent", () => {
+  it("tells the owner when a finished agent's context is large, so a fresh agent is weighed against resuming", async () => {
+    const small = await world({}, TOOLS);
+    await small.report(await small.delegate("scout", "Look", busy("X", 50)), "Found it.");
+    await until(async () => (await small.deliveries("scout-1")) === 1, "the result reaches the lead");
+    assert.doesNotMatch((await small.inboxOf(small.lead)).join("\n"), /tokens of context/);
+
+    const large = await world({}, { ...TOOLS, limits: { largeContextTokens: 10 } });
+    await large.report(await large.delegate("scout", "Look", busy("X", 50)), "Found it.");
+    await until(async () => (await large.deliveries("scout-1")) === 1, "the result reaches the lead");
+    assert.match(
+      (await large.inboxOf(large.lead)).join("\n"),
+      /call resume_agent with the ref\. scout-1 ended with about \d+k tokens of context: for follow-up work, a fresh agent given the ref is usually cheaper than resume_agent\./,
+    );
+  });
+
+  it("brings an agent back in its old session for a new task, with a new ticket, and delivers a second result", async () => {
+    const w = await world({}, TOOLS);
+    const scout = await w.delegate("scout", "First look", busy("X", 100));
+    const token = /^Bearer (\S+)$/.exec((w.host.specOf(scout.hostSessionId)?.mcpServers?.[MCP_SERVER_NAME] as { headers?: Record<string, string> }).headers?.Authorization ?? "")?.[1] as string;
+    const firstTicket = await w.ticketOf(scout);
+    await w.report(scout, "The parser lives in src/parse.ts.");
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the first result reaches the lead");
+    await until(() => w.ledger.getSession(scout.id)?.closedAt !== null, "the agent is cleaned up");
+    assert.equal(w.ledger.resolveToken(token), null, "a closed agent cannot call tools");
+    assert.equal((await w.host.getSession(scout.hostSessionId))?.archived, true);
+
+    const text = await w.ok(w.lead, "resume_agent", { session: "result:scout-1#1", title: "Second look", task: busy("X", 250) });
+    assert.equal(text, 'scout-1 is back in its earlier session and is now working on "Second look". Its result will arrive as a message, as before.');
+    const reopened = w.ledger.getSession(scout.id);
+    assert.equal(reopened?.closedAt, null);
+    assert.equal(reopened?.hostSessionId, scout.hostSessionId, "it is the same session on the host, so the agent keeps what it learned");
+    assert.equal(reopened?.generation, scout.generation + 1);
+    assert.equal(w.ledger.ownerOf(scout.id), w.lead.id);
+    assert.equal(w.ledger.resolveToken(token), scout.id, "its tools work again");
+    assert.equal((await w.host.getSession(scout.hostSessionId))?.archived, false);
+    assert.match(await w.ok(w.lead, "list_agents"), /^1 agent:\n- scout-1 \(scout\) "Second look": working/);
+
+    await until(async () => (await w.inboxOf(scout)).length === 1, "the new task reaches the agent");
+    assert.match((await w.inboxOf(scout))[0] ?? "", /^\[tropero\] `lead-1` has brought you back to continue from your earlier work \(result:scout-1#1\)\.[\s\S]*# Task: Second look\n/);
+    const secondTicket = await w.ticketOf(scout);
+    assert.notEqual(secondTicket, firstTicket);
+    const stale = await w.tool(scout, "report_result", { ticket: firstTicket, status: "completed", report: "Old news." });
+    assert.match(stale.text, /does not belong to your current task/, "each time an agent is brought back is a new assignment");
+    await w.report(scout, "It also handles comments.");
+    await until(async () => (await w.deliveries("scout-1")) === 2, "the second result reaches the lead");
+    assert.match((await w.leadInbox())[1]?.text ?? "", /task="Second look" status="completed" ref="result:scout-1#2">\nIt also handles comments\.\n/);
+    await quiesce(w);
+    assert.deepEqual(w.ledger.resultsOf(scout.id).map((result) => result.body), ["The parser lives in src/parse.ts.", "It also handles comments."]);
+    assert.notEqual(w.ledger.getSession(scout.id)?.closedAt, null, "it is cleaned up again after the second result");
+    assert.match(await w.ok(w.lead, "read_evidence", { ref: "result:scout-1#1" }), /The parser lives in src\/parse\.ts\./, "the earlier report stays readable");
+  });
+
+  it("continues an agent its owner stopped, using the ref that inspect_agent shows", async () => {
+    const w = await world();
+    const scout = await w.delegate("scout", "Long job", busy("NEVER", 5_000));
+    await w.ok(w.lead, "stop_agent", { agent: "scout-1" });
+    const ref = /Result ref: (result:\S+#\d+)\.$/.exec(await w.ok(w.lead, "inspect_agent", { agent: "scout-1" }))?.[1];
+    assert.equal(ref, "result:scout-1#1");
+    await w.ok(w.lead, "resume_agent", { session: ref, task: reply("PICKED-UP-AGAIN") });
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the result reaches the lead");
+    await quiesce(w);
+    assert.deepEqual(w.ledger.resultsOf(scout.id).map((result) => [result.status, result.body]), [["canceled", ""], ["completed", "PICKED-UP-AGAIN"]]);
+  });
+
+  it("refuses to continue an agent that is someone else's, did not end cleanly, or has not been cleaned up yet", async () => {
+    const w = await world({}, { limits: { maxActiveAgents: 2 } });
+    const scout = await w.delegate("scout", "Mine", reply("MINE"));
+    await until(() => w.ledger.getSession(scout.id)?.closedAt !== null, "the agent is delivered and cleaned up");
+    const stranger = await w.orchestrator.createLead({ provider: "fake/model", cwd: "/tmp" });
+    const foreign = await w.tool(stranger, "resume_agent", { session: "result:scout-1#1", task: "x" });
+    assert.equal(foreign.isError, true);
+    assert.match(foreign.text, /^You have no result "result:scout-1#1"\./);
+    assert.notEqual(w.ledger.getSession(scout.id)?.closedAt, null);
+
+    const doomed = await w.delegate("scout", "Doomed", "[[fail:boom]] x");
+    await until(() => w.ledger.getSession(doomed.id)?.closedAt !== null, "the failed agent is delivered and cleaned up");
+    const unclean = await w.tool(w.lead, "resume_agent", { session: "result:scout-2#2", task: "x" });
+    assert.equal(unclean.text, 'scout-2 did not end cleanly (status "failed"), so its session cannot be continued.\nDelegate a new agent and pass the ref in "files" so it can read what was done.');
+
+    // Kết quả đã ghi nhưng Lead đang bận nên chưa nhận: phiên của agent còn mở.
+    await w.host.deliver(w.lead.hostSessionId, { messageId: "user-1", text: busy("THINKING", 300), behavior: "queue" });
+    const pending = await w.delegate("scout", "Pending", reply("PENDING"));
+    await until(() => w.ledger.resultsOf(pending.id).length === 1, "the result is recorded");
+    assert.equal((await w.tool(w.lead, "resume_agent", { session: "result:scout-3#3", task: "x" })).text, "scout-3's previous result is still being delivered.\nTry again in a moment.");
+
+    // Tiếp tục một agent cũng tính vào giới hạn số agent chạy cùng lúc.
+    await until(() => w.ledger.getSession(pending.id)?.closedAt !== null, "the pending agent is cleaned up");
+    await w.delegate("scout", "Busy one", busy("X", 300));
+    await w.delegate("scout", "Busy two", busy("X", 300));
+    assert.match((await w.tool(w.lead, "resume_agent", { session: "result:scout-1#1", task: "x" })).text, /^You already have 2 agents working, which is the limit/);
+  });
+});

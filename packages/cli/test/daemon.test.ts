@@ -1,0 +1,285 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { asHostSessionId, isTroperoError, sleep } from "@tropero/core";
+import { FakeHost } from "@tropero/host";
+import { Ledger } from "@tropero/ledger";
+import { Rooms } from "@tropero/rooms";
+import { controlRequest, readDaemonInfo, startDaemon, type Daemon, type DaemonOptions, type StatusReport } from "../src/daemon.ts";
+import { run } from "../src/main.ts";
+
+const TUNING = { orchestrator: { coalesceMs: 0, debounceMs: 5, sweepMs: 60_000 }, outbox: { deliverTimeoutMs: 500, resendGraceMs: 0 } };
+
+async function until(probe: () => boolean | Promise<boolean>, what: string, timeoutMs = 3_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!(await probe())) {
+    if (Date.now() > deadline) assert.fail(`timed out waiting for: ${what}`);
+    await sleep(10);
+  }
+}
+
+const textOf = (result: unknown) => ((result as { content: Array<{ text: string }> }).content[0]?.text ?? "") as string;
+
+async function sandbox() {
+  const home = mkdtempSync(path.join(os.tmpdir(), "tropero-daemon-"));
+  const host = new FakeHost();
+  await host.connect();
+  const log: string[] = [];
+  const daemons: Daemon[] = [];
+  const start = async (port = 0, extra: Partial<DaemonOptions> = {}) => {
+    // Room giả: không gọi chương trình agent thật và không đọc thư mục nhà của người chạy kiểm thử.
+    const rooms = new Rooms({ home, userHome: home, env: {}, claudeLoggedIn: (env) => !("CLAUDE_SECURESTORAGE_CONFIG_DIR" in env) });
+    const daemon = await startDaemon({ home, host, port, log: (line) => log.push(line), rooms, ...TUNING, ...extra });
+    daemons.push(daemon);
+    return daemon;
+  };
+  /** Chạy CLI ngay trong tiến trình này, trỏ vào thư mục dữ liệu của bài kiểm thử. */
+  const cli = async (...argv: string[]) => {
+    const previous = process.env.TROPERO_HOME;
+    process.env.TROPERO_HOME = home;
+    const out: string[] = [];
+    const err: string[] = [];
+    try {
+      const code = await run(argv, { out: (text) => out.push(text), err: (text) => err.push(text) });
+      return { code, out: out.join("\n"), err: err.join("\n") };
+    } finally {
+      if (previous === undefined) delete process.env.TROPERO_HOME;
+      else process.env.TROPERO_HOME = previous;
+    }
+  };
+  /** Nối tới MCP của daemon bằng đúng cấu hình mà một phiên trên host đã nhận. */
+  const mcpFor = async (hostSessionId: string) => {
+    const server = host.specOf(asHostSessionId(hostSessionId))?.mcpServers?.tropero;
+    assert.ok(server && server.type === "http", "the session has a tropero MCP server");
+    const client = new Client({ name: "fake-agent", version: "0.0.0" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: server.headers ?? {} } }));
+    return client;
+  };
+  /** Các tin một phiên trên host đã nhận, cũ trước. */
+  const received = async (hostSessionId: string) =>
+    (await host.readTranscript(asHostSessionId(hostSessionId), { limit: 500 })).filter((entry) => entry.role === "user").map((entry) => entry.text);
+  /** Đóng vai agent: gọi `report_result` với ticket nằm trong tin gần nhất tropero gửi cho nó. */
+  const report = async (agent: Client, hostSessionId: string, text: string) => {
+    const ticket = /ticket `(tk-[0-9a-f]{6})`/.exec((await received(hostSessionId)).findLast((entry) => entry.includes("ticket `tk-")) ?? "")?.[1];
+    assert.ok(ticket, "the agent was told a ticket");
+    const result = await agent.callTool({ name: "report_result", arguments: { ticket, status: "completed", report: text } });
+    assert.notEqual(result.isError, true, textOf(result));
+  };
+  const cleanup = async () => {
+    for (const daemon of daemons) await daemon.close();
+    await host.close();
+    rmSync(home, { recursive: true, force: true });
+  };
+  return { home, host, log, start, cli, mcpFor, received, report, cleanup };
+}
+
+describe("tropero daemon", () => {
+  it("opens a lead from the CLI, serves it tools over MCP, and delivers the delegated result", async () => {
+    const s = await sandbox();
+    try {
+      await s.start();
+      assert.equal(statSync(path.join(s.home, "daemon.json")).mode & 0o777, 0o600);
+
+      const created = await s.cli("lead", "--provider", "fake/model", "--cwd", s.home, "--title", "Main lead");
+      assert.equal(created.code, 0, created.err);
+      assert.match(created.out, /^lead-1 is ready on fake\/model in .*\nPaseo agent: fake_1\nTalk to it in the Paseo app, or run: paseo attach fake_1$/);
+      const leadSpec = s.host.specOf(asHostSessionId("fake_1"));
+      assert.equal(leadSpec?.title, "Main lead");
+      assert.equal(leadSpec?.unattended, true);
+      assert.match(leadSpec?.systemPrompt ?? "", /^You are a Lead in tropero/);
+
+      const mcp = await s.mcpFor("fake_1");
+      const tools = (await mcp.listTools()).tools;
+      assert.deepEqual(tools.map((tool) => tool.name), ["delegate_agent", "list_agents", "reply_agent", "steer_agent", "interrupt_agent", "resume_agent", "stop_agent", "inspect_agent", "read_agent_transcript", "read_evidence"]);
+      assert.match(tools[0]?.description ?? "", /Available agents:\n(- \w+: .+\n?){7}$/, "the seven bundled definitions are offered");
+
+      const accepted = await mcp.callTool({ name: "delegate_agent", arguments: { agent: "scout", title: "Count files", task: "[[sleep:600]] Count the files." } });
+      assert.match(textOf(accepted), /^Accepted: scout-1 \(scout on fake\/model\) is now working on "Count files"\./);
+      assert.match(textOf(await mcp.callTool({ name: "list_agents", arguments: {} })), /^1 agent:\n- scout-1 \(scout\) "Count files": working, \d+s\n/);
+
+      const status = await s.cli("status");
+      assert.match(status.out, /1 task\(s\) in progress/);
+      assert.match(status.out, /scout-1\s+agent\s+scout\s+fake\/model\s+lead-1\s+working/);
+
+      // Agent có tool của tropero: kết quả là báo cáo nó gửi bằng `report_result`, không phải tin cuối của nó.
+      const agent = await s.mcpFor("fake_2");
+      await s.report(agent, "fake_2", "There are SEVEN files.");
+      await until(async () => (await s.received("fake_1")).some((text) => text.includes('ref="result:scout-1#1">\nThere are SEVEN files.\n</agent-result>')), "the report reaches the lead");
+      await until(async () => /No agents are working for you/.test(textOf(await mcp.callTool({ name: "list_agents", arguments: {} }))), "the agent is cleaned up");
+      await agent.close();
+      await mcp.close();
+      assert.deepEqual(s.log.filter((line) => line.startsWith("error")), []);
+    } finally {
+      await s.cleanup();
+    }
+  });
+
+  it("lets an agent ask its owner over MCP, shows it as blocked, and resumes it on the answer", async () => {
+    const s = await sandbox();
+    try {
+      await s.start();
+      assert.deepEqual(
+        s.log.filter((line) => line.startsWith("room ")),
+        [`room claude: ${path.join(s.home, "rooms", "claude")} (login: room)`, `room pi: ${path.join(s.home, "rooms", "pi")} (login: missing)`],
+      );
+      assert.ok(s.log.some((line) => line.startsWith("warning: No saved Pi credentials")));
+
+      await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
+      const lead = await s.mcpFor("fake_1");
+      await lead.callTool({ name: "delegate_agent", arguments: { agent: "scout", title: "Needs a decision", task: "[[sleep:30]] Reply with exactly WAITING and nothing else." } });
+      const agent = await s.mcpFor("fake_2");
+      assert.deepEqual((await agent.listTools()).tools.map((tool) => tool.name), ["report_result", "await_owner", "notify_owner", "read_evidence", "attach_handoff"]);
+      const asked = await agent.callTool({ name: "await_owner", arguments: { question: "Tabs or spaces?" } });
+      assert.match(textOf(asked), /^Question recorded and sent to lead-1\./);
+      const foreign = await agent.callTool({ name: "stop_agent", arguments: { agent: "scout-1" } });
+      assert.equal(foreign.isError, true, "an agent cannot call its owner's tools");
+
+      await until(
+        async () => (await s.host.readTranscript(asHostSessionId("fake_1"))).some((entry) => entry.text.includes("<agent-question agent=\"scout-1\"")),
+        "the question reaches the lead",
+      );
+      assert.match((await s.cli("status")).out, /scout-1\s+agent\s+scout\s+fake\/model\s+lead-1\s+blocked/);
+
+      await lead.callTool({ name: "reply_agent", arguments: { agent: "scout-1", answer: "[[sleep:500]] Spaces." } });
+      await until(async () => (await s.received("fake_2")).some((text) => text.includes("answered your question")), "the answer reaches the agent");
+      await s.report(agent, "fake_2", "Reformatted with SPACES.");
+      await until(async () => (await s.received("fake_1")).some((text) => text.includes("\nReformatted with SPACES.\n</agent-result>")), "the result reaches the lead");
+      await lead.close();
+      await agent.close();
+      assert.deepEqual(s.log.filter((line) => line.startsWith("error")), []);
+    } finally {
+      await s.cleanup();
+    }
+  });
+
+  it("raises a question nobody answers to the user, who answers it from the CLI in the owner's place", async () => {
+    const s = await sandbox();
+    try {
+      const notified = path.join(s.home, "notified.txt");
+      // Quãng leo thang rút xuống vài chục mili giây: ca này không chờ 30 phút thật.
+      await s.start(0, {
+        orchestrator: { ...TUNING.orchestrator, sweepMs: 25, limits: { questionRemindAfterMs: [], questionEscalateAfterMs: 40, humanRepeatMs: 3_600_000 } },
+        notifyCommand: `printf '%s|%s|%s|%s' "$TROPERO_EVENT" "$TROPERO_AGENT" "$TROPERO_OWNER" "$TROPERO_QUESTION" > '${notified}'`,
+      });
+      assert.equal((await s.cli("questions")).out, "No agent is waiting for an answer.");
+
+      await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
+      const lead = await s.mcpFor("fake_1");
+      await lead.callTool({ name: "delegate_agent", arguments: { agent: "scout", title: "Needs a decision", task: "[[sleep:30]] Look, then ask." } });
+      const agent = await s.mcpFor("fake_2");
+      await agent.callTool({ name: "await_owner", arguments: { question: "Tabs or spaces?" } });
+
+      await until(() => s.log.some((line) => line.startsWith("needs you: ")), "the question is raised to the user");
+      assert.match(
+        s.log.find((line) => line.startsWith("needs you: ")) ?? "",
+        /^needs you: scout-1 has waited \d+s for an answer from lead-1: Tabs or spaces\? \(answer with: tropero answer scout-1 "<your answer>"\)$/,
+      );
+      await until(() => existsSync(notified) && readFileSync(notified, "utf8") !== "", "the notify command runs");
+      assert.equal(readFileSync(notified, "utf8"), "question|scout-1|lead-1|Tabs or spaces?");
+      assert.match((await s.cli("questions")).out, /^scout-1 "Needs a decision": NEEDS YOU, \d+s, reminded 0x\n {2}Tabs or spaces\?\n\nAnswer one yourself with: tropero answer <agent> "<your answer>"$/);
+      assert.match((await s.cli("status")).out, /\n1 question\(s\) waiting for an answer; 1 need you \(scout-1\): run "tropero questions"\n/);
+
+      const stranger = await s.cli("answer", "ghost-9", "hello");
+      assert.equal(stranger.code, 1);
+      assert.equal(stranger.err, 'error: There is no agent named "ghost-9".\nAgents waiting for an answer: scout-1.');
+      assert.match((await s.cli("answer", "scout-1")).err, /answer needs an agent and a text/);
+
+      const answered = await s.cli("answer", "scout-1", "[[sleep:500]]", "Use", "spaces.");
+      assert.equal(answered.code, 0, answered.err);
+      assert.equal(answered.out, "Answer sent. scout-1 continues its task; lead-1 is told that you answered.");
+      await until(async () => (await s.received("fake_2")).some((text) => text.startsWith("[tropero] The user answered your question directly, in place of `lead-1`.")), "the answer reaches the agent");
+      assert.equal((await s.cli("questions")).out, "No agent is waiting for an answer.");
+      assert.equal(textOf(await lead.callTool({ name: "reply_agent", arguments: { agent: "scout-1", answer: "Tabs." } })).split("\n")[0], "scout-1 has no question waiting for an answer.");
+
+      await s.report(agent, "fake_2", "Reformatted with spaces.");
+      await until(async () => (await s.received("fake_1")).some((text) => text.includes("\nReformatted with spaces.\n</agent-result>")), "the result reaches the lead");
+      assert.ok((await s.received("fake_1")).some((text) => /<user-answered agent="scout-1" definition="scout" task="Needs a decision">\nQuestion:\nTabs or spaces\?\n\nThe user's answer:\n\[\[sleep:500\]\] Use spaces\.\n<\/user-answered>/.test(text)));
+      await lead.close();
+      await agent.close();
+      assert.deepEqual(s.log.filter((line) => line.startsWith("error")), []);
+    } finally {
+      await s.cleanup();
+    }
+  });
+
+  it("keeps a session's tools working across a daemon restart and delivers a result that finished meanwhile", async () => {
+    const s = await sandbox();
+    try {
+      const first = await s.start();
+      const port = first.info.port;
+      await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
+      const mcp = await s.mcpFor("fake_1");
+      await mcp.callTool({ name: "delegate_agent", arguments: { agent: "scout", title: "Outlive", task: "[[sleep:400]] Do the work." } });
+      // Báo cáo nằm trong sổ cái trước khi daemon tắt; lượt của agent kết thúc trong lúc daemon không chạy.
+      const agent = await s.mcpFor("fake_2");
+      await s.report(agent, "fake_2", "SURVIVED the restart.");
+      await agent.close();
+      await first.close();
+      await s.host.waitForTurn(asHostSessionId("fake_2"), 2_000);
+
+      const second = await s.start(port);
+      assert.equal(second.info.port, port);
+      assert.notEqual(second.info.adminToken, first.info.adminToken);
+      const delivered = async () =>
+        (await s.host.readTranscript(asHostSessionId("fake_1"))).filter((entry) => entry.role === "user" && entry.turnId !== null && entry.text.includes("SURVIVED")).length;
+      await until(async () => (await delivered()) === 1, "the result is delivered after the restart");
+      // Cùng kết nối MCP cũ vẫn dùng được: endpoint không giữ phiên.
+      assert.match(textOf(await mcp.callTool({ name: "list_agents", arguments: {} })), /scout-1|No agents/);
+      await sleep(80);
+      assert.equal(await delivered(), 1);
+      await mcp.close();
+    } finally {
+      await s.cleanup();
+    }
+  });
+
+  it("refuses a second daemon on the same home but takes over from a dead one", async () => {
+    const s = await sandbox();
+    try {
+      const first = await s.start();
+      await assert.rejects(s.start(), (error: unknown) => isTroperoError(error) && /Another tropero daemon is already running/.test(error.message));
+      await first.close();
+
+      // Giả lập daemon chết đột ngột: lease còn hạn nhưng tiến trình giữ nó không còn.
+      const ledger = Ledger.open(path.join(s.home, "ledger.db"));
+      assert.equal(ledger.acquireLease("daemon", "pid:999999999:dead", 60_000), true);
+      ledger.close();
+      const second = await s.start();
+      assert.equal(readDaemonInfo(s.home).pid, process.pid);
+      assert.equal(second.ledger.leaseHolder("daemon")?.startsWith(`pid:${process.pid}:`), true);
+    } finally {
+      await s.cleanup();
+    }
+  });
+
+  it("protects the control API with the admin token and reports a missing daemon clearly", async () => {
+    const s = await sandbox();
+    try {
+      const stopped = await s.cli("status");
+      assert.equal(stopped.code, 1);
+      assert.equal(stopped.err, 'error: The tropero daemon is not running.\nStart it with "tropero serve".');
+
+      const daemon = await s.start();
+      const info = JSON.parse(readFileSync(path.join(s.home, "daemon.json"), "utf8")) as { port: number };
+      const anonymous = await fetch(`http://127.0.0.1:${info.port}/control/status`);
+      assert.equal(anonymous.status, 401);
+      const report = await controlRequest<StatusReport>(s.home, "GET", "status");
+      assert.deepEqual(report.host, { name: "fake", version: "0.0.0", connected: true });
+      assert.equal(report.pid, daemon.info.pid);
+      assert.deepEqual(report.questions, []);
+      assert.ok(report.memory.rssMb > 0 && report.uptimeMs >= 0);
+      assert.equal(report.counters["ledger.openSessions"], 0);
+      assert.match((await s.cli("status")).out, /\nup \d+s, memory \d+ MB\n0 task\(s\) in progress/);
+
+      const bad = await s.cli("lead", "--cwd", s.home);
+      assert.equal(bad.code, 1);
+      assert.match(bad.err, /lead needs --provider <provider\/model>/);
+    } finally {
+      await s.cleanup();
+    }
+  });
+});

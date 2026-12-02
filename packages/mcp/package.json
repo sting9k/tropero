@@ -1,0 +1,14 @@
+{
+  "name": "@tropero/mcp",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "MCP endpoint that serves each agent the tools it is allowed to use, identified by its own token.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.0",
+    "@tropero/core": "*"
+  }
+}

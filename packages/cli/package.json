@@ -1,0 +1,19 @@
+{
+  "name": "@tropero/cli",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The tropero command line and daemon.",
+  "exports": { ".": "./src/main.ts", "./daemon": "./src/daemon.ts" },
+  "dependencies": {
+    "@tropero/core": "*",
+    "@tropero/definitions": "*",
+    "@tropero/host": "*",
+    "@tropero/host-paseo": "*",
+    "@tropero/ledger": "*",
+    "@tropero/mcp": "*",
+    "@tropero/orchestrator": "*",
+    "@tropero/rooms": "*",
+    "@tropero/runtime": "*"
+  }
+}

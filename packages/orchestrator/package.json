@@ -1,0 +1,17 @@
+{
+  "name": "@tropero/orchestrator",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Delegation rules, result capture and exactly-once result delivery.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@tropero/core": "*",
+    "@tropero/definitions": "*",
+    "@tropero/host": "*",
+    "@tropero/ledger": "*",
+    "@tropero/runtime": "*"
+  }
+}
