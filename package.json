@@ -1,0 +1,28 @@
+{
+  "name": "tropero",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Multi-tier orchestration (Agent, Lead, Manager, Chief) for coding agents, running next to the Paseo daemon.",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test \"packages/*/test/**/*.test.ts\"",
+    "test:paseo": "node --test --test-concurrency=1 \"packages/*/contract/*.contract.ts\"",
+    "check": "npm run typecheck && npm test",
+    "tropero": "node packages/cli/src/main.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  },
+  "optionalDependencies": {
+    "@getpaseo/cli": "0.18.2"
+  }
+}

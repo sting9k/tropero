@@ -1,0 +1,55 @@
+{
+  "provider": "claude/claude-haiku-5-5",
+  "steps": [
+    {
+      "name": "first-turn",
+      "status": "idle",
+      "last": "OK"
+    },
+    {
+      "name": "archived",
+      "archivedAt": "2026-12-02T17:40:03.730Z"
+    },
+    {
+      "name": "snapshot-after-archive",
+      "status": "closed",
+      "archivedAt": "2026-12-02T17:40:03.730Z"
+    },
+    {
+      "name": "send-to-archived",
+      "error": null
+    },
+    {
+      "name": "second-turn",
+      "status": "idle",
+      "last": "PINEAPPLE-7341",
+      "archivedAt": null,
+      "agentStatus": "idle"
+    },
+    {
+      "name": "timeline-tail",
+      "entries": [
+        {
+          "type": "user_message",
+          "text": "Remember this word: PINEAPPLE-7341. Reply with exactly OK and nothing else.",
+          "turnId": null
+        },
+        {
+          "type": "assistant_message",
+          "text": "OK",
+          "turnId": null
+        },
+        {
+          "type": "user_message",
+          "text": "What word did I ask you to remember? Reply with the word only.",
+          "turnId": "foreground-turn-d5f7d073-1683-4745-ab8a-74f222c87a2d-1"
+        },
+        {
+          "type": "assistant_message",
+          "text": "PINEAPPLE-7341",
+          "turnId": "foreground-turn-d5f7d073-1683-4745-ab8a-74f222c87a2d-1"
+        }
+      ]
+    }
+  ]
+}

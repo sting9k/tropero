@@ -1,0 +1,23 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      # Bỏ optional để không tải Paseo CLI (~700 MB); job này chỉ chạy trên host giả.
+      - run: npm ci --omit=optional --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test
+
+  # Bộ hợp đồng trên daemon Paseo thật cần tài khoản agent nên chưa chạy ở CI.
+  # Chạy tay: xem mục "Tests" trong README.md.

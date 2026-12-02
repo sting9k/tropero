@@ -1,0 +1,10 @@
+.g0/
+node_modules/
+*.tsbuildinfo
+spikes/g0/out-*.json
+spikes/g0/ev-*.jsonl
+spikes/g0/mcp-calls.jsonl
+spikes/g0/*.log
+.tropero-test/
+.idea/
+research/reference-inventory.md

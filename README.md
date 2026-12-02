@@ -1,0 +1,173 @@
+# tropero
+
+Multi-tier orchestration (Agent → Lead → Manager → Chief) for coding agents, running as its own process next to the [Paseo](https://paseo.sh) daemon.
+
+The project is at an early stage. What works today: a Lead session can delegate tasks to agents on Claude Code and Pi, keep talking while they work, answer their questions, steer, redirect or stop them, and receive each result exactly once, across restarts of either tropero or Paseo. It can hand a finished agent's report to another agent, or bring the same agent back for a follow-up task. See [ROADMAP.md](ROADMAP.md) for the full plan.
+
+Supported agents: Claude Code and Pi.
+
+## Usage
+
+Start the daemon next to a running Paseo daemon. It stays in the foreground, and restarts itself if it crashes:
+
+```bash
+npm run tropero -- serve
+```
+
+Open a Lead in the project you want to work on:
+
+```bash
+npm run tropero -- lead --provider claude/claude-sonnet-5-5 --cwd /path/to/project
+```
+
+Talk to the Lead in the Paseo app. Results, questions and notes from its agents come back to it as messages that start with `[tropero]`.
+
+Other commands: `status` shows the daemon and its sessions, `questions` lists the questions agents are waiting on, `answer` answers one yourself, `definitions` lists the agents a Lead can delegate to, `trust` lets a project add its own, `room` shows the rooms.
+
+Every agent tropero starts runs unattended: it never asks for permission, it gets only the tool groups its definition allows, and on Claude Code it loads no MCP servers other than tropero's own.
+
+### How a task ends
+
+An agent finishes a task by calling `report_result`. Its report is the result; its plain-text messages are not delivered to its owner. A turn that just ends is never taken as "done": the agent is reminded to report, at most twice, and after that the task is recorded as failed, with the agent's last message attached and marked as unverified.
+
+Every assignment carries a ticket, such as `tk-3f9a2c`, that the agent passes to `report_result`. Replacing an agent's task or bringing it back for a follow-up issues a new ticket, so a late report for the old task is refused instead of being taken as the result of the new one.
+
+### Questions nobody answers
+
+An agent that asks its owner a question is paused until it gets an answer. tropero never cancels the question on its own, and never lets it go silent:
+
+| After | What happens |
+| --- | --- |
+| 5 and 15 minutes | The question is delivered to the owner again, as a reminder. |
+| Every 30 minutes | It moves one level up: the owner's owner is told, and is asked to push its own agent. It cannot answer in the owner's place. |
+| No level left | It is yours. `tropero questions` lists it, `tropero status` counts it, the daemon log has a `needs you:` line, and the notify command runs. It is repeated every 30 minutes until answered. |
+
+You can answer any open question at any time, without waiting for it to reach you:
+
+```bash
+npm run tropero -- answer scout-1 "Compare against main."
+```
+
+The agent continues its task, and its owner is told that you answered.
+
+To be notified, give `serve` a shell command. It runs each time a question needs you, with the details in `TROPERO_AGENT`, `TROPERO_OWNER`, `TROPERO_TITLE`, `TROPERO_QUESTION` and `TROPERO_WAITING_SECONDS`:
+
+```bash
+npm run tropero -- serve --notify "osascript -e 'display notification (system attribute \"TROPERO_QUESTION\") with title (system attribute \"TROPERO_AGENT\")'"
+```
+
+### Passing results on
+
+Every result has a reference, such as `result:scout-1#4`, shown on the result message. The report behind it stays readable after its agent is gone.
+
+- `files` on `delegate_agent`, `interrupt_agent` and `resume_agent` takes file paths and result references. An attached report is copied into the new agent's assignment (long ones are shortened, and the agent reads the rest with `read_evidence`). If any entry cannot be used, nothing is started and every problem is listed.
+- `resume_agent` brings a finished agent back in its old session for a follow-up task, so it keeps what it learned. Only the owner that delegated it can do that, and only if it ended cleanly: completed, or stopped by that owner.
+- When an agent finishes with a large context (80,000 tokens or more, as reported by the host), the result message says so: for follow-up work, a fresh agent given the reference is usually cheaper than `resume_agent`.
+- An agent can pass results it holds up to its owner with `attach_handoff`.
+
+### Tools
+
+| Who | Tool | What it does |
+| --- | --- | --- |
+| Lead | `delegate_agent` | Start an agent on a task. Returns at once; the result arrives later as a message. |
+| Lead | `list_agents` | List its agents: working, paused on a question, or about to report. |
+| Lead | `reply_agent` | Answer the question of a paused agent. The agent continues the same task. |
+| Lead | `steer_agent` | Add guidance to a working agent without restarting it. |
+| Lead | `interrupt_agent` | Replace the task of an agent. Exactly one result arrives, for the new task. |
+| Lead | `resume_agent` | Bring a finished agent back in its old session for a follow-up task. |
+| Lead | `stop_agent` | Stop an agent and every agent below it, children first. No result is delivered. |
+| Lead | `inspect_agent`, `read_agent_transcript` | Look at what an agent is doing or did, also after it finished. |
+| Lead, Agent | `read_evidence` | Read the report behind a result reference, a page at a time. |
+| Agent | `report_result` | File its final report, with the ticket of its assignment. The only way to finish a task. |
+| Agent | `await_owner` | Ask its owner one question. The call returns at once and the agent ends its turn; the answer arrives as a new message, however long it takes. |
+| Agent | `notify_owner` | Send its owner a one-way note while it keeps working. |
+| Agent | `attach_handoff` | Choose results that travel with its report. |
+
+### Rooms
+
+Agents started by tropero do not run with your own agent configuration. Each kind of agent has a room, a configuration directory of its own:
+
+| Agent | Room | Set through |
+| --- | --- | --- |
+| Claude Code | `~/.tropero/rooms/claude` | `CLAUDE_CONFIG_DIR` |
+| Pi | `~/.tropero/rooms/pi` | `PI_CODING_AGENT_DIR` |
+
+Your `CLAUDE.md`, rules, hooks, skills, plugins, extensions, MCP servers and memory stay out of the room. Anything you put in a room applies to every tropero agent of that kind: for example `~/.tropero/rooms/claude/CLAUDE.md` or `~/.tropero/rooms/pi/AGENTS.md`.
+
+The one thing a room may borrow from your machine is the login:
+
+- A room with its own login uses it. Create one with the agent's own login command, run inside the room:
+
+  ```bash
+  npm run tropero -- room login claude
+  ```
+
+  ```bash
+  npm run tropero -- room login pi zai
+  ```
+
+- A room without one uses this machine's login. For Pi the room links to your `auth.json` and `models.json`. For Claude Code it relies on a variable that Claude Code does not document (`CLAUDE_SECURESTORAGE_CONFIG_DIR`), checked on Claude Code 2.1.317 on macOS only; if a later version drops it, `tropero room` reports the login as missing and `tropero room login claude` fixes it.
+
+tropero never reads, copies or stores a credential. It runs the unmodified `claude` and `pi` programs, and you log in through their own flow. Paseo stores the environment of every agent as plain text, so tropero puts only paths and flags there, never a token or key.
+
+`tropero serve --no-rooms` turns rooms off: agents then run with your own configuration.
+
+### Running for a long time
+
+`serve` runs the daemon as a child process and restarts it when it dies unexpectedly, waiting longer after each quick failure (up to 30 seconds). All state is in the ledger (`~/.tropero/ledger.db`), so the new process continues where the old one stopped: results are delivered once, a half-finished stop is finished, open questions stay open. A failure of the very first start is not retried, because that is a configuration error you need to see. `serve --no-supervise` runs the daemon directly, for use under a service manager of your own.
+
+The daemon stops itself, to be restarted clean, when it loses its lock on the ledger to another process or when its memory passes `TROPERO_MAX_RSS_MB` (default 1536). Calls to Paseo time out after 60 seconds instead of hanging. `tropero status --json` shows uptime, memory, and counters for the sizes of the daemon's internal tables.
+
+| Variable | Meaning | Default |
+| --- | --- | --- |
+| `TROPERO_HOME` | Data directory | `~/.tropero` |
+| `TROPERO_PASEO_URL` | Paseo daemon to connect to | `ws://127.0.0.1:6767/ws` |
+| `TROPERO_PORT` | Port for agent tools and the control API | `6810` |
+| `TROPERO_NOTIFY_COMMAND` | Same as `serve --notify` | none |
+| `TROPERO_MAX_RSS_MB` | Memory limit of the daemon | `1536` |
+| `TROPERO_QUESTION_REMIND_SECONDS` | Waits before each reminder of an unanswered question | `300,600` |
+| `TROPERO_QUESTION_ESCALATE_SECONDS` | Wait before an unanswered question moves one level up; `0` turns that off | `1800` |
+
+## Requirements
+
+- Node 24 or newer. The code uses `node:sqlite` and runs TypeScript directly, with no build step.
+- Paseo 0.18.2 or newer, only for the tests that run against a real daemon.
+
+## Packages
+
+| Package | Contents |
+| --- | --- |
+| `@tropero/core` | Ids, structured errors, message envelope. Depends on no host. |
+| `@tropero/host` | The `HostAdapter` interface, an in-memory fake host, the contract test suite. |
+| `@tropero/ledger` | SQLite ledger: sessions, ownership, outbox, receipts, operations, leases. |
+| `@tropero/runtime` | Outbox, session tracking, reconciliation between the ledger and a host. |
+| `@tropero/host-paseo` | `HostAdapter` for Paseo over the public `@getpaseo/client` SDK. |
+| `@tropero/definitions` | Agent definition files, their layering, project trust, translation to launch options. |
+| `@tropero/orchestrator` | Delegation rules, questions and control of agents, the report gate, result references, exactly-once delivery. |
+| `@tropero/rooms` | The per-agent configuration directories that tropero's agents run in. |
+| `@tropero/mcp` | The MCP endpoint that gives each agent its own tools, identified by a per-agent token. |
+| `@tropero/cli` | The `tropero` command line and the daemon. |
+
+Only `host-paseo` may import Paseo libraries. A test enforces this.
+
+## Tests
+
+```bash
+npm install
+```
+
+```bash
+npm run check
+```
+
+`npm run check` type-checks and runs every test on the fake host. It needs neither Paseo nor an agent account.
+
+The contract suite against a real Paseo daemon creates real agents, so it spends quota. Start a daemon in an isolated home, then:
+
+```bash
+TROPERO_PASEO_URL=ws://127.0.0.1:6790/ws TROPERO_PASEO_PROVIDERS=claude/claude-haiku-5-5,pi/zai/glm-5.3-flash TROPERO_PASEO_HOME="$PWD/.g0/home" npm run test:paseo
+```
+
+`TROPERO_PASEO_PROVIDERS` takes several `provider/model` values separated by commas; the first one plays the Lead in the delegation and control cases. Without `TROPERO_PASEO_HOME`, the daemon-restart cases are skipped. `TROPERO_ASK_WAIT_MS` sets how long an agent is left waiting for an answer in the control cases (default 45 seconds). Waits of minutes or more are never run for real: they are simulated with a fake clock on the fake host, and shortened to tens of seconds on the real daemon.
+
+`npm install` also installs the Paseo CLI (about 700 MB) as an optional dependency, for the real-daemon suite. Use `npm install --omit=optional` to skip it.
