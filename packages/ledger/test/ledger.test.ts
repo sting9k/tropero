@@ -279,6 +279,8 @@ describe("ledger", () => {
       // "failed" là lời của agent ở bản cũ; từ bản này trạng thái đó chỉ hệ thống ghi, còn agent nói "not_done".
       assert.deepEqual(open?.report, { status: "not_done", body: "The premise is wrong.", criteria: [], gaps: "", at: 5 });
       assert.deepEqual([open?.ticket, open?.nudges, open?.brief, open?.intentId, open?.turns, open?.tokens], ["tk-aaaaaa", 1, null, null, 0, 0]);
+      // Nhiệm vụ đang chạy lúc nâng cấp: mốc của nó là lúc nó được giao, và thời gian làm việc bắt đầu đếm từ 0.
+      assert.deepEqual([open?.taskAt, open?.activeMs], [3, 0]);
       assert.deepEqual(
         [asSessionId("ses_b"), asSessionId("ses_c")].map((id) => ledger.resultsOf(id).map((result) => [result.status, result.reason, result.body, result.claims])),
         [[["canceled", "stopped", "", null]], [["failed", null, "half an answer", null]]],

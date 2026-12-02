@@ -42,9 +42,13 @@ export async function until<T>(probe: () => Promise<T | false | null | undefined
   }
 }
 
-export const delegateInstruction = (tasks: Array<{ agent: string; title: string; task: string }>) =>
+export const relayFor = (provider: string) => `relay-${family(provider)}`;
+/** Tiêu chí dùng cho các việc "báo đúng một từ": agent thật tự chấm, bài kiểm thử chỉ xét từ được báo. */
+export const ACCEPTANCE = 'acceptance: ["The result is reported exactly as the task asks"]';
+
+export const delegateInstruction = (tasks: Array<{ agent: string; title: string; task: string; writes?: string[] }>) =>
   `Use the delegate_agent tool exactly ${tasks.length} time(s), all in this turn, with these arguments:\n` +
-  tasks.map((t, i) => `${i + 1}. agent: "${t.agent}", title: "${t.title}", task: "${t.task}"`).join("\n") +
+  tasks.map((t, i) => `${i + 1}. agent_type: "${t.agent}", title: "${t.title}", task: "${t.task}", ${ACCEPTANCE}${t.writes ? `, writes: ${JSON.stringify(t.writes)}` : ""}`).join("\n") +
   "\nCopy every argument exactly as written. Do nothing else. After the tool calls return, reply with exactly DELEGATED and end your turn. " +
   "Later, whenever a message starting with [tropero] arrives, reply with exactly NOTED and nothing else.";
 
@@ -61,6 +65,9 @@ export function createHarness(name: string, env: Record<string, string> = {}) {
     get home() {
       return home;
     },
+    get repoPath() {
+      return repoPath;
+    },
 
     async start(): Promise<void> {
       const base = path.join(repoRoot, ".tropero-test");
@@ -76,6 +83,11 @@ export function createHarness(name: string, env: Record<string, string> = {}) {
         writeFileSync(
           path.join(home, "agents", `${workerFor(provider)}.md`),
           `---\nname: ${workerFor(provider)}\ndescription: Runs one shell command, then reports one word\nprovider: ${providerName}\nmodel: ${model.join("/")}\ncapabilities: [read, shell]\n---\nFollow the task exactly. Reply with only what it asks for.\n`,
+        );
+        // Một loại agent được giao tiếp cho mọi worker: tầng giữa của cây ba tầng.
+        writeFileSync(
+          path.join(home, "agents", `${relayFor(provider)}.md`),
+          `---\nname: ${relayFor(provider)}\ndescription: Hands one piece of work to another agent and reports what comes back\nprovider: ${providerName}\nmodel: ${model.join("/")}\ncapabilities: [read, shell]\nagents: [${providers.map(workerFor).join(", ")}]\n---\nFollow the task exactly.\n`,
         );
       }
       port = await freePort();

@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { asHostSessionId } from "@tropero/core";
-import { createHarness, delegateInstruction, family, nonce, providers, skip, until, workerFor } from "./harness.ts";
+import { ACCEPTANCE, createHarness, delegateInstruction, family, nonce, providers, skip, until, workerFor } from "./harness.ts";
 
 describe("passing results on, on a real Paseo daemon", { skip, timeout: 1_500_000 }, () => {
   const h = createHarness("handoff");
@@ -35,7 +35,7 @@ describe("passing results on, on a real Paseo daemon", { skip, timeout: 1_500_00
       // Một agent mới, trên provider khác, nhận báo cáo bằng tham chiếu và đọc lại nó bằng read_evidence.
       await h.instruct(
         lead.id,
-        `Call the delegate_agent tool once with these arguments, copied exactly: agent: "${workerFor(reader)}", title: "Use the fact", ` +
+        `Call the delegate_agent tool once with these arguments, copied exactly: agent_type: "${workerFor(reader)}", title: "Use the fact", ${ACCEPTANCE}, ` +
           'task: "Your task has one attached result. First call the read_evidence tool with the ref of that attachment. ' +
           "Then report one line as your result: the word starting with FACT- from the attachment, then ' | ', then the first sentence that read_evidence returned, copied exactly.\", " +
           `files: ["${ref}"]`,
@@ -48,7 +48,7 @@ describe("passing results on, on a real Paseo daemon", { skip, timeout: 1_500_00
       // Tiếp tục người viết trong đúng phiên cũ: nó còn nhớ việc trước, và nhận một ticket mới.
       await h.instruct(
         lead.id,
-        `Call the resume_agent tool once with these arguments, copied exactly: session: "${ref}", title: "Fact again", ` +
+        `Call the resume_agent tool once with these arguments, copied exactly: ref: "${ref}", title: "Fact again", ${ACCEPTANCE}, ` +
           "task: \"What exact word did you report as the result of your earlier task in this conversation? Report that word followed directly by -AGAIN as your result.\"",
       );
       const again = await h.awaitResult(lead.id, writerHandle, 2);
@@ -60,7 +60,7 @@ describe("passing results on, on a real Paseo daemon", { skip, timeout: 1_500_00
       // Một Lead khác không tiếp tục được agent này, dù biết tham chiếu.
       const marker = `REFUSED-${nonce()}`;
       const stranger = await h.openLead(
-        `Call the resume_agent tool once with session: "${ref}" and task: "Report OK." Then reply with exactly ${marker}: followed by the full text the tool returned, and end your turn.`,
+        `Call the resume_agent tool once with ref: "${ref}", task: "Report OK." and ${ACCEPTANCE}. Then reply with exactly ${marker}: followed by the full text the tool returned, and end your turn.`,
       );
       const refusal = await until(
         async () => (await h.host.readTranscript(stranger.id, { limit: 50 })).findLast((entry) => entry.role === "assistant" && entry.text.includes(marker)),

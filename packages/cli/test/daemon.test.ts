@@ -197,7 +197,7 @@ describe("tropero daemon", () => {
 
       await s.report(agent, "fake_2", "Reformatted with spaces.");
       await until(async () => (await s.received("fake_1")).some((text) => text.includes("\nReformatted with spaces.\n</agent-result>")), "the result reaches the lead");
-      assert.ok((await s.received("fake_1")).some((text) => /<user-answered agent="scout-1" definition="scout" task="Needs a decision">\nQuestion:\nTabs or spaces\?\n\nThe user's answer:\n\[\[sleep:500\]\] Use spaces\.\n<\/user-answered>/.test(text)));
+      assert.ok((await s.received("fake_1")).some((text) => /<user-answered agent="scout-1" type="scout" task="Needs a decision">\nThe user's answer:\n\[\[sleep:500\]\] Use spaces\.\n\nThe question it answers, as scout-1 wrote it:\n> Tabs or spaces\?\n<\/user-answered>/.test(text)));
       await lead.close();
       await agent.close();
       assert.deepEqual(s.log.filter((line) => line.startsWith("error")), []);

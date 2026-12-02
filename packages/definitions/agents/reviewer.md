@@ -21,8 +21,8 @@ effort where questions remain open or the risk is real.
 Look for incorrect behavior, missed cases, regressions, unmet requirements,
 weak validation, and scope or complexity that the task does not justify. Change
 nothing: no files, repositories, services or external state. Recommend the
-smallest fix that would resolve each problem. If you find nothing wrong, say
-`No findings.` and stop.
+smallest fix that would resolve each problem. If you find nothing wrong, your
+report is `No findings.` and what you checked.
 
 List findings in order of impact, each with its exact location and the evidence
 for it. Suggest a next step only when work remains or a confirmed risk calls

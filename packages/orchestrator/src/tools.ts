@@ -8,7 +8,7 @@ const FILES_PARAM = {
   items: { type: "string" },
   maxItems: 20,
   description:
-    'Files and earlier results the agent should start from: file paths, or result refs such as "result:scout-1#4". A result is handed over in full; do not retype it in the task.',
+    'Files and earlier results the agent should start from: file paths, or result refs such as "result:scout-1#4". Do not retype a result in the task.',
 } as const;
 const EVIDENCE_PARAMS = {
   ref: { type: "string", description: 'A result ref such as "result:scout-1#4", or the ref of the user\'s messages attached to your task, such as "intent:3".' },
@@ -29,7 +29,8 @@ const TERMS_PARAMS = {
     type: "array",
     items: { type: "string" },
     maxItems: 8,
-    description: 'What the agent must not do or change, for example "Do not change the public API" or "Do not commit". Include anything the user wants to approve first.',
+    description:
+      'What the agent must not do or change, for example "Do not change the public API" or "Do not commit". Include every limit the user set, in the user\'s words, and anything the user wants to approve first. They also bind every agent this agent starts.',
   },
   writes: {
     type: "array",
@@ -38,6 +39,14 @@ const TERMS_PARAMS = {
     description:
       'The lane of an agent that changes files: the files or directories it may change, relative to the working directory, for example ["src/auth", "test/auth"]. No two running agents may hold overlapping lanes. Leave it out for an agent that only reads; a writing agent without a lane holds the whole working directory.',
   },
+} as const;
+/** Cùng hình dạng, không lặp lại lời mô tả: tool đổi việc và tool tiếp tục luôn đi cùng `delegate_agent`. */
+const SAME = "As in delegate_agent.";
+const RETASK_PARAMS = {
+  acceptance: { ...TERMS_PARAMS.acceptance, description: SAME },
+  constraints: { ...TERMS_PARAMS.constraints, description: SAME },
+  writes: { ...TERMS_PARAMS.writes, description: SAME },
+  files: { ...FILES_PARAM, description: SAME },
 } as const;
 const CRITERION_STATUSES: readonly CriterionStatus[] = ["met", "not_met", "not_checked"];
 
@@ -53,7 +62,7 @@ export function delegateTool(roster: string, maxActive: number): ToolDefinition 
     name: "delegate_agent",
     description:
       "Start a separate agent on a task. Returns as soon as the agent is accepted; its result arrives later as a message in this conversation, so never poll for it. " +
-      "The agent has its own context: it sees `task`, the criteria and limits you give here, and the user's own messages to the lead, which tropero attaches unchanged. It does not see this conversation. " +
+      "The agent has its own context: it sees `task`, the criteria and limits you give here, and the user's recent messages, which tropero attaches unchanged. It does not see this conversation. " +
       "Each agent starts from nothing, so use this for work that is separable and large enough to be worth explaining; do small or tightly coupled steps yourself. " +
       `At most ${maxActive} of your agents can work at once.\n\nAgent types:\n${roster}`,
     inputSchema: {
@@ -66,7 +75,7 @@ export function delegateTool(roster: string, maxActive: number): ToolDefinition 
         task: {
           type: "string",
           description:
-            "The assignment in your own words: the goal and why it matters, the context the agent needs (paths, decisions already made, what was tried), and what to do when it is unsure. Do not retype the user's messages; they are attached for you.",
+            "The assignment in your own words: the goal and why it matters, the context the agent needs (paths, decisions already made, what was tried), and what to do when it is unsure. Do not retype the user's request, which is attached for you; do put the user's limits in `constraints`.",
         },
         ...TERMS_PARAMS,
         files: FILES_PARAM,
@@ -86,7 +95,7 @@ export const OWNER_TOOLS: ToolDefinition[] = [
   {
     name: "reply_agent",
     description:
-      "Answer the question one of your agents asked. The agent is paused until you answer, then continues the same task with your answer. Its result still arrives later as a message.",
+      "Answer the question one of your agents asked. The agent is paused until you answer, then continues the same task with your answer. Its result still arrives later as a message. An answer alone never changes the agent's lane or its criteria.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -94,6 +103,12 @@ export const OWNER_TOOLS: ToolDefinition[] = [
       properties: {
         agent: AGENT_PARAM,
         answer: { type: "string", description: "The answer, self-contained. The agent sees its question and this text, not your conversation." },
+        writes: {
+          type: "array",
+          items: { type: "string" },
+          maxItems: 20,
+          description: "Only when your answer lets the agent change files outside its lane: its whole new lane, which replaces the old one. Leave it out to keep the lane as it is.",
+        },
       },
     },
   },
@@ -120,8 +135,7 @@ export const OWNER_TOOLS: ToolDefinition[] = [
         agent: AGENT_PARAM,
         title: { type: "string", description: "Short label for the new task. Defaults to the previous label." },
         task: { type: "string", description: "The complete new assignment, written like the task of delegate_agent." },
-        ...TERMS_PARAMS,
-        files: FILES_PARAM,
+        ...RETASK_PARAMS,
       },
     },
   },
@@ -137,15 +151,14 @@ export const OWNER_TOOLS: ToolDefinition[] = [
         ref: { type: "string", description: 'The result ref of the agent to continue, for example "result:scout-1#4".' },
         title: { type: "string", description: "Short label for the follow-up task. Defaults to the previous label." },
         task: { type: "string", description: "The follow-up assignment. The agent remembers its earlier work; say what is new." },
-        ...TERMS_PARAMS,
-        files: FILES_PARAM,
+        ...RETASK_PARAMS,
       },
     },
   },
   {
     name: "stop_agent",
     description:
-      "Stop one of your agents for good, together with any agents it started. No result is delivered for a stopped agent; this call reports what it had said last. Changes it already made to files stay as they are.",
+      "Stop one of your agents now, together with any agents it started. No result message arrives for a stopped agent; this call returns what it had said last and a ref that resume_agent can continue. Changes it already made to files stay as they are.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -181,7 +194,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   {
     name: "report_result",
     description:
-      "Deliver your final report to your owner and finish your task. Call it exactly once, as your LAST action, when the work is done or when you have established that you cannot complete it. Your plain-text messages are NOT delivered to your owner; only `report` is. End your turn right after this call.",
+      "Deliver your final report to your owner and finish your task. Call it as your LAST action, when the work is done or when you have established that you cannot complete it. Your plain-text messages are NOT delivered to your owner; only this call is. If it is refused, fix what the error lists and call it again. End your turn right after it is accepted.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -208,7 +221,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
               evidence: {
                 type: "string",
                 description:
-                  'What you observed: file and lines, or the command and its output; for work done by one of your own agents, its result ref. Required for "met". For "not_met" or "not_checked", say why.',
+                  'What you observed yourself: file and lines, or the command and its output. If you rely on one of your own agents, give its result ref and what you checked of it. Required for "met". For "not_met" or "not_checked", say why.',
               },
             },
           },

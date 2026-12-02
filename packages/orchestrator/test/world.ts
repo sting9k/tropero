@@ -80,6 +80,8 @@ export async function world(hostOptions: ConstructorParameters<typeof FakeHost>[
       sweepMs: 60_000,
       onError: (error) => errors.push(error),
       ...tuning,
+      // Một bước nhảy của đồng hồ giả là agent làm việc suốt quãng đó, không phải máy ngủ.
+      limits: { activeStepMaxMs: 24 * 60 * MINUTE, ...tuning.limits },
     });
     await runtime.start();
     orchestrator.start();

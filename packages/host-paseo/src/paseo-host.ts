@@ -368,7 +368,7 @@ export class PaseoHost implements HostAdapter {
     const sessions: HostSession[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < 50; page++) {
-      const result = await this.guard(operation, () => client.agents.list({ includeBackground: true, page: { limit: 200, ...(cursor ? { cursor } : {}) } } as never));
+      const result = await this.guard(operation, () => client.agents.list({ includeBackground: true, filter: { includeArchived: false }, page: { limit: 200, ...(cursor ? { cursor } : {}) } } as never));
       for (const entry of result.entries) {
         const agent = (entry as unknown as { agent?: PaseoAgent }).agent ?? (entry as unknown as PaseoAgent);
         const session = toSession(agent);

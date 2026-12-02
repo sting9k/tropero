@@ -344,4 +344,13 @@ export const MIGRATIONS: readonly string[] = [
   -- Tìm các tin đã gửi cho một phiên theo loại, ví dụ mọi tin updates của một agent tầng giữa.
   CREATE INDEX outbox_by_kind ON outbox(recipient_id, kind, created_at);
   `,
+  // 8: mốc của nhiệm vụ hiện tại, và thời gian hoạt động cộng dồn theo từng bước ngắn.
+  `
+  -- Lúc nhiệm vụ hiện tại bắt đầu: bằng created_at, hoặc lần đổi việc gần nhất. Trần của một nhiệm vụ tính từ đây.
+  ALTER TABLE requests ADD COLUMN task_at INTEGER NOT NULL DEFAULT 0;
+  UPDATE requests SET task_at = created_at;
+  -- Thời gian agent thật sự làm việc: không kể lúc chờ chủ trả lời, lúc máy ngủ hay lúc tropero tắt.
+  ALTER TABLE requests ADD COLUMN active_ms INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE requests ADD COLUMN active_at INTEGER;
+  `,
 ];

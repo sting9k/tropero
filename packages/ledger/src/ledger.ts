@@ -168,6 +168,11 @@ export interface RequestRow {
   tokens: number;
   /** Token đọc từ cache: không tính vào trần, ghi riêng để người thấy chi phí thật. */
   cacheTokens: number;
+  /** Lúc nhiệm vụ hiện tại bắt đầu: lúc giao, hoặc lần đổi việc gần nhất. Mọi bộ đếm theo nhiệm vụ tính từ đây. */
+  taskAt: number;
+  /** Thời gian agent đã làm nhiệm vụ này, và lần cộng gần nhất. Xem `addActive`. */
+  activeMs: number;
+  activeAt: number | null;
 }
 
 export interface NewRequest {
@@ -253,6 +258,7 @@ export interface LedgerCounts {
   requests: number;
   results: number;
   notices: number;
+  intents: number;
   outbox: number;
   operations: number;
   tokens: number;
@@ -278,7 +284,7 @@ type Row = Record<string, unknown>;
 
 const SESSION_COLUMNS =
   "id, host, host_session_id, provider, role, kind, definition, cwd, created_at, closed_at, observed_status, observed_at, turn_state, attention, attention_note, attention_at, handle, generation, usage_mark, cache_mark";
-const REQUEST_COLUMNS = "id, kind, owner_id, target_id, title, body, state, created_at, settled_at, report_mode, ticket, report, report_at, nudges, brief, intent_id, turns, tokens, cache_tokens";
+const REQUEST_COLUMNS = "id, kind, owner_id, target_id, title, body, state, created_at, settled_at, report_mode, ticket, report, report_at, nudges, brief, intent_id, turns, tokens, cache_tokens, task_at, active_ms, active_at";
 const RESULT_COLUMNS = "id, request_id, session_id, result_index, status, body, detail, message_id, inline, created_at, context_tokens, reason, claims";
 const NOTICE_COLUMNS =
   "id, kind, session_id, owner_id, request_id, body, state, answer, message_id, created_at, closed_at, reminders, reminded_at, escalations, escalated_at, human_at, answered_by, subject, ref";
@@ -329,6 +335,9 @@ function toRequest(row: Row): RequestRow {
     turns: row.turns as number,
     tokens: row.tokens as number,
     cacheTokens: row.cache_tokens as number,
+    taskAt: row.task_at as number,
+    activeMs: row.active_ms as number,
+    activeAt: (row.active_at as number | null) ?? null,
   };
 }
 
@@ -688,15 +697,17 @@ export class Ledger {
 
   insertRequest(input: NewRequest): RequestRow {
     const id = input.id ?? newRequestId();
+    const now = this.clock.now();
     this.run(
-      "INSERT INTO requests (id, kind, owner_id, target_id, title, body, state, created_at, report_mode, ticket, brief, intent_id) VALUES (?, ?, ?, ?, ?, ?, 'accepted', ?, ?, ?, ?, ?)",
+      "INSERT INTO requests (id, kind, owner_id, target_id, title, body, state, created_at, task_at, report_mode, ticket, brief, intent_id) VALUES (?, ?, ?, ?, ?, ?, 'accepted', ?, ?, ?, ?, ?, ?)",
       id,
       input.kind,
       input.ownerId,
       input.targetId,
       input.title ?? null,
       input.body,
-      this.clock.now(),
+      now,
+      now,
       input.reportMode ?? "message",
       input.ticket ?? null,
       input.brief ? JSON.stringify(input.brief) : null,
@@ -755,10 +766,21 @@ export class Ledger {
     ).map(toResult);
   }
 
-  /** Tổng thời gian một nhiệm vụ đã đứng chờ chủ trả lời câu hỏi, tính tới `now`. */
-  blockedMs(requestId: RequestId, now: number): number {
-    const row = this.get("SELECT SUM(COALESCE(closed_at, ?) - created_at) AS ms FROM notices WHERE request_id = ? AND kind = 'question'", now, requestId);
-    return (row?.ms as number | null | undefined) ?? 0;
+  /**
+   * Cộng thời gian hoạt động của một nhiệm vụ tới lúc này, mỗi lần tối đa `maxStepMs`: một quãng dài không ai đếm
+   * (máy ngủ, tropero tắt) không bị tính là agent đã làm việc. `counts: false` (agent đang chờ chủ trả lời) chỉ dời mốc.
+   * Ví dụ lần cộng trước cách 15 giây → cộng 15 giây; cách 9 giờ với `maxStepMs` 5 phút → cộng 5 phút.
+   */
+  addActive(id: RequestId, maxStepMs: number, counts: boolean): void {
+    const now = this.clock.now();
+    this.run(
+      "UPDATE requests SET active_ms = active_ms + CASE WHEN ? THEN MIN(MAX(? - COALESCE(active_at, task_at), 0), ?) ELSE 0 END, active_at = ? WHERE id = ? AND state = 'accepted'",
+      counts ? 1 : 0,
+      now,
+      Math.max(0, Math.round(maxStepMs)),
+      now,
+      id,
+    );
   }
 
   /** Yêu cầu mới nhất gửi tới một phiên. */
@@ -959,15 +981,23 @@ export class Ledger {
   retaskRequest(id: RequestId, task: { title: string; body: string; ticket?: string | null; brief?: Brief | null; intentId?: number | null }): boolean {
     return (
       this.run(
-        "UPDATE requests SET title = ?, body = ?, ticket = COALESCE(?, ticket), brief = ?, intent_id = ?, report = NULL, report_at = NULL, nudges = 0 WHERE id = ? AND state = 'accepted'",
+        // Nhiệm vụ mới thì các bộ đếm của nhiệm vụ tính lại từ đầu: trần là của một nhiệm vụ, không phải của một phiên.
+        "UPDATE requests SET title = ?, body = ?, ticket = COALESCE(?, ticket), brief = ?, intent_id = ?, report = NULL, report_at = NULL, nudges = 0, " +
+          "task_at = ?, turns = 0, tokens = 0, cache_tokens = 0, active_ms = 0, active_at = NULL WHERE id = ? AND state = 'accepted'",
         task.title,
         task.body,
         task.ticket ?? null,
         task.brief ? JSON.stringify(task.brief) : null,
         task.intentId ?? null,
+        this.clock.now(),
         id,
       ) === 1
     );
+  }
+
+  /** Đổi làn ghi của một nhiệm vụ đang mở, giữ nguyên phần còn lại của lời giao. */
+  setLane(id: RequestId, writes: string[]): boolean {
+    return this.run("UPDATE requests SET brief = json_set(brief, '$.writes', json(?)) WHERE id = ? AND state = 'accepted' AND brief IS NOT NULL", JSON.stringify(writes), id) === 1;
   }
 
   /** Ghi báo cáo của agent cho một yêu cầu đang mở. Gọi lại thì báo cáo sau thay báo cáo trước. */
@@ -1273,6 +1303,7 @@ export class Ledger {
       requests: count("SELECT COUNT(*) AS n FROM requests"),
       results: count("SELECT COUNT(*) AS n FROM results"),
       notices: count("SELECT COUNT(*) AS n FROM notices"),
+      intents: count("SELECT COUNT(*) AS n FROM intents"),
       outbox: count("SELECT COUNT(*) AS n FROM outbox"),
       operations: count("SELECT COUNT(*) AS n FROM operations"),
       tokens: count("SELECT COUNT(*) AS n FROM tokens"),

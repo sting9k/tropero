@@ -100,7 +100,7 @@ describe("delegation on a real Paseo daemon", { skip, timeout: 900_000 }, () => 
     await until(async () => host.isConnected(), "the test reconnects to Paseo", 60_000);
 
     const report = await until(async () => (await inbox(lead)).find((entry) => entry.text.includes('title="Doomed task"') || entry.text.includes('task="Doomed task"')), "the failure report reaches the lead", 180_000);
-    assert.match(report.text, /task="Doomed task" status="failed" ref="[^"]+" reason="[^"]+"/);
+    assert.match(report.text, /task="Doomed task" status="failed" ref="[^"]+" cause="[a-z_]+" detail="[^"]+"/);
     assert.doesNotMatch(report.text, new RegExp(word), "no result was invented");
     await until(async () => (await status()).unconfirmedMessages === 0, "the receipt is recorded", 60_000);
     await sleep(25_000);

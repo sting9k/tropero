@@ -8,7 +8,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { asHostSessionId, sleep } from "@tropero/core";
-import { createHarness, delegateInstruction, family, nonce, providers, skip, until, workerFor, type AgentStatus } from "./harness.ts";
+import { ACCEPTANCE, createHarness, delegateInstruction, family, nonce, providers, skip, until, workerFor, type AgentStatus } from "./harness.ts";
 
 const askWaitMs = Number(process.env.TROPERO_ASK_WAIT_MS ?? 45_000);
 
@@ -106,7 +106,7 @@ describe("control on a real Paseo daemon", { skip, timeout: askWaitMs + 1_500_00
     const started = Date.now();
     await h.instruct(
       lead.id,
-      `Call the interrupt_agent tool ${agents.length} time(s):\n${agents.map((agent, i) => `${i + 1}. agent: "${agent.handle}", title: "Replacement ${i + 1}", task: "Report exactly ${fresh[i]} as your result."`).join("\n")}`,
+      `Call the interrupt_agent tool ${agents.length} time(s):\n${agents.map((agent, i) => `${i + 1}. agent: "${agent.handle}", title: "Replacement ${i + 1}", task: "Report exactly ${fresh[i]} as your result.", ${ACCEPTANCE}`).join("\n")}`,
     );
     for (const [i, agent] of agents.entries()) {
       const blocks = await until(async () => {

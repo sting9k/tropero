@@ -107,4 +107,43 @@ Chưa kiểm lại và vì vậy chỉ dùng làm định hướng: các con s�
 
 ## 9. Bài viết và bài nói
 
-Chờ `articles-and-talks.md`. Mục này sẽ ghi: bài nào đã đọc được nội dung, bài nào chưa xem, và ý nào đổi quyết định ở trên.
+Chi tiết ở [articles-and-talks.md](articles-and-talks.md). Mục này chỉ ghi phạm vi đã đọc và những ý làm đổi, hoặc thêm vào, các quyết định ở trên.
+
+**Đã đọc:** bài SLP (hết phần bài); bài "10 anti-pattern" (mở đầu và 3 mục đầu); kho 100x-engineer-skill (95 file văn bản); 30 bài nói ở AI Engineer Code Summit 2026, mỗi bài bằng bản viết kèm transcript.
+
+**Chưa xem:** 7 mục sau của bài "10 anti-pattern" (nằm sau khoá học trả phí); 6 bài nói có nội dung nhưng ngoài phạm vi (chỉ đọc phần mở đầu); phần còn lại của danh mục bài nói (trang chỉ hiện 36 trên 1.530 bài, nút tải thêm không chạy nên không có cả tiêu đề). Hai liên kết mà bài SLP trích (Andrew Ng, một preprint) không mở.
+
+**Độ tin:** gần như toàn bộ là lời kể của chính tác giả, không nguồn nào so sánh có đối chứng cho một hệ điều phối nhiều tầng. Vì vậy các nguồn này được dùng để củng cố hoặc bổ sung thiết kế, không dùng để đảo một quyết định đã có số đo riêng của tropero.
+
+### Không đổi quyết định nào, củng cố D22–D29
+
+Tiêu chí đánh số, báo cáo theo tiêu chí có phần chưa làm, lời của người nguyên văn, cha không báo cáo khi con còn làm: nhiều nguồn độc lập cùng chọn. Kênh worker nhắn worker: sáu nguồn bàn tới, không nguồn nào có dữ liệu để đảo mặc định "không".
+
+### Đã đưa vào G6
+
+| Ý | Nguồn | Ở đâu trong mã |
+| --- | --- | --- |
+| Giữ chỗ làn ghi và sức chứa trong bộ nhớ trước lần `await` đầu, cùng khuôn với trần số agent | Konda | `starting` mang cả làn; `claimLane` và `requireCapacity` chạy liền nhau, không `await` ở giữa |
+| "Lặp" chỉ tính khi cùng lời gọi mà kết quả trả về cũng không đổi | Khan, Ronacher | `noteRepeat` so cả văn bản kết quả |
+| Kết quả do hệ thống ghi mang mã lý do | Konda | `cause="…"` trên khối kết quả, kèm một câu khuyên theo từng mã |
+| Cache đọc ghi riêng, không tính vào trần; host không báo usage thì nói rõ là không đo | Almeida | `cache_tokens`; dòng "Tokens are not metered for this provider." |
+| Tin gửi lại sau khi nén dựng từ sổ cái, không từ tóm tắt của agent | Weitekamp, Martin, 100x | `reanchorMessage`: lời giao, tiêu chí, giới hạn, danh sách agent con kèm `result:` |
+| Lỗi của tool là hướng dẫn: lý do, cái gì còn dở, bước kế tiếp, có ca kiểm câu chữ | Tan, 100x | mọi `TroperoError` có `nextAction`; `tree.test.ts` kiểm nguyên văn |
+| Tin hệ thống tự nói nó không mang thẩm quyền mới | 100x | dòng đầu của tin nhắc lại lời giao và của tin nhắc báo cáo |
+
+### Hoãn, có nơi nhận
+
+| Ý | Vì sao chưa làm ở G6 | Nơi nhận |
+| --- | --- | --- |
+| Lead khai các làn dự định, báo cáo của cha trả lời từng làn | Cần chế độ `orchestrate` và playbook để có "kế hoạch" làm đối tượng kiểm | G7 |
+| `reads` cạnh `writes` | Chưa có số đo va chạm về nghĩa; làn ghi mới chạy | G9, cùng lúc đo làn bằng `git diff` |
+| Bằng chứng gắn nhãn "daemon đo" hay "agent khai" | Hôm nay mọi bằng chứng đều là agent khai, và tin giao kết quả nói rõ như vậy; nhãn chỉ có nghĩa khi tropero tự chạy cổng | G9 (`gates`) |
+| Chống làm xanh gian: đường dẫn được bảo vệ lấy từ nhánh gốc, cổng "từng thấy đỏ" | Thuộc về cổng chất lượng | G9 |
+| Thang leo xét thêm tín hiệu tiến triển của chủ | Thang hiện tính theo đồng hồ và đã đo trên Paseo thật; đổi nó cần số đo lượt dài | G8 |
+| Bộ kiểm hành vi cho prompt và playbook | Cần agent thật và một quy tắc quyết định viết trước | G7 |
+| Hook chặn kết thúc phiên cho room Claude | Số lần nhắc đo được đang thấp; thêm hook là thêm một đường riêng cho một provider | G7, sau khi có số đo của G6 |
+| Ghi hash định nghĩa và bộ tool hiệu lực lúc giao | Chưa có nơi đọc | G7 (`stats`) |
+
+### Bỏ
+
+Dải cảnh báo thu hẹp dần giữa mốc cảnh báo và trần (một cảnh báo ở 80% là đủ để chủ kịp can thiệp, thêm nữa là thêm tin tốn lượt của chủ); agent sống lâu thay cho workflow và bộ nhớ xuyên nhiệm vụ (ngược D12, D14); quyền tự thăng bậc, tự cải tiến harness, chữ ký HMAC cùng máy (nguồn chưa chứng minh).

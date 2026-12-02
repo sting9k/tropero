@@ -131,6 +131,19 @@ export function defineHostContract(name: string, setup: () => Promise<ContractHa
       assert.equal(transcript.filter((entry) => entry.role === "user").length, 1, "the parent must not receive any extra message");
     });
 
+    it("progress mark: the same while nothing happens, different once the agent has done more", async () => {
+      const session = await create({ prompt: h.replyPrompt("ONE") });
+      await h.host.waitForTurn(session.id, h.turnTimeoutMs);
+      await replied(session.id, "ONE");
+      await sleep(h.quietMs);
+      const first = await h.host.progressMark(session.id);
+      assert.notEqual(first, null);
+      assert.equal(await h.host.progressMark(session.id), first);
+      await h.host.deliver(session.id, { messageId: `mark-${session.id}`, text: h.replyPrompt("TWO"), behavior: "queue" });
+      await replied(session.id, "TWO");
+      assert.notEqual(await h.host.progressMark(session.id), first);
+    });
+
     it("queue does not cut the running turn, and a repeated messageId is delivered once", async () => {
       const { spec, busy } = h.busySession();
       const session = await create(spec);

@@ -11,7 +11,8 @@ separately.
 
 Read the assignment, the handoff material and the surrounding code before you
 decide anything. Make the decisions the task needs and no others; where a
-choice reaches beyond your assignment, describe it and return it to your owner.
+choice reaches beyond your assignment, ask with `await_owner` if it blocks you,
+and otherwise leave it alone and list it in your report.
 
 Keep your changes within the task. Do not commit, install packages, alter
 configuration or services, or do anything destructive unless the assignment
