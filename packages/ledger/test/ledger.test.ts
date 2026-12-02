@@ -1,0 +1,304 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
+import { asHostSessionId, asSessionId, type Clock } from "@tropero/core";
+import { Ledger, MIGRATIONS, type NewSession } from "@tropero/ledger";
+
+const lead = (n: number): NewSession => ({
+  host: "fake",
+  hostSessionId: asHostSessionId(`h${n}`),
+  provider: "fake/model",
+  role: "lead",
+  cwd: "/tmp",
+});
+
+function tempDb(): { file: string; cleanup: () => void } {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "tropero-ledger-"));
+  return { file: path.join(dir, "ledger.sqlite"), cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+describe("ledger", () => {
+  it("migrates the schema once and keeps data across reopen", () => {
+    const { file, cleanup } = tempDb();
+    try {
+      const first = Ledger.open(file);
+      assert.equal(first.schemaVersion(), MIGRATIONS.length);
+      const session = first.insertSession(lead(1));
+      first.close();
+      const second = Ledger.open(file);
+      assert.equal(second.schemaVersion(), MIGRATIONS.length);
+      assert.equal(second.getSession(session.id)?.hostSessionId, "h1");
+      assert.deepEqual(second.check(), []);
+      second.close();
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("rolls back the whole transaction on error, including nested ones", () => {
+    const ledger = Ledger.open(":memory:");
+    assert.throws(() =>
+      ledger.transaction(() => {
+        ledger.insertSession(lead(1));
+        throw new Error("failed midway");
+      }),
+    );
+    assert.equal(ledger.listOpenSessions().length, 0);
+
+    ledger.transaction(() => {
+      ledger.insertSession(lead(2));
+      assert.throws(() =>
+        ledger.transaction(() => {
+          ledger.insertSession(lead(3));
+          throw new Error("only the inner part fails");
+        }),
+      );
+    });
+    assert.deepEqual(ledger.listOpenSessions().map((s) => s.hostSessionId), ["h2"]);
+    ledger.close();
+  });
+
+  it("rejects an async callback inside a transaction", () => {
+    const ledger = Ledger.open(":memory:");
+    assert.throws(() => ledger.transaction(() => Promise.resolve(1)), /synchronous/);
+    assert.equal(ledger.listOpenSessions().length, 0);
+    ledger.close();
+  });
+
+  it("allows one owner per child and enforces foreign keys", () => {
+    const ledger = Ledger.open(":memory:");
+    const owner = ledger.insertSession(lead(1));
+    const other = ledger.insertSession(lead(2));
+    const child = ledger.insertSession({ ...lead(3), role: "agent" });
+    ledger.addOwnership(owner.id, child.id);
+    assert.equal(ledger.ownerOf(child.id), owner.id);
+    assert.deepEqual(ledger.childrenOf(owner.id), [child.id]);
+    assert.throws(() => ledger.addOwnership(other.id, child.id), /UNIQUE|PRIMARY/i);
+    assert.throws(() => ledger.addOwnership(owner.id, owner.id), /CHECK/i);
+    assert.throws(
+      () => ledger.enqueueMessage({ recipientId: "ses_missing" as never, kind: "task", body: "x", behavior: "queue" }),
+      /FOREIGN KEY/i,
+    );
+    ledger.closeOwnership(child.id);
+    assert.equal(ledger.ownerOf(child.id), null);
+    ledger.close();
+  });
+
+  it("outbox: send, retry, confirm once", () => {
+    const ledger = Ledger.open(":memory:");
+    const session = ledger.insertSession(lead(1));
+    const message = ledger.enqueueMessage({ recipientId: session.id, kind: "result", body: "done", behavior: "queue" });
+    assert.equal(message.state, "pending");
+
+    ledger.recordAttempt(message.id, { error: "host_unavailable" });
+    assert.equal(ledger.getMessage(message.id)?.state, "pending", "a failed attempt must not change the state");
+    assert.equal(ledger.getMessage(message.id)?.attempts, 1);
+
+    ledger.recordAttempt(message.id);
+    assert.equal(ledger.getMessage(message.id)?.state, "sent");
+    assert.deepEqual(ledger.unconfirmedMessages().map((m) => m.id), [message.id]);
+
+    ledger.confirmDelivery(message.id, "transcript");
+    ledger.confirmDelivery(message.id, "transcript again");
+    assert.equal(ledger.getMessage(message.id)?.state, "confirmed");
+    assert.deepEqual(ledger.unconfirmedMessages(), []);
+
+    ledger.recordAttempt(message.id);
+    assert.equal(ledger.getMessage(message.id)?.attempts, 2, "a confirmed message must not record further attempts");
+    assert.deepEqual(ledger.check(), []);
+    ledger.close();
+  });
+
+  it("observation: seeing running marks a turn in progress", () => {
+    const ledger = Ledger.open(":memory:");
+    const session = ledger.insertSession(lead(1));
+    assert.equal(session.turnState, "idle");
+    ledger.recordObservation(session.id, "running");
+    assert.equal(ledger.getSession(session.id)?.turnState, "running");
+    ledger.recordObservation(session.id, "closed");
+    assert.equal(ledger.getSession(session.id)?.turnState, "running", "only a turn-ended event or reconciliation ends a turn");
+    assert.equal(ledger.getSession(session.id)?.observedStatus, "closed");
+    ledger.setTurnState(session.id, "idle");
+    assert.equal(ledger.getSession(session.id)?.turnState, "idle");
+    ledger.close();
+  });
+
+  it("an attention flag survives new observations and must be cleared explicitly", () => {
+    const ledger = Ledger.open(":memory:");
+    const session = ledger.insertSession(lead(1));
+    ledger.flagAttention(session.id, "turn_lost", "host restarted");
+    ledger.flagAttention(session.id, "turn_failed", "a newer problem");
+    ledger.recordObservation(session.id, "running");
+    const flagged = ledger.getSession(session.id);
+    assert.equal(flagged?.attention, "turn_lost", "the older flag is kept");
+    assert.equal(flagged?.attentionNote, "host restarted");
+    assert.deepEqual(ledger.sessionsNeedingAttention().map((s) => s.id), [session.id]);
+    ledger.clearAttention(session.id);
+    assert.equal(ledger.getSession(session.id)?.attention, null);
+    assert.deepEqual(ledger.sessionsNeedingAttention(), []);
+    ledger.close();
+  });
+
+  it("lease: exclusive, renewable by its holder, released on expiry", () => {
+    let now = 1_000;
+    const clock: Clock = { now: () => now };
+    const ledger = Ledger.open(":memory:", { clock });
+    assert.equal(ledger.acquireLease("manager:/repo", "a", 100), true);
+    assert.equal(ledger.acquireLease("manager:/repo", "b", 100), false);
+    now += 50;
+    assert.equal(ledger.acquireLease("manager:/repo", "a", 100), true, "the holder can renew");
+    now += 80;
+    assert.equal(ledger.leaseHolder("manager:/repo"), "a");
+    now += 30;
+    assert.equal(ledger.leaseHolder("manager:/repo"), null);
+    assert.equal(ledger.acquireLease("manager:/repo", "b", 100), true);
+    assert.equal(ledger.releaseLease("manager:/repo", "a"), false);
+    assert.equal(ledger.releaseLease("manager:/repo", "b"), true);
+    ledger.close();
+  });
+
+  it("config and multi-step operations", () => {
+    const ledger = Ledger.open(":memory:");
+    assert.equal(ledger.getConfig("maxAgentDepth"), null);
+    ledger.setConfig("maxAgentDepth", "2");
+    ledger.setConfig("maxAgentDepth", "3");
+    assert.equal(ledger.getConfig("maxAgentDepth"), "3");
+
+    const op = ledger.beginOperation("create_session", { marker: "abc" });
+    assert.deepEqual(ledger.openOperations().map((o) => o.id), [op.id]);
+    assert.deepEqual(ledger.openOperations()[0]?.payload, { marker: "abc" });
+    ledger.settleOperation(op.id, "committed", "ses_1");
+    assert.deepEqual(ledger.openOperations(), []);
+    ledger.close();
+  });
+
+  it("upgrades a ledger created by an older build without losing data", () => {
+    const db = tempDb();
+    try {
+      // Dựng sổ cái ở đúng phiên bản 1 bằng tay, như bản dựng trước G3 để lại.
+      const old = new DatabaseSync(db.file);
+      old.exec(MIGRATIONS[0] as string);
+      old.exec("PRAGMA user_version = 1");
+      old.exec("INSERT INTO sessions (id, host, host_session_id, provider, role, cwd, created_at) VALUES ('ses_old', 'fake', 'h1', 'fake/model', 'lead', '/tmp', 1)");
+      old.close();
+
+      const ledger = Ledger.open(db.file);
+      assert.equal(ledger.schemaVersion(), MIGRATIONS.length);
+      const session = ledger.getSession(asSessionId("ses_old"));
+      assert.equal(session?.handle, null);
+      assert.equal(ledger.nextSequence("handle:scout"), 1);
+      assert.deepEqual(ledger.check(), []);
+      ledger.close();
+    } finally {
+      db.cleanup();
+    }
+  });
+
+  it("upgrades a ledger with work in flight: open tasks keep the final-message rule and open questions stay open", () => {
+    const db = tempDb();
+    try {
+      // Sổ cái ở phiên bản 3 (bản dựng G4), có một nhiệm vụ đang chạy và một câu hỏi đang chờ trả lời.
+      const old = new DatabaseSync(db.file);
+      for (const migration of MIGRATIONS.slice(0, 3)) old.exec(migration);
+      old.exec("PRAGMA user_version = 3");
+      old.exec(`
+        INSERT INTO sessions (id, host, host_session_id, provider, role, cwd, created_at, handle) VALUES
+          ('ses_lead', 'fake', 'h1', 'fake/model', 'lead', '/tmp', 1, 'lead-1'),
+          ('ses_scout', 'fake', 'h2', 'fake/model', 'agent', '/tmp', 2, 'scout-1');
+        INSERT INTO requests (id, kind, owner_id, target_id, body, state, created_at, title) VALUES ('req_1', 'task', 'ses_lead', 'ses_scout', 'Look around', 'accepted', 3, 'Look');
+        INSERT INTO notices (id, kind, session_id, owner_id, request_id, body, state, created_at) VALUES ('ntc_1', 'question', 'ses_scout', 'ses_lead', 'req_1', 'Which one?', 'open', 4);
+      `);
+      old.close();
+
+      const ledger = Ledger.open(db.file);
+      assert.equal(ledger.schemaVersion(), MIGRATIONS.length);
+      const [request] = ledger.openRequests(asSessionId("ses_scout"));
+      // Agent của bản cũ không được dặn gọi `report_result`: không được nhắc hay đánh trượt nó vì điều đó.
+      assert.deepEqual([request?.reportMode, request?.ticket, request?.report, request?.nudges], ["message", null, null, 0]);
+      const question = ledger.openQuestion(asSessionId("ses_scout"));
+      assert.deepEqual([question?.body, question?.reminders, question?.escalations, question?.humanAt], ["Which one?", 0, 0, null]);
+      assert.equal(ledger.getSession(asSessionId("ses_scout"))?.generation, 1);
+      assert.deepEqual(ledger.check(), []);
+      ledger.close();
+    } finally {
+      db.cleanup();
+    }
+  });
+
+  it("tokens: resolve to their session until the session closes", () => {
+    const ledger = Ledger.open(":memory:");
+    const session = ledger.insertSession(lead(1));
+    const token = ledger.issueToken(session.id);
+    assert.match(token, /^trp_[A-Za-z0-9_-]{43}$/);
+    assert.equal(ledger.resolveToken(token), session.id);
+    assert.equal(ledger.resolveToken("trp_unknown"), null);
+    assert.notEqual(ledger.issueToken(session.id), token);
+    ledger.closeSession(session.id);
+    assert.equal(ledger.resolveToken(token), null);
+  });
+
+  it("handles are unique and sequences never repeat", () => {
+    const ledger = Ledger.open(":memory:");
+    assert.deepEqual([ledger.nextSequence("a"), ledger.nextSequence("a"), ledger.nextSequence("b"), ledger.nextSequence("a")], [1, 2, 1, 3]);
+    const first = ledger.insertSession({ ...lead(1), handle: "lead-1" });
+    assert.equal(ledger.findSessionByHandle("lead-1")?.id, first.id);
+    assert.throws(() => ledger.insertSession({ ...lead(2), handle: "lead-1" }), /UNIQUE/);
+    assert.equal(ledger.insertSession(lead(3)).handle, null);
+    assert.equal(ledger.insertSession(lead(4)).handle, null, "sessions without a handle do not collide");
+  });
+
+  it("results: one per request, numbered globally, each carried by exactly one message", () => {
+    const ledger = Ledger.open(":memory:");
+    const owner = ledger.insertSession(lead(1));
+    const agents = [2, 3].map((n) => ledger.insertSession({ ...lead(n), role: "agent" }));
+    const requests = agents.map((agent, i) => ledger.insertRequest({ kind: "task", ownerId: owner.id, targetId: agent.id, title: `Task ${i}`, body: "do it" }));
+    assert.deepEqual(ledger.openRequests().map((r) => r.id), requests.map((r) => r.id));
+    assert.equal(ledger.latestRequestFor(agents[0]!.id)?.title, "Task 0");
+
+    const first = ledger.recordResult({ requestId: requests[0]!.id, status: "completed", body: "done" });
+    assert.equal(first?.index, 1);
+    assert.equal(ledger.getRequest(requests[0]!.id)?.state, "settled");
+    assert.equal(ledger.recordResult({ requestId: requests[0]!.id, status: "failed", body: "twice" }), null, "a settled request takes no second result");
+    const second = ledger.recordResult({ requestId: requests[1]!.id, status: "failed", body: "", detail: "429" });
+    assert.equal(second?.index, 2);
+    assert.equal(second?.detail, "429");
+    assert.deepEqual(ledger.openRequests(), []);
+    assert.deepEqual(ledger.ownersWithUndeliveredResults(), [owner.id]);
+    assert.deepEqual(ledger.undeliveredResults(owner.id).map((r) => r.index), [1, 2]);
+    assert.deepEqual(ledger.sessionsReadyForCleanup(), [], "undelivered results keep their sessions");
+
+    const message = ledger.enqueueMessage({ recipientId: owner.id, kind: "results", body: "both", behavior: "queue" });
+    ledger.assignResults([first!.id, second!.id], message.id);
+    assert.deepEqual(ledger.undeliveredResults(owner.id), []);
+    assert.throws(() => ledger.assignResults([first!.id], message.id), /already assigned/);
+    assert.deepEqual(ledger.sessionsReadyForCleanup(), [], "an unconfirmed message keeps the sessions");
+    ledger.confirmDelivery(message.id, "transcript");
+    assert.deepEqual(ledger.sessionsReadyForCleanup().map((s) => s.id), agents.map((a) => a.id));
+    assert.deepEqual(ledger.check(), []);
+  });
+
+  it("a process killed mid-transaction leaves no partial records", () => {
+    const { file, cleanup } = tempDb();
+    try {
+      const child = fileURLToPath(new URL("./crash-child.ts", import.meta.url));
+      const result = spawnSync(process.execPath, [child, file], { encoding: "utf8" });
+      assert.equal(result.signal, "SIGKILL", `the child must die from SIGKILL: ${result.stderr}`);
+
+      const ledger = Ledger.open(file);
+      assert.deepEqual(ledger.check(), []);
+      assert.equal(ledger.listOpenSessions().length, 0, "a session written in the aborted transaction must not exist");
+      assert.equal(ledger.unconfirmedMessages().length, 0, "a message written in the aborted transaction must not exist");
+      const open = ledger.openOperations();
+      assert.equal(open.length, 1, "the intent committed before the crash must remain for reconciliation");
+      assert.equal(open[0]?.kind, "create_session");
+      ledger.close();
+    } finally {
+      cleanup();
+    }
+  });
+});

@@ -1,0 +1,376 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { isTroperoError, messageMarker, newSessionId, sleep, type Clock } from "@tropero/core";
+import { FakeHost, assistantText } from "@tropero/host";
+import { Ledger } from "@tropero/ledger";
+import { CREATE_SESSION, OPERATION_LABEL, Runtime, createTrackedSession, terminateTrackedSession, type CreateSessionIntent } from "@tropero/runtime";
+
+const reply = (word: string) => `Reply with exactly ${word} and nothing else.`;
+const busy = (word: string, ms = 300) => `[[sleep:${ms}]] ${reply(word)}`;
+
+async function setup(
+  options: ConstructorParameters<typeof FakeHost>[0] = {},
+  outbox: { clock?: Clock; resendGraceMs?: number; confirmGraceMs?: number; transcriptLimit?: number } = {},
+) {
+  const host = new FakeHost(options);
+  await host.connect();
+  const ledger = Ledger.open(":memory:", outbox.clock ? { clock: outbox.clock } : {});
+  const runtime = new Runtime({ host, ledger, outbox: { deliverTimeoutMs: 500, resendGraceMs: 0, ...outbox } });
+  await runtime.start();
+  const spec = { provider: "fake/model", cwd: "/tmp" };
+  return { host, ledger, runtime, spec, deps: { host, ledger } };
+}
+
+async function until(probe: () => boolean | Promise<boolean>, what: string, timeoutMs = 3_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!(await probe())) {
+    if (Date.now() > deadline) assert.fail(`timed out waiting for: ${what}`);
+    await sleep(10);
+  }
+}
+
+describe("tracked session creation", () => {
+  it("records the session, its ownership edge and settles the intent together", async () => {
+    const { ledger, deps, spec } = await setup();
+    const lead = await createTrackedSession(deps, spec, { role: "lead" });
+    const agent = await createTrackedSession(deps, { ...spec, parentId: lead.hostSessionId }, { role: "agent", ownerId: lead.id, definition: "scout" });
+    assert.equal(ledger.ownerOf(agent.id), lead.id);
+    assert.equal(agent.definition, "scout");
+    assert.deepEqual(ledger.openOperations(), []);
+    assert.deepEqual(ledger.check(), []);
+  });
+
+  it("rolls the intent back and leaves no session when the host refuses", async () => {
+    const { ledger, deps, spec } = await setup({ capabilities: { preapproveMcpTools: false } });
+    await assert.rejects(
+      createTrackedSession(deps, { ...spec, preapprovedTools: [{ server: "tropero", tool: "x" }] }, { role: "lead" }),
+      (error: unknown) => isTroperoError(error) && error.category === "host_unsupported",
+    );
+    assert.equal(ledger.listOpenSessions().length, 0);
+    assert.deepEqual(ledger.openOperations(), []);
+  });
+
+  it("crash after the host created the session but before the ledger write: reconciliation adopts it", async () => {
+    const { host, ledger, runtime, deps, spec } = await setup();
+    const owner = await createTrackedSession(deps, spec, { role: "lead" });
+    const intent: CreateSessionIntent = { host: "fake", provider: spec.provider, cwd: spec.cwd, role: "agent", kind: "ordinary", definition: "scout", ownerId: owner.id };
+    const operation = ledger.beginOperation(CREATE_SESSION, intent);
+    const orphan = await host.createSession({ ...spec, labels: { [OPERATION_LABEL]: operation.id } });
+    // Tiến trình "chết" ở đây: không có bước ghi phiên vào sổ cái.
+
+    const report = await runtime.reconcile();
+    assert.deepEqual(report.operations.adopted, [operation.id]);
+    const adopted = ledger.findSessionByHost("fake", orphan.id);
+    assert.ok(adopted, "the session must be written to the ledger");
+    assert.equal(ledger.ownerOf(adopted.id), owner.id);
+    assert.deepEqual(ledger.openOperations(), []);
+    assert.deepEqual((await runtime.reconcile()).unknownHostSessions, []);
+  });
+
+  it("crash during a creation nobody was told about: reconciliation stops the session instead of adopting it", async () => {
+    const { host, ledger, runtime, deps, spec } = await setup();
+    const owner = await createTrackedSession(deps, spec, { role: "lead" });
+    const sessionId = newSessionId();
+    const token = ledger.issueToken(sessionId);
+    const intent: CreateSessionIntent = { host: "fake", provider: spec.provider, cwd: spec.cwd, role: "agent", kind: "ordinary", definition: "scout", ownerId: owner.id, sessionId, handle: "scout-1", recovery: "discard" };
+    const operation = ledger.beginOperation(CREATE_SESSION, intent);
+    const orphan = await host.createSession({ ...spec, prompt: busy("NEVER", 5_000), labels: { [OPERATION_LABEL]: operation.id } });
+
+    const report = await runtime.reconcile();
+    assert.deepEqual(report.operations.discarded, [operation.id]);
+    assert.deepEqual(report.operations.adopted, []);
+    assert.equal((await host.getSession(orphan.id))?.archived, true, "the orphan is stopped on the host");
+    assert.equal(ledger.findSessionByHost("fake", orphan.id), null);
+    assert.equal(ledger.resolveToken(token), null, "its token is revoked");
+    assert.deepEqual(ledger.openOperations(), []);
+  });
+
+  it("stops the new session when the ledger write fails after the host created it", async () => {
+    const { host, ledger, deps, spec } = await setup();
+    await assert.rejects(
+      createTrackedSession(deps, spec, {
+        role: "lead",
+        onCommit: () => {
+          throw new Error("disk full");
+        },
+      }),
+      (error: unknown) => isTroperoError(error) && error.rollbackOccurred && /disk full/.test(error.message),
+    );
+    assert.equal(ledger.listOpenSessions().length, 0);
+    assert.deepEqual(ledger.openOperations(), []);
+    assert.deepEqual(await host.listSessions(), [], "no session is left running on the host");
+  });
+
+  it("creates a session under a pre-allocated id and handle", async () => {
+    const { ledger, deps, spec } = await setup();
+    const id = newSessionId();
+    const token = ledger.issueToken(id);
+    const row = await createTrackedSession(deps, spec, { role: "lead", id, handle: "lead-7" });
+    assert.equal(row.id, id);
+    assert.equal(row.handle, "lead-7");
+    assert.equal(ledger.resolveToken(token), id);
+  });
+
+  it("crash before the host created the session: reconciliation rolls the intent back", async () => {
+    const { ledger, runtime, spec } = await setup();
+    const operation = ledger.beginOperation(CREATE_SESSION, { host: "fake", provider: spec.provider, cwd: spec.cwd, role: "lead", kind: "ordinary", definition: null, ownerId: null });
+    const report = await runtime.reconcile();
+    assert.deepEqual(report.operations.rolledBack, [operation.id]);
+    assert.equal(ledger.listOpenSessions().length, 0);
+    assert.deepEqual(ledger.openOperations(), []);
+  });
+});
+
+describe("reconciliation with the host", () => {
+  it("host events update the observed status and the end of a turn", async () => {
+    const { ledger, deps, spec } = await setup();
+    const lead = await createTrackedSession(deps, { ...spec, prompt: busy("DONE", 60) }, { role: "lead" });
+    assert.equal(ledger.getSession(lead.id)?.turnState, "running");
+    await until(() => ledger.getSession(lead.id)?.turnState === "idle", "the turn to end");
+    assert.equal(ledger.getSession(lead.id)?.observedStatus, "idle");
+  });
+
+  it("host restart mid-turn: reconciles on its own, flags the lost turn, ledger matches the inventory", async () => {
+    const { host, ledger, runtime, deps, spec } = await setup();
+    const idle = await createTrackedSession(deps, { ...spec, prompt: reply("READY") }, { role: "lead" });
+    await host.waitForTurn(idle.hostSessionId, 1_000);
+    const working = await createTrackedSession(deps, { ...spec, prompt: busy("NEVER", 5_000) }, { role: "agent", ownerId: idle.id });
+    assert.equal(ledger.getSession(working.id)?.turnState, "running");
+
+    await host.simulateRestart();
+    await runtime.settled();
+
+    assert.equal(ledger.getSession(working.id)?.attention, "turn_lost");
+    assert.equal(ledger.getSession(working.id)?.turnState, "idle");
+    assert.equal(ledger.getSession(idle.id)?.attention, null);
+    assert.deepEqual(ledger.sessionsNeedingAttention().map((s) => s.id), [working.id]);
+    for (const row of ledger.listOpenSessions()) {
+      assert.equal(row.observedStatus, (await host.getSession(row.hostSessionId))?.status, `session ${row.id} must match the host`);
+    }
+    assert.deepEqual(ledger.check(), []);
+  });
+
+  it("host reports a failed turn on restart (Pi behavior): flags turn_failed", async () => {
+    const { host, ledger, runtime, deps, spec } = await setup({ restartReportsFailure: true });
+    const working = await createTrackedSession(deps, { ...spec, prompt: busy("NEVER", 5_000) }, { role: "lead" });
+    await host.simulateRestart();
+    await runtime.settled();
+    assert.equal(ledger.getSession(working.id)?.attention, "turn_failed");
+    assert.equal(ledger.getSession(working.id)?.turnState, "idle");
+  });
+
+  it("an attention flag survives the session running a new turn", async () => {
+    const { host, ledger, runtime, deps, spec } = await setup();
+    const working = await createTrackedSession(deps, { ...spec, prompt: busy("NEVER", 5_000) }, { role: "lead" });
+    await host.simulateRestart();
+    await runtime.settled();
+    await host.deliver(working.hostSessionId, { messageId: "after-restart", text: reply("AGAIN"), behavior: "queue" });
+    await host.waitForTurn(working.hostSessionId, 1_000);
+    assert.equal(ledger.getSession(working.id)?.attention, "turn_lost", "a new turn must not erase the trace of the lost one");
+  });
+
+  it("deliberately terminating a running session is not recorded as a lost turn", async () => {
+    const { host, ledger, deps, spec } = await setup();
+    const owner = await createTrackedSession(deps, spec, { role: "lead" });
+    const working = await createTrackedSession(deps, { ...spec, prompt: busy("NEVER", 5_000) }, { role: "agent", ownerId: owner.id });
+    await terminateTrackedSession(deps, working.id);
+    assert.equal(ledger.getSession(working.id)?.attention, null);
+    assert.notEqual(ledger.getSession(working.id)?.closedAt, null);
+    assert.equal(ledger.ownerOf(working.id), null);
+    assert.equal((await host.getSession(working.hostSessionId))?.archived, true);
+  });
+
+  it("a turn that ended while disconnected is recorded as turn_ended_unobserved", async () => {
+    const { host, ledger, runtime, deps, spec } = await setup();
+    const lead = await createTrackedSession(deps, { ...spec, prompt: busy("DONE", 80) }, { role: "lead" });
+    runtime.stop(); // ngừng nghe sự kiện, như khi tropero không chạy
+    await host.waitForTurn(lead.hostSessionId, 1_000);
+    assert.equal(ledger.getSession(lead.id)?.turnState, "running");
+    const report = await runtime.reconcile();
+    assert.deepEqual(report.sessions.endedUnobserved, [lead.id]);
+    assert.equal(ledger.getSession(lead.id)?.attention, "turn_ended_unobserved");
+    assert.match(assistantText(await host.readLastTurn(lead.hostSessionId)), /DONE/);
+  });
+
+  it("a session deleted from the host is reported missing", async () => {
+    const { host, ledger, runtime, deps, spec } = await setup();
+    const lead = await createTrackedSession(deps, { ...spec, prompt: busy("NEVER", 5_000) }, { role: "lead" });
+    host.simulateDeletion(lead.hostSessionId);
+    const report = await runtime.reconcile();
+    assert.deepEqual(report.sessions.missing, [lead.id]);
+    assert.equal(ledger.getSession(lead.id)?.attention, "session_missing");
+    assert.equal(ledger.getSession(lead.id)?.observedStatus, "absent");
+  });
+
+  it("while disconnected, nothing is reconciled and the ledger is left alone", async () => {
+    const { host, ledger, runtime, deps, spec } = await setup();
+    const lead = await createTrackedSession(deps, spec, { role: "lead" });
+    host.simulateDisconnect();
+    const report = await runtime.reconcile();
+    assert.equal(report.ran, false);
+    assert.equal(ledger.getSession(lead.id)?.observedStatus, "idle");
+  });
+});
+
+describe("outbox", () => {
+  it("confirms a message only when its marker is in the recipient's transcript", async () => {
+    const { host, ledger, runtime, deps, spec } = await setup();
+    const lead = await createTrackedSession(deps, spec, { role: "lead" });
+    const id = await runtime.outbox.send({ recipientId: lead.id, kind: "result", body: reply("GOTIT"), behavior: "queue" });
+    assert.equal(ledger.getMessage(id)?.state, "sent");
+    await host.waitForTurn(lead.hostSessionId, 1_000);
+    const report = await runtime.outbox.flush();
+    assert.deepEqual(report.confirmed, [id]);
+    assert.equal(ledger.getMessage(id)?.state, "confirmed");
+    assert.deepEqual(ledger.check(), []);
+  });
+
+  it("resends a queued message lost in a host restart, and it arrives exactly once", async () => {
+    const { host, ledger, runtime, deps, spec } = await setup();
+    const lead = await createTrackedSession(deps, { ...spec, prompt: busy("NEVER", 5_000) }, { role: "lead" });
+    const id = await runtime.outbox.send({ recipientId: lead.id, kind: "result", body: reply("AFTERRESTART"), behavior: "queue" });
+    assert.equal(ledger.getMessage(id)?.state, "sent", "the host accepted the message into its queue");
+
+    await host.simulateRestart(); // hàng đợi của host mất, tin chưa từng vào transcript
+    await runtime.settled(); // đối soát tự chạy khi nối lại và gửi lại tin
+    await host.waitForTurn(lead.hostSessionId, 1_000);
+    await runtime.outbox.flush();
+
+    assert.equal(ledger.getMessage(id)?.state, "confirmed");
+    assert.equal(ledger.getMessage(id)?.attempts, 2);
+    const transcript = await host.readTranscript(lead.hostSessionId);
+    assert.equal(transcript.filter((e) => e.role === "user" && e.text.includes(messageMarker(id))).length, 1);
+    assert.match(assistantText(transcript), /AFTERRESTART/);
+  });
+
+  it("does not resend a message whose receipt has scrolled out of the usual window", async () => {
+    const { host, ledger, runtime, deps, spec } = await setup({}, { transcriptLimit: 4 });
+    const lead = await createTrackedSession(deps, spec, { role: "lead" });
+    const id = await runtime.outbox.send({ recipientId: lead.id, kind: "result", body: reply("GOTIT"), behavior: "queue" });
+    await host.waitForTurn(lead.hostSessionId, 1_000);
+    // Người nhận chạy tiếp nhiều lượt trước khi tropero kịp ghi biên nhận, ví dụ lúc tropero tắt.
+    for (let turn = 0; turn < 4; turn++) {
+      await host.deliver(lead.hostSessionId, { messageId: `user-${turn}`, text: reply("MORE"), behavior: "queue" });
+      await host.waitForTurn(lead.hostSessionId, 1_000);
+    }
+    assert.ok(!(await host.readTranscript(lead.hostSessionId, { limit: 4 })).some((entry) => entry.text.includes(messageMarker(id))));
+
+    const report = await runtime.outbox.flush();
+    assert.deepEqual([report.confirmed, report.resent], [[id], []]);
+    assert.equal(ledger.getMessage(id)?.attempts, 1);
+    const transcript = await host.readTranscript(lead.hostSessionId, { limit: 100 });
+    assert.equal(transcript.filter((entry) => entry.role === "user" && entry.text.includes(messageMarker(id))).length, 1);
+  });
+
+  it("an orphan entry without a turnId does not count as a receipt (Pi behavior)", async () => {
+    const { host, ledger, runtime, deps, spec } = await setup({ queueSurvivesRestart: true });
+    const lead = await createTrackedSession(deps, { ...spec, prompt: busy("NEVER", 5_000) }, { role: "lead" });
+    const id = await runtime.outbox.send({ recipientId: lead.id, kind: "result", body: reply("AFTERRESTART"), behavior: "queue" });
+
+    await host.simulateRestart();
+    await runtime.settled();
+    await host.waitForTurn(lead.hostSessionId, 1_000);
+    await runtime.outbox.flush();
+
+    assert.equal(ledger.getMessage(id)?.state, "confirmed");
+    const marked = (await host.readTranscript(lead.hostSessionId)).filter((e) => e.role === "user" && e.text.includes(messageMarker(id)));
+    assert.equal(marked.length, 2, "the orphan and the resent copy");
+    assert.equal(marked.filter((e) => e.turnId !== null).length, 1, "the agent processes exactly one copy");
+  });
+
+  it("resending the same messageId after a host restart is silently dropped", async () => {
+    const { host, deps, spec } = await setup();
+    const lead = await createTrackedSession(deps, { ...spec, prompt: busy("NEVER", 5_000) }, { role: "lead" });
+    const delivery = { messageId: "same-id", text: reply("LOSTFOREVER"), behavior: "queue" as const };
+    await host.deliver(lead.hostSessionId, delivery);
+    await host.simulateRestart();
+    assert.deepEqual(await host.deliver(lead.hostSessionId, delivery), { accepted: true });
+    await sleep(60);
+    assert.ok(!(await host.readTranscript(lead.hostSessionId)).some((e) => e.text.includes("LOSTFOREVER")));
+  });
+
+  it("waits while the recipient is still running instead of sending a duplicate", async () => {
+    const { host, ledger, runtime, deps, spec } = await setup();
+    const lead = await createTrackedSession(deps, { ...spec, prompt: busy("FIRST", 150) }, { role: "lead" });
+    const id = await runtime.outbox.send({ recipientId: lead.id, kind: "result", body: reply("SECOND"), behavior: "queue" });
+    const early = await runtime.outbox.flush();
+    assert.deepEqual(early.deferred.map((d) => d.id), [id]);
+    assert.equal(ledger.getMessage(id)?.attempts, 1);
+
+    await until(async () => assistantText(await host.readTranscript(lead.hostSessionId)).includes("SECOND"), "the reply to the queued message");
+    assert.deepEqual((await runtime.outbox.flush()).confirmed, [id]);
+    const marked = (await host.readTranscript(lead.hostSessionId)).filter((e) => e.text.includes(messageMarker(id)));
+    assert.equal(marked.length, 1);
+    assert.equal(ledger.getMessage(id)?.attempts, 1);
+  });
+
+  it("waits out the grace period before treating a message as lost", async () => {
+    let now = 1_000_000;
+    const clock: Clock = { now: () => now };
+    const { host, ledger, runtime, deps, spec } = await setup({}, { clock, resendGraceMs: 15_000 });
+    const lead = await createTrackedSession(deps, { ...spec, prompt: busy("NEVER", 5_000) }, { role: "lead" });
+    const id = await runtime.outbox.send({ recipientId: lead.id, kind: "result", body: reply("PATIENT"), behavior: "queue" });
+    await host.simulateRestart();
+    await runtime.settled();
+    assert.equal(ledger.getMessage(id)?.attempts, 1, "no resend before the grace period is over");
+
+    now += 15_001;
+    assert.deepEqual((await runtime.outbox.flush()).resent, [id]);
+    await host.waitForTurn(lead.hostSessionId, 1_000);
+    assert.deepEqual((await runtime.outbox.flush()).confirmed, [id]);
+  });
+
+  it("keeps a message sent while disconnected and sends it on reconnect", async () => {
+    const { host, ledger, runtime, deps, spec } = await setup();
+    const lead = await createTrackedSession(deps, spec, { role: "lead" });
+    host.simulateDisconnect();
+    const id = await runtime.outbox.send({ recipientId: lead.id, kind: "task", body: reply("LATER"), behavior: "queue" });
+    assert.equal(ledger.getMessage(id)?.state, "pending");
+    assert.deepEqual((await runtime.outbox.flush()).deferred.map((d) => d.id), [id]);
+
+    host.simulateReconnect();
+    await runtime.settled();
+    await host.waitForTurn(lead.hostSessionId, 1_000);
+    await runtime.outbox.flush();
+    assert.equal(ledger.getMessage(id)?.state, "confirmed");
+  });
+
+  it("does not resend a steer that could not be confirmed", async () => {
+    const { host, ledger, runtime, deps, spec } = await setup();
+    const lead = await createTrackedSession(deps, { ...spec, prompt: busy("NEVER", 5_000) }, { role: "lead" });
+    host.simulateDisconnect();
+    const id = await runtime.outbox.send({ recipientId: lead.id, kind: "steer", body: "append the word LATE", behavior: "steer" });
+    host.simulateReconnect();
+    await runtime.settled();
+    assert.equal(ledger.getMessage(id)?.state, "failed");
+    assert.ok(!(await host.readTranscript(lead.hostSessionId)).some((e) => e.text.includes("LATE")));
+  });
+
+  it("gives a sent interrupt time to show up before failing it, and never sends it twice", async () => {
+    let skew = 0;
+    const clock = { now: () => Date.now() + skew };
+    const { host, ledger, runtime, deps, spec } = await setup({}, { clock, confirmGraceMs: 60_000 });
+    const lead = await createTrackedSession(deps, { ...spec, prompt: busy("OLD", 5_000) }, { role: "lead" });
+    const id = await runtime.outbox.send({ recipientId: lead.id, kind: "interrupt", body: busy("NEW", 5_000), behavior: "interrupt" });
+    // Host khởi động lại giữa lượt: tin đã gửi nhưng không còn dấu vết nào cho biết agent đã nhận.
+    await host.simulateRestart();
+    await runtime.settled();
+    const first = await runtime.outbox.flush(lead.id);
+    assert.deepEqual(first.deferred.map((entry) => entry.reason), ["interrupt sent; waiting for it to show up in the transcript"]);
+    assert.equal(ledger.getMessage(id)?.state, "sent");
+
+    skew += 61_000;
+    const second = await runtime.outbox.flush(lead.id);
+    assert.deepEqual(second.failed, [{ id, reason: "interrupt could not be confirmed; not resending" }]);
+    assert.equal(ledger.getMessage(id)?.attempts, 1);
+    assert.equal((await host.readTranscript(lead.hostSessionId)).filter((entry) => entry.text.includes("NEW")).length, 1);
+  });
+
+  it("fails a message whose recipient is closed", async () => {
+    const { ledger, runtime, deps, spec } = await setup();
+    const lead = await createTrackedSession(deps, spec, { role: "lead" });
+    ledger.closeSession(lead.id);
+    const id = await runtime.outbox.send({ recipientId: lead.id, kind: "task", body: "x", behavior: "queue" });
+    assert.equal(ledger.getMessage(id)?.state, "failed");
+  });
+});

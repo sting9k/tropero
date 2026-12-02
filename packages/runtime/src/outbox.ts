@@ -1,0 +1,194 @@
+import { isTroperoError, messageMarker, systemClock, wrapMessage, type Clock, type MessageId, type SessionId } from "@tropero/core";
+import { wasProcessed, type HostAdapter, type HostSession, type TranscriptEntry } from "@tropero/host";
+import type { Ledger, NewMessage, OutboxRow } from "@tropero/ledger";
+
+export interface OutboxDeps {
+  host: HostAdapter;
+  ledger: Ledger;
+  clock?: Clock;
+  /** Hạn chờ một lệnh gửi. Hết hạn không phải thất bại. */
+  deliverTimeoutMs?: number;
+  /** Số mục transcript đọc lại khi tìm dấu tin. */
+  transcriptLimit?: number;
+  /** Số mục đọc thêm một lần trước khi gửi lại một tin, phòng khi dấu đã trôi khỏi cửa sổ thường. */
+  deepTranscriptLimit?: number;
+  /** Chờ tối thiểu sau lần gửi gần nhất rồi mới coi tin là đã mất. */
+  resendGraceMs?: number;
+  /** Tin `steer` và `interrupt` không được gửi lại: chờ chừng này mà chưa thấy trong transcript thì coi là thất bại. */
+  confirmGraceMs?: number;
+}
+
+export interface FlushReport {
+  confirmed: MessageId[];
+  resent: MessageId[];
+  failed: Array<{ id: MessageId; reason: string }>;
+  deferred: Array<{ id: MessageId; reason: string }>;
+}
+
+type RecipientView = { session: HostSession | null; transcript: TranscriptEntry[] };
+
+/**
+ * Hộp thư đi: sổ cái là sổ gốc, hàng đợi của host chỉ là kênh giao.
+ *
+ * 1. Biên nhận = mục user chứa dấu của tin **và đã vào một lượt**: có `turnId`, hoặc ngay sau nó là đầu ra của agent
+ *    (host khởi động lại thì mọi `turnId` cũ đều mất). Một mục `turnId: null` đứng cuối transcript chưa phải biên nhận.
+ * 2. Mỗi lần gửi dùng id mới phía host: `msg_1.1`, `msg_1.2`… Sau restart, id cũ bị host bỏ qua.
+ * 3. Chỉ gửi lại khi người nhận không còn chạy lượt nào và đã hết thời gian ân hạn.
+ *    Ân hạn gấp đôi sau mỗi lần gửi, tối đa 10 phút, để một người nhận hỏng không bị dội tin liên tục.
+ */
+const MAX_RESEND_GRACE_MS = 10 * 60_000;
+
+export class Outbox {
+  private readonly host: HostAdapter;
+  private readonly ledger: Ledger;
+  private readonly clock: Clock;
+  private readonly deliverTimeoutMs: number;
+  private readonly transcriptLimit: number;
+  private readonly deepTranscriptLimit: number;
+  private readonly resendGraceMs: number;
+  private readonly confirmGraceMs: number;
+
+  constructor(deps: OutboxDeps) {
+    this.host = deps.host;
+    this.ledger = deps.ledger;
+    this.clock = deps.clock ?? systemClock;
+    this.deliverTimeoutMs = deps.deliverTimeoutMs ?? 10_000;
+    this.transcriptLimit = deps.transcriptLimit ?? 200;
+    this.deepTranscriptLimit = deps.deepTranscriptLimit ?? 2_000;
+    this.resendGraceMs = deps.resendGraceMs ?? 15_000;
+    this.confirmGraceMs = deps.confirmGraceMs ?? 120_000;
+  }
+
+  /** Ghi tin vào sổ cái rồi thử gửi ngay. Lỗi gửi không ném ra; tin chờ `flush`. */
+  async send(input: NewMessage): Promise<MessageId> {
+    const row = this.ledger.enqueueMessage(input);
+    await this.attempt(row);
+    return row.id;
+  }
+
+  /** Gửi lần đầu một tin đã được ghi sẵn vào sổ cái. Tin đã từng gửi thì bỏ qua; việc gửi lại thuộc về `flush`. */
+  async deliverPending(id: MessageId): Promise<void> {
+    const row = this.ledger.getMessage(id);
+    if (row && row.state === "pending" && row.attempts === 0) await this.attempt(row);
+  }
+
+  /** Xác nhận tin đã có biên nhận, gửi lại tin đã mất. Chỉ tin `queue` được tự gửi lại. */
+  async flush(recipientId?: SessionId): Promise<FlushReport> {
+    const report: FlushReport = { confirmed: [], resent: [], failed: [], deferred: [] };
+    const views = new Map<SessionId, RecipientView | Error>();
+
+    for (const message of this.ledger.unconfirmedMessages(recipientId)) {
+      const session = this.ledger.getSession(message.recipientId);
+      if (!session || session.closedAt !== null) {
+        this.fail(message, "recipient is closed", report);
+        continue;
+      }
+      if (!this.host.isConnected()) {
+        report.deferred.push({ id: message.id, reason: "host is disconnected" });
+        continue;
+      }
+      if (!views.has(session.id)) {
+        views.set(
+          session.id,
+          await (async (): Promise<RecipientView> => {
+            const live = await this.host.getSession(session.hostSessionId);
+            if (!live) return { session: null, transcript: [] };
+            return { session: live, transcript: await this.host.readTranscript(session.hostSessionId, { limit: this.transcriptLimit }) };
+          })().catch((error: unknown) => error as Error),
+        );
+      }
+      const view = views.get(session.id) as RecipientView | Error;
+      if (view instanceof Error) {
+        if (isTroperoError(view) && view.category === "target_not_found") this.fail(message, "recipient is gone from the host", report);
+        else report.deferred.push({ id: message.id, reason: view.message });
+        continue;
+      }
+      if (!view.session) {
+        this.fail(message, "recipient is gone from the host", report);
+        continue;
+      }
+
+      const marker = messageMarker(message.id);
+      if (view.transcript.some((entry, index) => entry.text.includes(marker) && wasProcessed(view.transcript, index))) {
+        this.ledger.confirmDelivery(message.id, "transcript");
+        report.confirmed.push(message.id);
+        continue;
+      }
+
+      if (message.attempts > 0) {
+        if (message.behavior !== "queue") {
+          // Không gửi lại: một interrupt lặp lại sẽ huỷ luôn lượt mới. Nhưng host cần một quãng để ghi tin vào transcript.
+          if (message.state === "sent" && this.clock.now() - (message.lastAttemptAt ?? 0) < this.confirmGraceMs) {
+            report.deferred.push({ id: message.id, reason: `${message.behavior} sent; waiting for it to show up in the transcript` });
+            continue;
+          }
+          this.fail(message, `${message.behavior} could not be confirmed; not resending`, report);
+          continue;
+        }
+        if (message.state === "sent") {
+          if (view.session.status === "running" || view.session.status === "initializing") {
+            report.deferred.push({ id: message.id, reason: "waiting behind the recipient's current turn" });
+            continue;
+          }
+          const grace = Math.min(this.resendGraceMs * 2 ** Math.max(0, message.attempts - 1), MAX_RESEND_GRACE_MS);
+          if (this.clock.now() - (message.lastAttemptAt ?? 0) < grace) {
+            report.deferred.push({ id: message.id, reason: "sent recently; still within the resend grace period" });
+            continue;
+          }
+          // Sắp gửi lại. Người nhận có thể đã chạy một lượt rất dài lúc tropero tắt, đẩy dấu ra khỏi cửa sổ thường:
+          // đọc sâu hơn một lần, để không giao trùng một tin đã được xử lý.
+          if (view.transcript.length >= this.transcriptLimit) {
+            try {
+              const deep = await this.host.readTranscript(session.hostSessionId, { limit: this.deepTranscriptLimit });
+              if (deep.some((entry, index) => entry.text.includes(marker) && wasProcessed(deep, index))) {
+                this.ledger.confirmDelivery(message.id, "transcript");
+                report.confirmed.push(message.id);
+                continue;
+              }
+            } catch (error) {
+              report.deferred.push({ id: message.id, reason: error instanceof Error ? error.message : String(error) });
+              continue;
+            }
+          }
+        }
+      }
+
+      const outcome = await this.attempt(message);
+      const reason = () => this.ledger.getMessage(message.id)?.lastError ?? "unknown error";
+      if (outcome === "failed") report.failed.push({ id: message.id, reason: reason() });
+      else if (outcome === "deferred") report.deferred.push({ id: message.id, reason: reason() });
+      else report.resent.push(message.id);
+    }
+    return report;
+  }
+
+  private fail(message: OutboxRow, reason: string, report: FlushReport): void {
+    this.ledger.failMessage(message.id, reason);
+    report.failed.push({ id: message.id, reason });
+  }
+
+  private async attempt(message: OutboxRow): Promise<"sent" | "deferred" | "failed"> {
+    const session = this.ledger.getSession(message.recipientId);
+    if (!session || session.closedAt !== null) {
+      this.ledger.failMessage(message.id, "recipient is closed");
+      return "failed";
+    }
+    try {
+      await this.host.deliver(
+        session.hostSessionId,
+        { messageId: `${message.id}.${message.attempts + 1}`, text: wrapMessage(message.id, message.body), behavior: message.behavior },
+        { timeoutMs: this.deliverTimeoutMs },
+      );
+      this.ledger.recordAttempt(message.id);
+      return "sent";
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      if (isTroperoError(error) && (error.category === "target_not_found" || error.category === "invalid_request")) {
+        this.ledger.failMessage(message.id, reason);
+        return "failed";
+      }
+      this.ledger.recordAttempt(message.id, { error: reason });
+      return "deferred";
+    }
+  }
+}

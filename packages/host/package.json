@@ -1,0 +1,14 @@
+{
+  "name": "@tropero/host",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The HostAdapter interface, an in-memory fake host and the contract test suite.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./contract": "./src/contract.ts"
+  },
+  "dependencies": {
+    "@tropero/core": "*"
+  }
+}

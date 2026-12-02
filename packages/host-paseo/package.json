@@ -1,0 +1,22 @@
+{
+  "name": "@tropero/host-paseo",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "HostAdapter for Paseo over the public @getpaseo/client SDK.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@getpaseo/client": "0.18.2",
+    "@modelcontextprotocol/sdk": "^1.32.0",
+    "@tropero/core": "*",
+    "@tropero/host": "*",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@tropero/definitions": "*",
+    "@tropero/ledger": "*",
+    "@tropero/runtime": "*"
+  }
+}

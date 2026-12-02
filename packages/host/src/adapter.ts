@@ -1,0 +1,215 @@
+import type { HostSessionId } from "@tropero/core";
+
+export type HostSessionStatus = "initializing" | "idle" | "running" | "error" | "closed";
+
+export interface HostSession {
+  id: HostSessionId;
+  /** Dạng `provider/model`, ví dụ `claude/claude-haiku-5-5`. */
+  provider: string;
+  cwd: string;
+  status: HostSessionStatus;
+  parentId: HostSessionId | null;
+  workspaceId: string | null;
+  title: string | null;
+  labels: Record<string, string>;
+  /** Đã bị dừng hẳn. */
+  archived: boolean;
+  lastError: string | null;
+}
+
+/** Nhóm tool trung lập với provider. Ví dụ `edit` → Claude: `Edit`, `Write`, `NotebookEdit`. */
+export const AGENT_CAPABILITIES = ["read", "search", "edit", "shell", "web"] as const;
+export type AgentCapability = (typeof AGENT_CAPABILITIES)[number];
+
+export type McpServerSpec =
+  | { type: "http"; url: string; headers?: Record<string, string> }
+  | { type: "stdio"; command: string; args?: string[]; env?: Record<string, string> };
+
+export interface SessionSpec {
+  provider: string;
+  cwd: string;
+  parentId?: HostSessionId;
+  /** Đặt phiên vào workspace có sẵn thay vì tạo workspace mới. */
+  workspaceId?: string;
+  title?: string;
+  labels?: Record<string, string>;
+  systemPrompt?: string;
+  mcpServers?: Record<string, McpServerSpec>;
+  /** Tool MCP dùng không cần hỏi quyền. Pi không hỗ trợ: tạo phiên sẽ bị từ chối. */
+  preapprovedTools?: Array<{ server: string; tool: string }>;
+  modeId?: string;
+  /**
+   * Phiên chạy không có người trực: không hỏi quyền, chỉ nạp MCP server trong `mcpServers`,
+   * và bỏ các tool cần người hoặc tự lên lịch (hỏi người dùng, plan mode, subagent gốc, cron…).
+   * Provider không làm được thì tạo phiên bị từ chối.
+   */
+  unattended?: boolean;
+  /** Mức suy luận, chuyển nguyên cho host (Paseo: `thinkingOptionId`). */
+  thinking?: string;
+  /** Chỉ cho phép các nhóm tool này. Bỏ trống: cả năm nhóm. Provider không hỗ trợ thì tạo phiên bị từ chối. */
+  capabilities?: AgentCapability[];
+  /** Biến môi trường của tiến trình agent. Host lưu lại dạng văn bản thường: không đặt bí mật vào đây. */
+  env?: Record<string, string>;
+  /**
+   * Cấu hình gốc của provider áp cho riêng phiên này, ví dụ Claude: `{ claudeMdExcludes: ["/home/me/.claude/**"] }`.
+   * Provider không nhận thì tạo phiên bị từ chối.
+   */
+  providerSettings?: Record<string, unknown>;
+  /** Có thì phiên chạy lượt đầu ngay khi được tạo. */
+  prompt?: string;
+}
+
+/**
+ * Cách giao tin khi phiên đang chạy một lượt (phiên rảnh thì cả ba đều mở lượt mới):
+ * - `queue`: chờ lượt hiện tại xong.
+ * - `steer`: chèn vào lượt hiện tại.
+ * - `interrupt`: huỷ lượt hiện tại, mở lượt mới.
+ */
+export type DeliveryBehavior = "queue" | "steer" | "interrupt";
+
+export interface Delivery {
+  /**
+   * Cùng `messageId` không bị giao trùng. Sau khi host khởi động lại, id cũ bị
+   * bỏ qua lặng lẽ, nên mỗi lần gửi lại phải dùng id mới (ví dụ `msg_1.1`, `msg_1.2`).
+   */
+  messageId: string;
+  text: string;
+  behavior: DeliveryBehavior;
+}
+
+/** `"unknown"`: hết hạn chờ mà host chưa xác nhận. Không phải thất bại. */
+export interface DeliveryAck {
+  accepted: true | "unknown";
+}
+
+export type TurnOutcome =
+  | { kind: "completed" }
+  | { kind: "failed"; error: string }
+  | { kind: "canceled" };
+
+export interface TurnUsage {
+  inputTokens?: number;
+  cachedInputTokens?: number;
+  outputTokens?: number;
+  totalCostUsd?: number;
+  contextWindowUsedTokens?: number;
+  contextWindowMaxTokens?: number;
+}
+
+export type HostEvent =
+  | { type: "connection"; state: "connected" | "disconnected" }
+  | { type: "session"; session: HostSession }
+  | {
+      type: "turn_ended";
+      sessionId: HostSessionId;
+      outcome: TurnOutcome;
+      /** Lượt vừa kết thúc, khớp với `TranscriptEntry.turnId`. `null`: host không cho biết. */
+      turnId: string | null;
+      usage: TurnUsage | null;
+    };
+
+export interface TranscriptEntry {
+  /** `tool`: một lời gọi tool; `text` là tên tool. */
+  role: "user" | "assistant" | "tool";
+  text: string;
+  /**
+   * Lượt đã nhận mục này. Host chỉ giữ giá trị này trong bộ nhớ: sau khi host khởi động lại,
+   * mọi mục cũ đều là `null`. Tin chưa từng tới agent cũng là `null`. Xem `wasProcessed`.
+   */
+  turnId: string | null;
+}
+
+export interface TurnWait {
+  /** `timeout`: hết hạn chờ, lượt có thể vẫn đang chạy. */
+  status: "idle" | "error" | "permission" | "timeout";
+  lastMessage: string | null;
+}
+
+export interface ProviderCapabilities {
+  mcpServers: boolean;
+  preapproveMcpTools: boolean;
+  permissionRequests: boolean;
+  /** Giới hạn được tool gốc của agent theo `SessionSpec.capabilities`. */
+  restrictCapabilities: boolean;
+  /** Thay được system prompt gốc thay vì chỉ nối thêm. */
+  replaceSystemPrompt: boolean;
+  /** Chạy được không người trực (`SessionSpec.unattended`). */
+  unattended: boolean;
+}
+
+export interface WorktreeSpec {
+  repoPath: string;
+  baseRef: string;
+  branchName: string;
+}
+
+export interface HostWorkspace {
+  id: string;
+  directory: string | null;
+}
+
+export interface HostInfo {
+  host: string;
+  version: string | null;
+}
+
+/** Ranh giới duy nhất giữa tropero và nơi agent chạy. Hành vi được khoá bằng `defineHostContract`. */
+export interface HostAdapter {
+  connect(): Promise<void>;
+  close(): Promise<void>;
+  info(): HostInfo;
+  isConnected(): boolean;
+  /** Số đo nội bộ để theo dõi khi chạy lâu, ví dụ `{ trackedTimelines: 3 }`. */
+  diagnostics?(): Record<string, number>;
+
+  /** Sự kiện chỉ là tín hiệu sớm: host không phát lại sự kiện đã lỡ. */
+  subscribe(listener: (event: HostEvent) => void): () => void;
+
+  capabilities(provider: string): ProviderCapabilities;
+
+  createSession(spec: SessionSpec): Promise<HostSession>;
+  /** `null`: host khẳng định phiên không tồn tại. Không xác định được thì ném `host_unavailable`. */
+  getSession(id: HostSessionId): Promise<HostSession | null>;
+  /** Các phiên chưa bị dừng hẳn. */
+  listSessions(): Promise<HostSession[]>;
+
+  deliver(id: HostSessionId, delivery: Delivery, options?: { timeoutMs?: number }): Promise<DeliveryAck>;
+  waitForTurn(id: HostSessionId, timeoutMs: number): Promise<TurnWait>;
+  /** Huỷ lượt đang chạy, giữ phiên. */
+  cancelTurn(id: HostSessionId): Promise<void>;
+  /** Dừng hẳn: huỷ lượt, thu hồi tiến trình, gỡ khỏi danh sách. */
+  terminate(id: HostSessionId): Promise<void>;
+
+  /** Các mục gần nhất, cũ trước mới sau. */
+  readTranscript(id: HostSessionId, options?: { limit?: number }): Promise<TranscriptEntry[]>;
+  readLastTurn(id: HostSessionId): Promise<TranscriptEntry[]>;
+
+  createWorktree(spec: WorktreeSpec): Promise<HostWorkspace>;
+  /** `requireClean`: từ chối khi còn thay đổi chưa commit. Paseo xoá chúng không cảnh báo. */
+  archiveWorkspace(id: string, options: { requireClean: boolean }): Promise<void>;
+}
+
+export function assistantText(entries: TranscriptEntry[]): string {
+  return entries.filter((entry) => entry.role === "assistant").map((entry) => entry.text).join("");
+}
+
+/**
+ * Câu trả lời cuối của một lượt: phần assistant sau lời gọi tool cuối cùng.
+ * Ví dụ `[user, assistant "Let me look", tool, assistant "Done: …"]` → `"Done: …"`.
+ */
+export function finalMessage(entries: TranscriptEntry[]): string {
+  let start = entries.length;
+  while (start > 0 && entries[start - 1]?.role === "assistant") start--;
+  return entries.slice(start).map((entry) => entry.text).join("").trim();
+}
+
+/**
+ * Mục user ở vị trí `index` đã thật sự vào một lượt chưa: nó có `turnId`, hoặc ngay sau nó là đầu ra của agent.
+ * Ví dụ sau khi host khởi động lại: `[user(null), assistant(null)]` → đã xử lý; `[user(null)]` hay `[user(null), user]` → chưa.
+ */
+export function wasProcessed(entries: TranscriptEntry[], index: number): boolean {
+  const entry = entries[index];
+  if (!entry || entry.role !== "user") return false;
+  const next = entries[index + 1];
+  return entry.turnId !== null || (next !== undefined && next.role !== "user");
+}

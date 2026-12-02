@@ -1,0 +1,427 @@
+import { mkdtempSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { TroperoError, asHostSessionId, sleep, type HostSessionId } from "@tropero/core";
+import type {
+  Delivery,
+  DeliveryAck,
+  HostAdapter,
+  HostEvent,
+  HostInfo,
+  HostSession,
+  HostWorkspace,
+  ProviderCapabilities,
+  SessionSpec,
+  TranscriptEntry,
+  TurnWait,
+  WorktreeSpec,
+} from "./adapter.ts";
+import { git, uncommittedChanges } from "./git.ts";
+
+export interface FakeHostOptions {
+  capabilities?: Partial<ProviderCapabilities>;
+  worktreeRoot?: string;
+  /** Như Pi: khi khởi động lại, tin đang xếp hàng được ghi vào transcript với `turnId` rỗng. Mặc định (như Claude): tin biến mất. */
+  queueSurvivesRestart?: boolean;
+  /** Như Pi: khi khởi động lại, lượt bị giết được báo `failed`. Mặc định (như Claude): không báo gì. */
+  restartReportsFailure?: boolean;
+  /** Sự kiện kết thúc lượt không mang `turnId`. */
+  eventsOmitTurnId?: boolean;
+}
+
+interface FakeTurn {
+  id: string;
+  timer: NodeJS.Timeout;
+  replies: string[];
+  appended: string[];
+  failure: string | null;
+  usesTool: boolean;
+}
+
+interface FakeSessionState {
+  session: HostSession;
+  queue: Delivery[];
+  turn: FakeTurn | null;
+  transcript: TranscriptEntry[];
+  seen: Set<string>;
+}
+
+function parsePrompt(text: string): { sleepMs: number; reply: string; failure: string | null; usesTool: boolean } {
+  const sleepMs = Number(/\[\[sleep:(\d+)\]\]/.exec(text)?.[1] ?? 20);
+  const reply = /reply with exactly (?:the (?:single )?word )?([A-Za-z0-9_-]+)/i.exec(text)?.[1] ?? "OK";
+  const failure = /\[\[fail:([^\]]+)\]\]/.exec(text)?.[1] ?? null;
+  return { sleepMs, reply, failure, usesTool: text.includes("[[tool]]") };
+}
+
+function parseSteer(text: string): string | null {
+  return /append the word ([A-Za-z0-9_-]+)/i.exec(text)?.[1] ?? null;
+}
+
+/**
+ * Host giả trong bộ nhớ. "Agent" giả hiểu các chỉ dẫn sau trong prompt:
+ * - `Reply with exactly PONG` → trả lời `PONG` (mặc định `OK`).
+ * - `[[sleep:300]]` → lượt kéo dài 300 ms (mặc định 20).
+ * - `[[fail:rate limited]]` → lượt thất bại với lỗi đó, phiên chuyển sang `error`.
+ * - `[[tool]]` → trước câu trả lời có một câu dẫn và một lời gọi tool.
+ * - tin steer `append the word X` → thêm ` X` vào cuối câu trả lời.
+ */
+export class FakeHost implements HostAdapter {
+  private connected = false;
+  private counter = 0;
+  private worktreeRoot: string | null;
+  private readonly options: FakeHostOptions;
+  private readonly listeners = new Set<(event: HostEvent) => void>();
+  private readonly sessions = new Map<string, FakeSessionState>();
+  private readonly workspaces = new Map<string, { directory: string; repoPath: string }>();
+  private readonly specs = new Map<string, SessionSpec>();
+  private readonly stuck = new Map<string, string>();
+
+  constructor(options: FakeHostOptions = {}) {
+    this.options = options;
+    this.worktreeRoot = options.worktreeRoot ?? null;
+  }
+
+  async connect(): Promise<void> {
+    this.connected = true;
+    this.emit({ type: "connection", state: "connected" });
+  }
+
+  async close(): Promise<void> {
+    for (const state of this.sessions.values()) if (state.turn) clearTimeout(state.turn.timer);
+    this.connected = false;
+    this.listeners.clear();
+  }
+
+  info(): HostInfo {
+    return { host: "fake", version: "0.0.0" };
+  }
+
+  isConnected(): boolean {
+    return this.connected;
+  }
+
+  subscribe(listener: (event: HostEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  capabilities(_provider: string): ProviderCapabilities {
+    return {
+      mcpServers: true,
+      preapproveMcpTools: true,
+      permissionRequests: false,
+      restrictCapabilities: true,
+      replaceSystemPrompt: false,
+      unattended: true,
+      ...this.options.capabilities,
+    };
+  }
+
+  async createSession(spec: SessionSpec): Promise<HostSession> {
+    this.requireConnected("host.createSession");
+    if (spec.preapprovedTools?.length && !this.capabilities(spec.provider).preapproveMcpTools) {
+      throw new TroperoError({
+        category: "host_unsupported",
+        operation: "host.createSession",
+        message: `Provider ${spec.provider} cannot preapprove MCP tools.`,
+        nextAction: "Remove preapprovedTools for this provider.",
+      });
+    }
+    if (spec.capabilities && !this.capabilities(spec.provider).restrictCapabilities) {
+      throw new TroperoError({
+        category: "host_unsupported",
+        operation: "host.createSession",
+        message: `Provider ${spec.provider} cannot restrict tools on this host.`,
+      });
+    }
+    if (spec.unattended && !this.capabilities(spec.provider).unattended) {
+      throw new TroperoError({
+        category: "host_unsupported",
+        operation: "host.createSession",
+        message: `Provider ${spec.provider} has no known unattended mode on this host.`,
+      });
+    }
+    const parent = spec.parentId ? this.state(spec.parentId, "host.createSession") : null;
+    const id = asHostSessionId(`fake_${++this.counter}`);
+    const session: HostSession = {
+      id,
+      provider: spec.provider,
+      cwd: spec.cwd,
+      status: "idle",
+      parentId: spec.parentId ?? null,
+      workspaceId: spec.workspaceId ?? parent?.session.workspaceId ?? `ws_auto_${this.counter}`,
+      title: spec.title ?? null,
+      labels: { ...(spec.labels ?? {}) },
+      archived: false,
+      lastError: null,
+    };
+    const state: FakeSessionState = { session, queue: [], turn: null, transcript: [], seen: new Set() };
+    this.sessions.set(id, state);
+    this.specs.set(id, structuredClone(spec));
+    this.emit({ type: "session", session: { ...session } });
+    if (spec.prompt !== undefined) this.startTurn(state, [spec.prompt]);
+    return { ...state.session };
+  }
+
+  async getSession(id: HostSessionId): Promise<HostSession | null> {
+    this.requireConnected("host.getSession");
+    const state = this.sessions.get(id);
+    return state ? { ...state.session } : null;
+  }
+
+  async listSessions(): Promise<HostSession[]> {
+    this.requireConnected("host.listSessions");
+    return [...this.sessions.values()].filter((s) => !s.session.archived).map((s) => ({ ...s.session }));
+  }
+
+  async deliver(id: HostSessionId, delivery: Delivery): Promise<DeliveryAck> {
+    this.requireConnected("host.deliver");
+    const state = this.state(id, "host.deliver");
+    if (state.seen.has(delivery.messageId)) return { accepted: true };
+    if (state.session.archived) {
+      // Như Paseo (đo ngày 2026-12-03): tin gửi vào phiên đã dừng hẳn mở lại phiên đó, còn nguyên lịch sử; `turnId` cũ thì đã mất.
+      for (const entry of state.transcript) entry.turnId = null;
+      state.session = { ...state.session, archived: false, status: "idle" };
+      this.emit({ type: "session", session: { ...state.session } });
+    }
+    state.seen.add(delivery.messageId);
+    if (state.session.status === "closed") this.setStatus(state, "idle");
+    if (!state.turn) {
+      this.startTurn(state, [...state.queue.splice(0).map((queued) => queued.text), delivery.text]);
+      return { accepted: true };
+    }
+    switch (delivery.behavior) {
+      case "queue":
+        state.queue.push(delivery);
+        break;
+      case "steer": {
+        state.transcript.push({ role: "user", text: delivery.text, turnId: state.turn.id });
+        const word = parseSteer(delivery.text);
+        if (word) state.turn.appended.push(word);
+        break;
+      }
+      case "interrupt":
+        this.abortTurn(state, true);
+        this.startTurn(state, [...state.queue.splice(0).map((queued) => queued.text), delivery.text]);
+        break;
+    }
+    return { accepted: true };
+  }
+
+  async waitForTurn(id: HostSessionId, timeoutMs: number): Promise<TurnWait> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const state = this.state(id, "host.waitForTurn");
+      const lastMessage = state.transcript.findLast((entry) => entry.role === "assistant")?.text ?? null;
+      if (!state.turn) return { status: state.session.status === "error" ? "error" : "idle", lastMessage };
+      if (Date.now() >= deadline) return { status: "timeout", lastMessage };
+      await sleep(5);
+    }
+  }
+
+  async cancelTurn(id: HostSessionId): Promise<void> {
+    this.requireConnected("host.cancelTurn");
+    const state = this.state(id, "host.cancelTurn");
+    if (!state.turn) return;
+    this.abortTurn(state, true);
+    this.setStatus(state, "idle");
+  }
+
+  async terminate(id: HostSessionId): Promise<void> {
+    this.requireConnected("host.terminate");
+    const state = this.state(id, "host.terminate");
+    const refusal = this.stuck.get(id);
+    if (refusal) throw new TroperoError({ category: "internal_failure", operation: "host.terminate", message: refusal, ids: { hostSessionId: id } });
+    if (state.turn) this.abortTurn(state, true);
+    state.queue = [];
+    state.session = { ...state.session, status: "closed", archived: true };
+    this.emit({ type: "session", session: { ...state.session } });
+  }
+
+  async readTranscript(id: HostSessionId, options: { limit?: number } = {}): Promise<TranscriptEntry[]> {
+    this.requireConnected("host.readTranscript");
+    return this.state(id, "host.readTranscript").transcript.slice(-(options.limit ?? 200)).map((entry) => ({ ...entry }));
+  }
+
+  async readLastTurn(id: HostSessionId): Promise<TranscriptEntry[]> {
+    this.requireConnected("host.readLastTurn");
+    const transcript = this.state(id, "host.readLastTurn").transcript;
+    const turnId = transcript.at(-1)?.turnId ?? null;
+    if (turnId !== null) return transcript.filter((entry) => entry.turnId === turnId).map((entry) => ({ ...entry }));
+    // Sau khi khởi động lại không còn `turnId`: lấy từ loạt mục user cuối cùng trở đi.
+    let start = transcript.findLastIndex((entry) => entry.role === "user");
+    while (start > 0 && transcript[start - 1]?.role === "user") start--;
+    return transcript.slice(Math.max(start, 0)).map((entry) => ({ ...entry }));
+  }
+
+  async createWorktree(spec: WorktreeSpec): Promise<HostWorkspace> {
+    this.requireConnected("host.createWorktree");
+    this.worktreeRoot ??= mkdtempSync(path.join(os.tmpdir(), "tropero-fake-wt-"));
+    const directory = path.join(this.worktreeRoot, spec.branchName.replaceAll("/", "-"));
+    git(spec.repoPath, ["worktree", "add", "-q", "-b", spec.branchName, directory, spec.baseRef]);
+    const id = `ws_${++this.counter}`;
+    this.workspaces.set(id, { directory, repoPath: spec.repoPath });
+    return { id, directory };
+  }
+
+  async archiveWorkspace(id: string, options: { requireClean: boolean }): Promise<void> {
+    this.requireConnected("host.archiveWorkspace");
+    const workspace = this.workspaces.get(id);
+    if (!workspace) {
+      throw new TroperoError({ category: "target_not_found", operation: "host.archiveWorkspace", message: `No workspace ${id}.` });
+    }
+    if (options.requireClean) {
+      const changes = uncommittedChanges(workspace.directory);
+      if (changes.length > 0) {
+        throw new TroperoError({
+          category: "invalid_request",
+          operation: "host.archiveWorkspace",
+          message: `Workspace ${id} has ${changes.length} uncommitted change(s).`,
+          nextAction: "Commit or discard the changes, then retry.",
+          details: { changes },
+        });
+      }
+    }
+    git(workspace.repoPath, ["worktree", "remove", "--force", workspace.directory]);
+    this.workspaces.delete(id);
+  }
+
+  // --- Điều khiển cho kiểm thử ---
+
+  /** Mô phỏng host khởi động lại, theo hành vi đo được trên Paseo 0.18.2. */
+  async simulateRestart(downMs = 30): Promise<void> {
+    // Sự kiện lúc tắt tới trước khi kết nối đứt.
+    for (const state of this.sessions.values()) {
+      if (state.turn) {
+        clearTimeout(state.turn.timer);
+        state.turn = null;
+        if (this.options.restartReportsFailure) {
+          this.emit({ type: "turn_ended", sessionId: state.session.id, outcome: { kind: "failed", error: "agent process exited" }, turnId: null, usage: null });
+        }
+      }
+      // `turnId` chỉ nằm trong bộ nhớ của host: sau khi khởi động lại, mọi mục cũ đều mất nó.
+      for (const entry of state.transcript) entry.turnId = null;
+      // Tin đang xếp hàng không bao giờ được xử lý. `seen` giữ nguyên: gửi lại cùng id sẽ bị bỏ qua.
+      const orphans = state.queue.splice(0);
+      if (this.options.queueSurvivesRestart) {
+        for (const orphan of orphans) state.transcript.push({ role: "user", text: orphan.text, turnId: null });
+      }
+      if (!state.session.archived) this.setStatus(state, "closed");
+    }
+    this.connected = false;
+    this.emit({ type: "connection", state: "disconnected" });
+    await sleep(downMs);
+    this.connected = true;
+    this.emit({ type: "connection", state: "connected" });
+    for (const state of this.sessions.values()) {
+      if (!state.session.archived) this.emit({ type: "session", session: { ...state.session } });
+    }
+  }
+
+  simulateDisconnect(): void {
+    this.connected = false;
+    this.emit({ type: "connection", state: "disconnected" });
+  }
+
+  simulateReconnect(): void {
+    this.connected = true;
+    this.emit({ type: "connection", state: "connected" });
+  }
+
+  /** Làm cho `terminate` của một phiên thất bại với lỗi này; `null` để bỏ. */
+  failTerminate(id: HostSessionId, reason: string | null): void {
+    if (reason === null) this.stuck.delete(id);
+    else this.stuck.set(id, reason);
+  }
+
+  /** Cấu hình đã dùng để tạo phiên; để kiểm thử soi lại. */
+  specOf(id: HostSessionId): SessionSpec | null {
+    return this.specs.get(id) ?? null;
+  }
+
+  /** Xoá hẳn phiên khỏi host, như khi người dùng xoá agent bằng tay. */
+  simulateDeletion(id: HostSessionId): void {
+    const state = this.sessions.get(id);
+    if (state?.turn) clearTimeout(state.turn.timer);
+    this.sessions.delete(id);
+  }
+
+  // --- Nội bộ ---
+
+  private requireConnected(operation: string): void {
+    if (!this.connected) {
+      throw new TroperoError({ category: "host_unavailable", operation, message: "The fake host is disconnected." });
+    }
+  }
+
+  private state(id: HostSessionId, operation: string): FakeSessionState {
+    const state = this.sessions.get(id);
+    if (!state) {
+      throw new TroperoError({ category: "target_not_found", operation, message: `No session ${id}.`, ids: { hostSessionId: id } });
+    }
+    return state;
+  }
+
+  private emit(event: HostEvent): void {
+    for (const listener of [...this.listeners]) listener(event);
+  }
+
+  /** Host không báo `turnId` trong sự kiện thì người nghe phải tự suy ra lượt nào vừa kết thúc. */
+  private eventTurnId(turnId: string): string | null {
+    return this.options.eventsOmitTurnId ? null : turnId;
+  }
+
+  private setStatus(state: FakeSessionState, status: HostSession["status"]): void {
+    state.session = { ...state.session, status };
+    this.emit({ type: "session", session: { ...state.session } });
+  }
+
+  private startTurn(state: FakeSessionState, texts: string[]): void {
+    const id = `turn_${++this.counter}`;
+    let delay = 0;
+    const replies: string[] = [];
+    let failure: string | null = null;
+    let usesTool = false;
+    for (const text of texts) {
+      const parsed = parsePrompt(text);
+      delay = Math.max(delay, parsed.sleepMs);
+      replies.push(parsed.reply);
+      failure ??= parsed.failure;
+      usesTool ||= parsed.usesTool;
+      state.transcript.push({ role: "user", text, turnId: id });
+    }
+    const turn: FakeTurn = { id, replies, appended: [], failure, usesTool, timer: setTimeout(() => this.completeTurn(state, turn), delay) };
+    state.turn = turn;
+    this.setStatus(state, "running");
+  }
+
+  private completeTurn(state: FakeSessionState, turn: FakeTurn): void {
+    if (state.turn !== turn) return;
+    state.turn = null;
+    if (turn.failure) {
+      state.session = { ...state.session, lastError: turn.failure };
+      this.setStatus(state, "error");
+      this.emit({ type: "turn_ended", sessionId: state.session.id, outcome: { kind: "failed", error: turn.failure }, turnId: this.eventTurnId(turn.id), usage: null });
+      return;
+    }
+    if (turn.usesTool) {
+      state.transcript.push({ role: "assistant", text: "Let me look.", turnId: turn.id });
+      state.transcript.push({ role: "tool", text: "Read", turnId: turn.id });
+    }
+    const text = turn.replies.join("\n") + turn.appended.map((word) => ` ${word}`).join("");
+    state.transcript.push({ role: "assistant", text, turnId: turn.id });
+    this.setStatus(state, "idle");
+    // Ước lượng thô như một host thật báo: mỗi token khoảng bốn ký tự.
+    const contextWindowUsedTokens = Math.ceil(state.transcript.reduce((sum, entry) => sum + entry.text.length, 0) / 4);
+    this.emit({ type: "turn_ended", sessionId: state.session.id, outcome: { kind: "completed" }, turnId: this.eventTurnId(turn.id), usage: { contextWindowUsedTokens } });
+    if (state.queue.length > 0) this.startTurn(state, state.queue.splice(0).map((queued) => queued.text));
+  }
+
+  private abortTurn(state: FakeSessionState, announce: boolean): void {
+    if (!state.turn) return;
+    clearTimeout(state.turn.timer);
+    const turnId = this.eventTurnId(state.turn.id);
+    state.turn = null;
+    if (announce) this.emit({ type: "turn_ended", sessionId: state.session.id, outcome: { kind: "canceled" }, turnId, usage: null });
+  }
+}

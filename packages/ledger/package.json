@@ -1,0 +1,13 @@
+{
+  "name": "@tropero/ledger",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "SQLite ledger: sessions, ownership, outbox, receipts, operations, leases.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@tropero/core": "*"
+  }
+}

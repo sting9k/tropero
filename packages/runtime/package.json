@@ -1,0 +1,15 @@
+{
+  "name": "@tropero/runtime",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Outbox, session tracking and reconciliation between the ledger and a host.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@tropero/core": "*",
+    "@tropero/host": "*",
+    "@tropero/ledger": "*"
+  }
+}

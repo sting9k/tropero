@@ -1,0 +1,228 @@
+/** Mỗi phần tử là một bước nâng cấp; chỉ thêm vào cuối. Phiên bản lưu trong `PRAGMA user_version`. */
+export const MIGRATIONS: readonly string[] = [
+  `
+  CREATE TABLE sessions (
+    id              TEXT PRIMARY KEY,
+    host            TEXT NOT NULL,
+    host_session_id TEXT NOT NULL,
+    provider        TEXT NOT NULL,
+    role            TEXT NOT NULL CHECK (role IN ('agent', 'lead', 'manager', 'chief')),
+    kind            TEXT NOT NULL DEFAULT 'ordinary' CHECK (kind IN ('ordinary', 'managed')),
+    definition      TEXT,
+    cwd             TEXT NOT NULL,
+    created_at      INTEGER NOT NULL,
+    closed_at       INTEGER,
+    observed_status TEXT NOT NULL DEFAULT 'unknown',
+    observed_at     INTEGER,
+    turn_state      TEXT NOT NULL DEFAULT 'idle' CHECK (turn_state IN ('idle', 'running')),
+    attention       TEXT CHECK (attention IN ('turn_lost', 'turn_failed', 'turn_ended_unobserved', 'session_missing')),
+    attention_note  TEXT,
+    attention_at    INTEGER,
+    UNIQUE (host, host_session_id)
+  ) STRICT;
+
+  CREATE TABLE ownership_edges (
+    child_id   TEXT PRIMARY KEY REFERENCES sessions(id),
+    owner_id   TEXT NOT NULL REFERENCES sessions(id),
+    created_at INTEGER NOT NULL,
+    closed_at  INTEGER,
+    CHECK (child_id <> owner_id)
+  ) STRICT;
+  CREATE INDEX ownership_by_owner ON ownership_edges(owner_id);
+
+  CREATE TABLE requests (
+    id         TEXT PRIMARY KEY,
+    kind       TEXT NOT NULL CHECK (kind IN ('task', 'steer', 'interrupt', 'reply')),
+    owner_id   TEXT NOT NULL REFERENCES sessions(id),
+    target_id  TEXT NOT NULL REFERENCES sessions(id),
+    body       TEXT NOT NULL,
+    state      TEXT NOT NULL CHECK (state IN ('accepted', 'settled', 'abandoned')),
+    created_at INTEGER NOT NULL,
+    settled_at INTEGER
+  ) STRICT;
+
+  CREATE TABLE results (
+    id           TEXT PRIMARY KEY,
+    request_id   TEXT NOT NULL UNIQUE REFERENCES requests(id),
+    session_id   TEXT NOT NULL REFERENCES sessions(id),
+    result_index INTEGER NOT NULL UNIQUE,
+    status       TEXT NOT NULL CHECK (status IN ('completed', 'failed', 'canceled')),
+    body         TEXT NOT NULL,
+    created_at   INTEGER NOT NULL
+  ) STRICT;
+
+  CREATE TABLE outbox (
+    id              TEXT PRIMARY KEY,
+    recipient_id    TEXT NOT NULL REFERENCES sessions(id),
+    kind            TEXT NOT NULL,
+    body            TEXT NOT NULL,
+    behavior        TEXT NOT NULL CHECK (behavior IN ('queue', 'steer', 'interrupt')),
+    state           TEXT NOT NULL CHECK (state IN ('pending', 'sent', 'confirmed', 'failed')),
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    ref_id          TEXT,
+    created_at      INTEGER NOT NULL,
+    last_attempt_at INTEGER,
+    last_error      TEXT
+  ) STRICT;
+  CREATE INDEX outbox_unconfirmed ON outbox(state, created_at) WHERE state IN ('pending', 'sent');
+
+  CREATE TABLE receipts (
+    message_id   TEXT PRIMARY KEY REFERENCES outbox(id),
+    recipient_id TEXT NOT NULL REFERENCES sessions(id),
+    confirmed_at INTEGER NOT NULL,
+    evidence     TEXT NOT NULL
+  ) STRICT;
+
+  CREATE TABLE operations (
+    id         TEXT PRIMARY KEY,
+    kind       TEXT NOT NULL,
+    state      TEXT NOT NULL CHECK (state IN ('started', 'committed', 'rolled_back')),
+    payload    TEXT NOT NULL,
+    outcome    TEXT,
+    created_at INTEGER NOT NULL,
+    settled_at INTEGER
+  ) STRICT;
+  CREATE INDEX operations_open ON operations(created_at) WHERE state = 'started';
+
+  CREATE TABLE leases (
+    key         TEXT PRIMARY KEY,
+    holder      TEXT NOT NULL,
+    acquired_at INTEGER NOT NULL,
+    expires_at  INTEGER NOT NULL
+  ) STRICT;
+
+  CREATE TABLE config (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  ) STRICT;
+  `,
+  // 2: uỷ quyền và giao kết quả (G3).
+  `
+  ALTER TABLE sessions ADD COLUMN handle TEXT;
+  CREATE UNIQUE INDEX sessions_handle ON sessions(handle) WHERE handle IS NOT NULL;
+
+  ALTER TABLE requests ADD COLUMN title TEXT;
+  CREATE INDEX requests_open ON requests(target_id) WHERE state = 'accepted';
+
+  ALTER TABLE results ADD COLUMN detail TEXT;
+  ALTER TABLE results ADD COLUMN message_id TEXT REFERENCES outbox(id);
+  CREATE INDEX results_undelivered ON results(created_at) WHERE message_id IS NULL;
+
+  -- Không có khoá ngoại tới sessions: token được cấp trước khi phiên có bản ghi.
+  CREATE TABLE tokens (
+    hash       TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    revoked_at INTEGER
+  ) STRICT;
+  CREATE INDEX tokens_by_session ON tokens(session_id);
+
+  CREATE TABLE sequences (
+    name  TEXT PRIMARY KEY,
+    value INTEGER NOT NULL
+  ) STRICT;
+  `,
+  // 3: điều khiển và hỏi–đáp với chủ (G4).
+  `
+  -- Kết quả đã báo thẳng cho chủ trong lời gọi tool (ví dụ stop_agent): không đi vào tin nào.
+  ALTER TABLE results ADD COLUMN inline INTEGER NOT NULL DEFAULT 0;
+
+  -- Tin từ agent gửi lên chủ: câu hỏi (chờ trả lời) và ghi chú (một chiều).
+  CREATE TABLE notices (
+    id         TEXT PRIMARY KEY,
+    kind       TEXT NOT NULL CHECK (kind IN ('question', 'note')),
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    owner_id   TEXT NOT NULL REFERENCES sessions(id),
+    request_id TEXT NOT NULL REFERENCES requests(id),
+    body       TEXT NOT NULL,
+    state      TEXT NOT NULL CHECK (state IN ('open', 'answered', 'canceled', 'posted')),
+    answer     TEXT,
+    message_id TEXT REFERENCES outbox(id),
+    created_at INTEGER NOT NULL,
+    closed_at  INTEGER
+  ) STRICT;
+  CREATE INDEX notices_undelivered ON notices(owner_id, created_at) WHERE message_id IS NULL;
+  CREATE INDEX notices_open ON notices(session_id) WHERE state = 'open';
+  CREATE INDEX notices_by_request ON notices(request_id);
+
+  CREATE INDEX outbox_by_ref ON outbox(ref_id) WHERE ref_id IS NOT NULL;
+  `,
+  // 4: chạy lâu, tín hiệu hoàn tất, thang leo câu hỏi (2026-12-03).
+  `
+  -- Chỉ mục cho các truy vấn chạy ở mỗi vòng xử lý, để chi phí không tăng theo số phiên đã đóng.
+  CREATE INDEX sessions_open ON sessions(created_at) WHERE closed_at IS NULL;
+  CREATE INDEX results_by_session ON results(session_id, result_index);
+  CREATE INDEX requests_by_target ON requests(target_id, created_at);
+  DROP INDEX results_undelivered;
+  CREATE INDEX results_undelivered ON results(result_index) WHERE message_id IS NULL AND inline = 0;
+  CREATE INDEX outbox_by_recipient ON outbox(recipient_id, created_at) WHERE state IN ('pending', 'sent');
+  CREATE INDEX outbox_prunable ON outbox(created_at) WHERE state IN ('confirmed', 'failed') AND body <> '';
+  CREATE INDEX operations_settled ON operations(settled_at) WHERE state <> 'started';
+  CREATE INDEX tokens_revoked ON tokens(revoked_at) WHERE revoked_at IS NOT NULL;
+
+  -- Cách một nhiệm vụ kết thúc. 'message': tin cuối của lượt. 'tool': agent gọi report_result kèm ticket.
+  ALTER TABLE requests ADD COLUMN report_mode TEXT NOT NULL DEFAULT 'message' CHECK (report_mode IN ('message', 'tool'));
+  -- Ticket của lần giao hiện tại; đổi việc thì cấp ticket mới, báo cáo mang ticket cũ bị từ chối.
+  ALTER TABLE requests ADD COLUMN ticket TEXT;
+  ALTER TABLE requests ADD COLUMN report_status TEXT CHECK (report_status IN ('completed', 'failed'));
+  ALTER TABLE requests ADD COLUMN report_body TEXT;
+  ALTER TABLE requests ADD COLUMN report_at INTEGER;
+  -- Số lần agent đã bị nhắc vì kết thúc lượt mà không báo cáo.
+  ALTER TABLE requests ADD COLUMN nudges INTEGER NOT NULL DEFAULT 0;
+
+  -- Dựng lại notices: thêm loại 'escalation' (báo cấp trên của chủ) và 'answered' (người dùng đã trả lời thay chủ),
+  -- cùng các cột theo dõi việc nhắc và leo thang của một câu hỏi.
+  CREATE TABLE notices_v2 (
+    id           TEXT PRIMARY KEY,
+    kind         TEXT NOT NULL CHECK (kind IN ('question', 'note', 'escalation', 'answered')),
+    session_id   TEXT NOT NULL REFERENCES sessions(id),
+    owner_id     TEXT NOT NULL REFERENCES sessions(id),
+    request_id   TEXT NOT NULL REFERENCES requests(id),
+    body         TEXT NOT NULL,
+    state        TEXT NOT NULL CHECK (state IN ('open', 'answered', 'canceled', 'posted')),
+    answer       TEXT,
+    message_id   TEXT REFERENCES outbox(id),
+    created_at   INTEGER NOT NULL,
+    closed_at    INTEGER,
+    reminders    INTEGER NOT NULL DEFAULT 0,
+    reminded_at  INTEGER,
+    escalations  INTEGER NOT NULL DEFAULT 0,
+    escalated_at INTEGER,
+    human_at     INTEGER,
+    answered_by  TEXT CHECK (answered_by IN ('owner', 'human'))
+  ) STRICT;
+  INSERT INTO notices_v2 (id, kind, session_id, owner_id, request_id, body, state, answer, message_id, created_at, closed_at)
+    SELECT id, kind, session_id, owner_id, request_id, body, state, answer, message_id, created_at, closed_at FROM notices;
+  DROP TABLE notices;
+  ALTER TABLE notices_v2 RENAME TO notices;
+  CREATE INDEX notices_undelivered ON notices(owner_id, created_at) WHERE message_id IS NULL;
+  CREATE INDEX notices_open ON notices(session_id) WHERE state = 'open';
+  CREATE INDEX notices_by_request ON notices(request_id);
+  `,
+  // 5: bằng chứng và tiếp tục (G5).
+  `
+  -- Thứ đính kèm một lần giao việc: file (đường dẫn tuyệt đối) hoặc kết quả của agent khác (id kết quả).
+  CREATE TABLE attachments (
+    request_id TEXT NOT NULL REFERENCES requests(id),
+    position   INTEGER NOT NULL,
+    kind       TEXT NOT NULL CHECK (kind IN ('file', 'result')),
+    target     TEXT NOT NULL,
+    PRIMARY KEY (request_id, position)
+  ) STRICT;
+  CREATE INDEX attachments_by_result ON attachments(target) WHERE kind = 'result';
+
+  -- Các kết quả một agent chọn gửi kèm báo cáo của nó.
+  CREATE TABLE handoffs (
+    request_id TEXT NOT NULL REFERENCES requests(id),
+    position   INTEGER NOT NULL,
+    result_id  TEXT NOT NULL REFERENCES results(id),
+    PRIMARY KEY (request_id, position)
+  ) STRICT;
+  CREATE INDEX handoffs_by_result ON handoffs(result_id);
+
+  -- Mỗi lần một phiên đã đóng được tiếp tục (resume_agent) thì thế hệ tăng một.
+  ALTER TABLE sessions ADD COLUMN generation INTEGER NOT NULL DEFAULT 1;
+  -- Kích thước context của agent lúc xong, nếu host cho biết.
+  ALTER TABLE results ADD COLUMN context_tokens INTEGER;
+  `,
+];

@@ -1,0 +1,296 @@
+import assert from "node:assert/strict";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { after, before, describe, it } from "node:test";
+import { asHostSessionId, isTroperoError, sleep, type HostSessionId } from "@tropero/core";
+import { assistantText, type HostAdapter, type HostEvent, type SessionSpec, type TranscriptEntry } from "./adapter.ts";
+import { branchExists } from "./git.ts";
+
+export interface BusyTurn {
+  prompt: string;
+  /** Xong khi lượt chắc chắn đang ở giữa chừng. */
+  started(): Promise<void>;
+}
+
+/** Phần khác nhau giữa các host khi chạy cùng một bộ hợp đồng. */
+export interface ContractHarness {
+  host: HostAdapter;
+  provider: string;
+  cwd: string;
+  turnTimeoutMs: number;
+  /** Khoảng lặng để khẳng định "không có gì xảy ra". */
+  quietMs: number;
+  replyPrompt(word: string): string;
+  steerPrompt(word: string): string;
+  /** Cấu hình phiên cần thêm để tạo lượt chạy lâu, và cách tạo lượt đó. */
+  busySession(): { spec: Partial<SessionSpec>; busy(word: string): BusyTurn };
+  /** `null`: bỏ qua ca worktree. */
+  repoPath: string | null;
+  /** `null`: bỏ qua ca khởi động lại. */
+  restartHost: (() => Promise<void>) | null;
+  dispose(): Promise<void>;
+}
+
+export interface ContractOptions {
+  skip?: string | false;
+}
+
+let messageCounter = 0;
+const nextMessageId = (): string => `contract-${process.pid}-${Date.now().toString(36)}-${++messageCounter}`;
+
+function record(host: HostAdapter) {
+  const events: HostEvent[] = [];
+  const off = host.subscribe((event) => events.push(event));
+  return {
+    events,
+    off,
+    turnEnds: (id: HostSessionId) =>
+      events.filter((e): e is Extract<HostEvent, { type: "turn_ended" }> => e.type === "turn_ended" && e.sessionId === id),
+  };
+}
+
+/** Thăm dò tới khi `probe` trả giá trị thật. Lỗi `host_unavailable` coi là "chưa". */
+async function until<T>(probe: () => Promise<T | null | false | undefined>, timeoutMs: number, what: string): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  let lastError: unknown = null;
+  for (;;) {
+    try {
+      const value = await probe();
+      if (value) return value;
+    } catch (error) {
+      if (!(isTroperoError(error) && error.category === "host_unavailable")) throw error;
+      lastError = error;
+    }
+    if (Date.now() >= deadline) {
+      assert.fail(`Timed out after ${timeoutMs} ms waiting for: ${what}${lastError ? ` (last error: ${String(lastError)})` : ""}`);
+    }
+    await sleep(100);
+  }
+}
+
+const userEntries = (entries: TranscriptEntry[], needle: string) =>
+  entries.filter((entry) => entry.role === "user" && entry.text.includes(needle));
+
+/** Bộ hợp đồng cho mọi HostAdapter. Mỗi ca khoá một hành vi đã đo ở giai đoạn 0. */
+export function defineHostContract(name: string, setup: () => Promise<ContractHarness>, options: ContractOptions = {}): void {
+  describe(`HostAdapter contract: ${name}`, { skip: options.skip ?? false }, () => {
+    let h: ContractHarness;
+    const created: HostSessionId[] = [];
+
+    before(async () => {
+      h = await setup();
+    });
+
+    after(async () => {
+      for (const id of created) await h.host.terminate(id).catch(() => {});
+      await h.dispose();
+    });
+
+    const create = async (spec: Partial<SessionSpec> = {}) => {
+      const session = await h.host.createSession({ provider: h.provider, cwd: h.cwd, labels: { "tropero.test": "contract" }, ...spec });
+      created.push(session.id);
+      return session;
+    };
+
+    const replied = (id: HostSessionId, word: string) =>
+      until(
+        async () => {
+          const transcript = await h.host.readTranscript(id);
+          return assistantText(transcript).includes(word) ? transcript : null;
+        },
+        h.turnTimeoutMs,
+        `reply ${word}`,
+      );
+
+    it("creates a session, runs the first turn and reads the reply back", async () => {
+      const session = await create({ prompt: h.replyPrompt("PONG") });
+      const wait = await h.host.waitForTurn(session.id, h.turnTimeoutMs);
+      assert.equal(wait.status, "idle");
+      assert.match(wait.lastMessage ?? "", /PONG/);
+      assert.match(assistantText(await h.host.readLastTurn(session.id)), /PONG/);
+      const fresh = await h.host.getSession(session.id);
+      assert.equal(fresh?.status, "idle");
+      assert.equal(fresh?.archived, false);
+      assert.ok((await h.host.listSessions()).some((s) => s.id === session.id));
+    });
+
+    it("returns null for a session that does not exist", async () => {
+      assert.equal(await h.host.getSession(asHostSessionId("00000000-0000-4000-8000-000000000000")), null);
+    });
+
+    it("links a child to its parent and does not wake the parent when the child finishes", async () => {
+      const parent = await create({ prompt: h.replyPrompt("PARENT") });
+      await h.host.waitForTurn(parent.id, h.turnTimeoutMs);
+      const child = await create({ parentId: parent.id, prompt: h.replyPrompt("CHILD") });
+      assert.equal((await h.host.waitForTurn(child.id, h.turnTimeoutMs)).status, "idle");
+      const fresh = await h.host.getSession(child.id);
+      assert.equal(fresh?.parentId, parent.id);
+      assert.equal(fresh?.workspaceId, (await h.host.getSession(parent.id))?.workspaceId);
+      await sleep(h.quietMs);
+      const transcript = await h.host.readTranscript(parent.id);
+      assert.equal(transcript.filter((entry) => entry.role === "user").length, 1, "the parent must not receive any extra message");
+    });
+
+    it("queue does not cut the running turn, and a repeated messageId is delivered once", async () => {
+      const { spec, busy } = h.busySession();
+      const session = await create(spec);
+      const rec = record(h.host);
+      try {
+        const first = busy("FIRSTDONE");
+        await h.host.deliver(session.id, { messageId: nextMessageId(), text: first.prompt, behavior: "queue" });
+        await first.started();
+        const messageId = nextMessageId();
+        const text = h.replyPrompt("ALPHA");
+        await h.host.deliver(session.id, { messageId, text, behavior: "queue" }, { timeoutMs: 5_000 });
+        // Lệnh gửi lại có thể treo tới khi tin gốc được giao, nên chỉ chờ ngắn.
+        await h.host.deliver(session.id, { messageId, text, behavior: "queue" }, { timeoutMs: 1_500 });
+        const transcript = await replied(session.id, "ALPHA");
+        const reply = assistantText(transcript);
+        assert.ok(reply.includes("FIRSTDONE"), "the first turn must run to completion");
+        assert.ok(reply.indexOf("FIRSTDONE") < reply.indexOf("ALPHA"), "the queued message must arrive after the first turn");
+        assert.equal(rec.turnEnds(session.id).filter((e) => e.outcome.kind === "canceled").length, 0);
+        assert.equal(userEntries(transcript, "ALPHA").length, 1, "a repeated messageId must be delivered once");
+      } finally {
+        rec.off();
+      }
+    });
+
+    it("steer joins the running turn without canceling it", async () => {
+      const { spec, busy } = h.busySession();
+      const session = await create(spec);
+      const rec = record(h.host);
+      try {
+        const turn = busy("SECONDDONE");
+        await h.host.deliver(session.id, { messageId: nextMessageId(), text: turn.prompt, behavior: "queue" });
+        await turn.started();
+        await h.host.deliver(session.id, { messageId: nextMessageId(), text: h.steerPrompt("STEERED"), behavior: "steer" });
+        await until(async () => rec.turnEnds(session.id).length > 0, h.turnTimeoutMs, "a turn_ended event");
+        assert.deepEqual(rec.turnEnds(session.id).map((e) => e.outcome.kind), ["completed"]);
+        const reply = assistantText(await h.host.readLastTurn(session.id));
+        assert.match(reply, /SECONDDONE/);
+        assert.match(reply, /STEERED/);
+      } finally {
+        rec.off();
+      }
+    });
+
+    it("interrupt cancels the running turn and starts a new one", async () => {
+      const { spec, busy } = h.busySession();
+      const session = await create(spec);
+      const rec = record(h.host);
+      try {
+        const turn = busy("NEVERREACHED");
+        await h.host.deliver(session.id, { messageId: nextMessageId(), text: turn.prompt, behavior: "queue" });
+        await turn.started();
+        await h.host.deliver(session.id, { messageId: nextMessageId(), text: h.replyPrompt("INTERRUPTED"), behavior: "interrupt" });
+        const transcript = await replied(session.id, "INTERRUPTED");
+        assert.ok(rec.turnEnds(session.id).some((e) => e.outcome.kind === "canceled"), "a canceled turn_ended event is required");
+        assert.ok(!assistantText(transcript).includes("NEVERREACHED"), "the interrupted turn must not complete");
+      } finally {
+        rec.off();
+      }
+    });
+
+    it("cancelTurn cancels the turn but keeps the session usable", async () => {
+      const { spec, busy } = h.busySession();
+      const session = await create(spec);
+      const rec = record(h.host);
+      try {
+        const turn = busy("NEVERREACHED");
+        await h.host.deliver(session.id, { messageId: nextMessageId(), text: turn.prompt, behavior: "queue" });
+        await turn.started();
+        await h.host.cancelTurn(session.id);
+        await until(async () => rec.turnEnds(session.id).some((e) => e.outcome.kind === "canceled"), 30_000, "a canceled turn_ended event");
+        await until(async () => (await h.host.getSession(session.id))?.status === "idle", 30_000, "the session to become idle");
+        await h.host.deliver(session.id, { messageId: nextMessageId(), text: h.replyPrompt("ALIVE"), behavior: "queue" });
+        await replied(session.id, "ALIVE");
+      } finally {
+        rec.off();
+      }
+    });
+
+    it("terminate stops a running session and removes it from the list", async () => {
+      const { spec, busy } = h.busySession();
+      const session = await create(spec);
+      const turn = busy("NEVERREACHED");
+      await h.host.deliver(session.id, { messageId: nextMessageId(), text: turn.prompt, behavior: "queue" });
+      await turn.started();
+      await h.host.terminate(session.id);
+      const fresh = await until(
+        async () => {
+          const s = await h.host.getSession(session.id);
+          return s && s.archived && s.status === "closed" ? s : null;
+        },
+        30_000,
+        "the session to become closed and archived",
+      );
+      assert.equal(fresh.archived, true);
+      assert.ok(!(await h.host.listSessions()).some((s) => s.id === session.id));
+    });
+
+    it("a terminated session comes back when it receives a message, with its history intact", async () => {
+      const session = await create({ prompt: h.replyPrompt("FIRSTLIFE") });
+      await h.host.waitForTurn(session.id, h.turnTimeoutMs);
+      await h.host.terminate(session.id);
+      await until(async () => (await h.host.getSession(session.id))?.archived === true, 30_000, "the session to be archived");
+
+      await h.host.deliver(session.id, { messageId: nextMessageId(), text: h.replyPrompt("SECONDLIFE"), behavior: "queue" });
+      const transcript = await replied(session.id, "SECONDLIFE");
+      assert.match(assistantText(transcript), /FIRSTLIFE/, "the earlier turn is still in the transcript");
+      const fresh = await until(
+        async () => {
+          const s = await h.host.getSession(session.id);
+          return s && !s.archived && s.status === "idle" ? s : null;
+        },
+        h.turnTimeoutMs,
+        "the session to be open and idle again",
+      );
+      assert.equal(fresh.archived, false);
+      assert.ok((await h.host.listSessions()).some((s) => s.id === session.id), "it is listed again");
+    });
+
+    it("worktree: refuses to archive with uncommitted changes, keeps the branch when clean", async (t) => {
+      if (!h.repoPath) return t.skip("the harness has no repository");
+      const branchName = `tropero-test/wt-${Date.now().toString(36)}`;
+      const workspace = await h.host.createWorktree({ repoPath: h.repoPath, baseRef: "main", branchName });
+      assert.ok(workspace.directory && existsSync(workspace.directory), "the worktree directory must exist");
+      assert.ok(branchExists(h.repoPath, branchName));
+      const dirty = path.join(workspace.directory, "dirty.txt");
+      writeFileSync(dirty, "uncommitted work\n");
+      await assert.rejects(
+        h.host.archiveWorkspace(workspace.id, { requireClean: true }),
+        (error: unknown) => isTroperoError(error) && error.category === "invalid_request",
+      );
+      assert.ok(existsSync(dirty), "the uncommitted file must survive the refused archive");
+      rmSync(dirty);
+      await h.host.archiveWorkspace(workspace.id, { requireClean: true });
+      await until(async () => !existsSync(workspace.directory as string), 30_000, "the worktree directory to be removed");
+      assert.ok(branchExists(h.repoPath, branchName), "the branch must be kept");
+    });
+
+    it("host restart: the running turn is never reported completed, and the session resumes", async (t) => {
+      if (!h.restartHost) return t.skip("the harness cannot restart the host");
+      const { spec, busy } = h.busySession();
+      const session = await create(spec);
+      const turn = busy("NEVERREACHED");
+      await h.host.deliver(session.id, { messageId: nextMessageId(), text: turn.prompt, behavior: "queue" });
+      await turn.started();
+      const rec = record(h.host);
+      try {
+        await h.restartHost();
+        await until(async () => h.host.isConnected(), 60_000, "the connection to come back");
+        const fresh = await until(async () => h.host.getSession(session.id), 60_000, "the session to be readable again");
+        assert.equal(fresh.status, "closed");
+        // Claude không phát sự kiện nào; Pi báo `failed`. Điều cấm là báo `completed`.
+        assert.ok(!rec.turnEnds(session.id).some((e) => e.outcome.kind === "completed"), "a killed turn must not be reported completed");
+        const connection = rec.events.filter((e) => e.type === "connection").map((e) => e.state);
+        assert.deepEqual(connection.slice(0, 2), ["disconnected", "connected"]);
+        await h.host.deliver(session.id, { messageId: nextMessageId(), text: h.replyPrompt("BACKAGAIN"), behavior: "queue" });
+        const transcript = await replied(session.id, "BACKAGAIN");
+        assert.ok(!assistantText(transcript).includes("NEVERREACHED"));
+      } finally {
+        rec.off();
+      }
+    });
+  });
+}
