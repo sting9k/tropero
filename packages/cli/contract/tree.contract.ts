@@ -75,7 +75,8 @@ describe("a three-level tree on a real Paseo daemon", { skip, timeout: 3_000_000
     for (const agent of [relay, worker]) assert.ok(await archived(agent.hostSessionId), `${agent.handle} is gone from the host`);
     await sleep(25_000);
     assert.deepEqual(await h.resultBlocks(lead.id, relay.handle as string), []);
-    assert.deepEqual((await h.inbox(lead.id)).filter((entry) => entry.text.includes(never)).map((entry) => entry.text), [], "nothing the stopped agents were to report reaches the lead");
+    const results = (await h.inbox(lead.id)).flatMap((entry) => entry.text.match(/<agent-result[^>]*>[\s\S]*?<\/agent-result>/g) ?? []);
+    assert.deepEqual(results.filter((block) => block.includes(never)), [], "nothing the stopped agents were to report reaches the lead");
     assert.equal((await h.status()).unconfirmedMessages, 0);
   });
 
@@ -145,6 +146,9 @@ describe("a three-level tree on a real Paseo daemon", { skip, timeout: 3_000_000
         .all();
       for (const row of rows) console.log(`[measure] ${JSON.stringify(row)}`);
       assert.ok(rows.length > 0);
+      // Agent hỏi chủ khi lời giao không có gì mâu thuẫn là lỗi câu chữ của lời giao.
+      const questions = db.prepare("SELECT body FROM notices WHERE kind = 'question'").all().map((row) => String(row.body));
+      assert.deepEqual(questions.filter((body) => !body.includes("Proceed?")), [], "no agent stopped to ask about a task that agrees with the user's words");
     } finally {
       db.close();
     }

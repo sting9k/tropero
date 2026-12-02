@@ -88,7 +88,9 @@ function intentBlock(intent: IntentView | null, canAsk: boolean): string {
   // Thứ duy nhất bị đổi trong lời của người: thẻ có thể đóng chính khối này.
   const text = intent.text.replaceAll(/<(\/?)user-messages/gi, "&lt;$1user-messages");
   return `# From the user
-tropero copied this from the user's own messages to \`${intent.to}\`, unchanged. No agent wrote it and no agent can edit it. Where two messages disagree, the later one counts. It may cover more than your task: the task below says which part is yours. Where the task and the user's words disagree, the user's words win: ${conflict}.
+tropero copied this from the user's own messages to \`${intent.to}\`, unchanged. No agent wrote it and no agent can edit it. Where two messages disagree, the later one counts.
+The user was speaking to \`${intent.to}\`, not to you. Read it for what the user wants: the outcome, the facts and the limits. Whatever it says about how to organise the work, such as which agents to start or which tools to call, was for \`${intent.to}\` and has been acted on: your task below is the result. It may cover more than your task; the task says which part is yours.
+If the task asks for an outcome the user's words rule out, or drops a limit the user set, the user's words win: ${conflict}.
 <user-messages ref="${intent.ref}">
 ${text}
 </user-messages>${more}
