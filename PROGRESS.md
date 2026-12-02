@@ -8,16 +8,17 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 
 ## Đang đứng ở đâu
 
-- **Đang làm:** khởi động đợt tự chủ: sổ việc, Git, nghiên cứu nền, review G5.
-- **Bước kế tiếp:** xét kết quả review G5 và sửa → commit, push G0–G5 → tổng hợp nghiên cứu thành quyết định cho G6 → sửa ROADMAP G6 → viết mã G6.
-- **Agent phụ đang chạy nền (2026-12-03):** sách luật phần mềm, giáo án gốc, khảo sát orchestrator, bài viết và talk, cách viết prompt, giữ đúng ý qua các tầng, review G5. Mỗi cái ghi một file trong `research/` (trừ review).
+- **Đang làm:** G6. Thiết kế đã chốt thành D22–D29 trong ROADMAP; đang viết mã theo thứ tự hạng mục 1 → 10 của mục G6.
+- **Bước kế tiếp:** hạng mục 1 (sửa chữ: đóng khung kết quả, đổi tên tham số, lỗi thiếu bước kế tiếp) → D22/D23 → D24 → D25/D26 → D27 → D28 → D29 → đối soát → trả nợ → ca chạy dài → Paseo thật → review độc lập → khối trạng thái.
+- **Agent phụ còn chạy nền:** đọc hai bài viết, bộ skill và các bài nói (`research/articles-and-talks.md`). Khi có: đọc, bổ sung mục 9 của `research/synthesis.md`.
+- **Daemon Paseo thử** (`.g0/home`, cổng 6790) đang bật cho các bộ kiểm thật; tắt khi không dùng.
 
 ## Bảng tổng
 
 | G | Nội dung | Trạng thái | Ghi chú |
 | --- | --- | --- | --- |
-| G5 | Bằng chứng và tiếp tục | Chờ kiểm | Mã, kiểm host giả (175), kiểm Paseo thật (40), khối trạng thái: xong. Còn: review độc lập, commit, push |
-| G6 | Uỷ quyền lồng nhau và sức khoẻ | Chờ | |
+| G5 | Bằng chứng và tiếp tục | Xong | 184 ca host giả, 40 ca Paseo thật (chạy lại sau khi sửa lỗi review). Review độc lập: 10 lỗi đã sửa, phần còn lại ghi ở mục 8 của ROADMAP |
+| G6 | Uỷ quyền lồng nhau và sức khoẻ | Đang làm | Thiết kế: D22–D29 |
 | G7 | Chế độ Lead và giao diện người dùng | Chờ | |
 | G8 | Sổ đăng ký, giám sát, peer cục bộ | Chờ | |
 | G9 | Manager | Chờ | |
@@ -31,9 +32,9 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 | --- | --- |
 | Lập sổ việc này | Xong |
 | Rà `.gitignore`, rà lộ bí mật, tạo repo private `sting9k/tropero`, push lần đầu | Xong |
-| Nghiên cứu nền: bảy mạch, ghi vào `research/` | Đang làm |
-| Tổng hợp nghiên cứu thành `research/synthesis.md`: lấy gì, bỏ gì, vào G nào | Chờ |
-| Mạch prompt: áp kết quả vào prompt Lead, lời giao việc, mô tả tool (trước G6) | Chờ |
+| Nghiên cứu nền: tám mạch, ghi vào `research/` | Xong bảy; còn bài viết và bài nói |
+| Tổng hợp nghiên cứu thành `research/synthesis.md`: lấy gì, bỏ gì, vào G nào | Xong (còn mục 9) |
+| Mạch prompt: áp kết quả vào prompt Lead, lời giao việc, mô tả tool | Đang làm, là hạng mục 1–3 của G6 |
 
 ## G5. Bằng chứng và tiếp tục
 
@@ -42,26 +43,30 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 | Tham chiếu kết quả, `files`, `read_evidence`, `attach_handoff`, `resume_agent` | Xong |
 | Cổng `report_result` + ticket (D18), thang câu hỏi (D19), daemon có giám sát (D20) | Xong |
 | Kiểm trên Paseo thật (40 ca) và khối trạng thái | Xong |
-| Review độc lập, xét từng phát hiện, sửa | Đang làm |
-| Commit, push | Chờ |
+| Review độc lập, xét từng phát hiện, sửa | Xong |
+| Commit, push | Xong |
 
 ## G6. Uỷ quyền lồng nhau và sức khoẻ
 
-| Việc | Trạng thái |
-| --- | --- |
-| Nghiên cứu: độ sâu và độ rộng cây, phát hiện kẹt và lặp, ngân sách, nghỉ hưu context | Chờ |
-| Quyết định D22+ và sửa ROADMAP trước khi viết mã | Chờ |
-| Danh sách cho phép `agents` theo định nghĩa; `maxAgentDepth` kiểm bằng chuỗi sở hữu | Chờ |
-| Cổng hoàn tất của cha dựng trên `report_result` | Chờ |
-| Mang ý định xuống tầng dưới không qua diễn giải lại (mục tiêu gốc, tiêu chí nghiệm thu) | Chờ |
-| Khai báo làn `writes`, từ chối làn chồng | Chờ |
-| Ngân sách theo nhiệm vụ: cảnh báo và trần | Chờ |
-| Sức khoẻ: đứng lâu, mất, kẹt ở bước giao; trạng thái `lost`, `unknown`; chung thang leo với D19 | Chờ |
-| Nghỉ hưu context: chuyển giao sang phiên kế nhiệm | Chờ |
-| Đối soát: agent có trong Paseo mà không có trong sổ cái | Chờ |
-| Trả nợ: B5 (chỉ dẫn không tới thì báo chủ), B13 (dừng cây ba tầng trên Paseo thật), kiểm đường mất lease, `resume_agent` trên agent dừng giữa lượt, lượt đọc kết quả của Lead bị host giết | Chờ |
-| Ca chạy dài giả lập cho cây nhiều tầng | Chờ |
-| Kiểm Paseo thật, review độc lập, khối trạng thái, commit, push | Chờ |
+Số hạng mục khớp với mục G6 của ROADMAP.
+
+| # | Việc | Trạng thái |
+| --- | --- | --- |
+| – | Nghiên cứu và quyết định D22–D29, sửa ROADMAP trước khi viết mã | Xong |
+| 1 | Sửa chữ: đóng khung và vô hiệu thẻ trong kết quả, đổi tên tham số, lỗi thiếu bước kế tiếp, `scout.md`, `ship.md` | Chờ |
+| 2 | Lời giao có tiêu chí (D22), báo cáo theo tiêu chí (D23); sổ cái bản 7 | Chờ |
+| 3 | Lời của người đi nguyên văn (D24) | Chờ |
+| 4 | Uỷ quyền lồng nhau, ba trần (D25) | Chờ |
+| 5 | Chờ con, cổng hoàn tất của cha, dừng cây con mồ côi (D26) | Chờ |
+| 6 | Làn ghi (D27) | Chờ |
+| 7 | Ngân sách, mã lý do, cảnh báo, đứng lâu, lặp (D28); usage trong lớp tiếp hợp | Chờ |
+| 8 | Gửi lại lời giao sau khi nén; từ chối tiếp tục phiên quá ngưỡng (D29) | Chờ |
+| 9 | Đối soát agent lạ trong Paseo | Chờ |
+| 10 | Trả nợ: B5, B13, mất lease, quá bộ nhớ, `supervise()`, tiếp tục agent dừng giữa lượt, Pi chết lúc rảnh | Chờ |
+| – | Ca chạy dài giả lập cho cây ba tầng, có giết tiến trình ngẫu nhiên | Chờ |
+| – | Kiểm Paseo thật, review độc lập, khối trạng thái, commit, push | Chờ |
+
+Còn lại từ review G5, làm trong hạng mục 10: kiểm `supervise()`, mất lease, canh bộ nhớ, hết hạn `STOP_RECOVERY_WINDOW_MS`; nghi vấn hai lần SIGINT tới tiến trình con khi Ctrl-C; nhánh `not_authorized` của `resume_agent` (chỉ tới được khi có uỷ quyền lồng nhau). Dọn mã: `openRequests(id)[0]` thành một hàm; `canceled && inline` đang gộp "chủ dừng" với "dừng cả cây".
 
 ## G7. Chế độ Lead và giao diện người dùng
 
@@ -156,6 +161,13 @@ Các quyết định tôi đã tự chọn mà chủ có thể muốn đảo. Vi
 | 2 | Lịch sử Git bắt đầu bằng bốn commit theo lớp (khung dự án, nền tảng, định nghĩa và room, điều phối), không tách theo G0–G5 | Trước đợt này chưa có commit nào, nên không dựng lại được ranh giới từng G một cách trung thực | Không cần đảo; từ đây mỗi phần việc một commit |
 | 3 | Bỏ cụm ví dụ tên một host khác trong ROADMAP mục 7 | Cho chắc với luật không nhắc tên hệ thống gốc | Thêm lại tay nếu muốn |
 | 4 | Agent phụ nghiên cứu tự ghi file trong `research/`; tôi đọc lại, kiểm các điểm quan trọng rồi mới dùng | Chép lại qua tay tôi tốn ngữ cảnh mà không thêm độ tin cậy. Agent phụ không viết mã và không quyết định | Không cần đảo |
+| 5 | `gh` trên máy đang để tài khoản hoạt động là `sting9k` (trước là tài khoản khác) | Yêu cầu của đợt này | `gh auth switch` |
+| 6 | CI không tự chạy khi push; đã thêm `workflow_dispatch` và chạy tay một lần, đạt trên Node 24 | Chưa rõ vì sao push không kích hoạt (repo private mới tạo) | Xem tab Actions của repo; chạy tay bằng `gh workflow run ci` |
+| 7 | **Điều khoản của Claude Code**: trang pháp lý nói bên thứ ba không được định tuyến yêu cầu qua đăng nhập thuê bao thay người dùng, và hướng nhà phát triển Agent SDK sang khoá API. Room Claude của tropero mượn đăng nhập của chính người dùng trên chính máy họ qua một biến không có trong tài liệu (B8) | tropero chạy trên máy của người dùng, cho chính người dùng, không làm trung gian token. Tôi không phải luật sư; đây là chỗ chủ phải tự đọc và quyết trước khi phát hành 1.0 | Đổi room Claude sang chỉ nhận khoá API, hoặc bắt `tropero room login claude`. Chi tiết: `research/agent-cli-controls.md` |
+| 8 | **D24**: lời của người gửi cho Lead được tropero chép nguyên văn vào lời giao của mọi agent trong cây, kể cả agent chạy trên provider khác (Pi) | Đây là cơ chế giữ đúng ý có bằng chứng mạnh nhất; nội dung vốn đã đi theo đường Lead kể lại | `intentMaxChars = 0` tắt hẳn |
+| 9 | **D23**: agent không còn báo `failed`; chúng báo `partial` hoặc `not_done`. `failed` chỉ do hệ thống ghi | Tách "agent nói thật là chưa xong" khỏi "hệ thống hỏng" | Đổi enum của `report_result` |
+| 10 | **D29**: bỏ "phiên kế nhiệm khi context lớn" khỏi G6, thay bằng gửi lại lời giao sau khi nén; phiên kế nhiệm làm ở G7 | Agent một nhiệm vụ không có ranh giới lượt để bàn giao | Làm lại theo kế hoạch cũ ở G7 |
+| 11 | **D26**: cha chết thì các agent con còn mở bị dừng, kết quả của chúng gắn vào kết quả của cha | Không ai còn giữ kế hoạch để dùng kết quả của chúng; làn ghi không bị giữ vô chủ | Đổi sang "để chạy tiếp và báo lên ông" |
 
 ## Nhật ký mốc
 
@@ -163,3 +175,5 @@ Các quyết định tôi đã tự chọn mà chủ có thể muốn đảo. Vi
 | --- | --- |
 | 2026-12-03 | G5 xong mã; 175 ca host giả, 40 ca Paseo thật. Bắt đầu đợt tự chủ |
 | 2026-12-03 | Push lần đầu lên repo private. Bản sao sạch chạy `npm run check` đạt; sửa một phụ thuộc khai thiếu ở gói `cli` |
+| 2026-12-03 | Review độc lập G5: sửa 10 lỗi (dọn phiên bị một phiên hỏng chặn, đổi việc mất khi host chập chờn, lệnh dừng cũ huỷ thế hệ mới, daemon chết vì `GET //`, vượt trần khi giao song song, sổ cái hỏng sau COMMIT lỗi, và bốn lỗi nhỏ). 184 ca host giả |
+| 2026-12-03 | Bảy bản nghiên cứu và bản tổng hợp; D22–D29; G6 được viết lại trong ROADMAP |

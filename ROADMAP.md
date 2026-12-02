@@ -42,6 +42,15 @@ Mức tin cậy: roadmap dựa trên đọc tài liệu và mã nguồn, cộng 
 | D19 | **Câu hỏi chưa ai trả lời đi theo một thang, không bao giờ tự huỷ và không bao giờ im** (chốt ngày 2026-12-03, bổ sung D16). Bộ hẹn giờ thuộc tropero, không thuộc agent. (1) Nhắc chủ ở phút 5 và phút 15: câu hỏi được giao lại, tức là mở một lượt mới của chủ. (2) Cứ 30 phút câu hỏi leo một bậc: cấp trên kế tiếp của chủ được báo và được dặn thúc agent của chính nó; cấp trên **không** trả lời thay được. (3) Hết cấp trên thì câu hỏi vào hàng chờ người: `tropero questions`, dòng `needs you:` trong log, lệnh thông báo của người dùng, lặp lại mỗi 30 phút. Người trả lời thẳng được **mọi** câu hỏi đang mở, ở mọi lúc, bằng `tropero answer <agent> <text>`; chủ được báo để không trả lời lần nữa | D16 để câu hỏi treo vô hạn khi chủ bỏ quên hoặc Lead không còn ai trò chuyện (B6 cũ). Tự huỷ theo hạn thì vứt việc dở của agent; im lặng ở cuối thang là kiểu hỏng mà mọi hệ trực sự cố đều cảnh báo. Cấp trên không trả lời thay vì luật sở hữu: mỗi agent chỉ nghe chủ của nó. Người thì đứng trên mọi chủ |
 | D20 | **Daemon được giám sát và dựng lại từ sổ cái** (chốt ngày 2026-12-03). `tropero serve` chạy daemon thành tiến trình con và khởi động lại khi nó chết bất ngờ, chờ gấp đôi dần tới 30 giây; lần khởi động đầu thất bại thì không thử lại. Daemon tự dừng có trật tự khi mất lease của sổ cái, khi bộ nhớ vượt `TROPERO_MAX_RSS_MB` (mặc định 1536), hoặc sau một ngoại lệ không ai bắt. Mọi lời gọi tới host có hạn chờ. Lệnh dừng agent ghi ý định vào sổ cái trước khi chạm host, và tiến trình sau làm nốt. Bảng trong bộ nhớ chỉ giữ việc đang chạy; nội dung tin đã giao và thao tác đã xong bị dọn sau 7 ngày | Chạy nhiều ngày thì tiến trình sẽ chết theo một cách nào đó; thứ kiểm soát được là chết xong thì làm tiếp đúng chỗ. Vì mọi bước đã đọc lại từ sổ cái và host (G1, G3), khởi động lại là an toàn, nên "dừng rồi dựng lại sạch" rẻ và chắc hơn cố sống tiếp với trạng thái đáng ngờ |
 | D21 | **Kết quả là bằng chứng có tham chiếu, và tiếp tục một agent là một lần giao mới trong phiên cũ** (chốt ngày 2026-12-03). Mỗi kết quả có tham chiếu `result:<agent>#<số>`, số cấp toàn cục, không tái dùng, đọc được sau khi agent bị dọn. Quyền đọc: người viết, chủ đã giao việc đó, agent được đính kèm nó, và chủ nhận nó qua `attach_handoff`. Không tồn tại và không được đọc trả cùng một lỗi. `resume_agent` chỉ dành cho chủ đã giao việc, chỉ khi agent kết thúc sạch (hoàn tất, hoặc bị chính chủ dừng), và tạo yêu cầu mới, ticket mới, thế hệ của phiên tăng một | Chuyển việc bằng tham chiếu thay cho việc chủ tóm tắt lại: người nhận đọc đúng báo cáo gốc, và người kiểm ở phiên mới không thấy quá trình của người làm. Đo ngày 2026-12-03: gửi tin cho agent đã archive trên Paseo 0.18.2 thì nó tự mở lại và còn nguyên context, trên cả Claude và Pi ([spikes/g5/RESULTS.md](spikes/g5/RESULTS.md)) |
+| D22 | **Lời giao việc có tiêu chí nhận, do tropero đánh số và giữ nguyên** (chốt ngày 2026-12-03). `delegate_agent` nhận `task` (văn tự do), `acceptance` (bắt buộc: 1 tới 8 câu kiểm được), `constraints` (tuỳ chọn: điều không được làm), `writes` (tuỳ chọn: làn ghi, D27). tropero gán `A1…An`, lưu cùng yêu cầu, và chỉ chủ đã giao mới thay được chúng, bằng `interrupt_agent`. Agent không có trường nào để sửa tiêu chí của mình | Đã cân nhắc: (a) giữ văn tự do và dặn trong prompt của Lead: không cưỡng chế được, mà 71,9% lần mất ràng buộc rơi đúng ở bước chuyển đầu tiên; (b) bộ đặc tả nhiều file: nặng, bằng chứng mỏng; (c) tiêu chí có kiểu `command/artifact/judgement`: chưa có gì chạy chúng trước G9. Chọn trường nhỏ nhất làm được chỗ bám cho D23. Giá: khoảng 200 token lược đồ ở mọi lượt của người giao, tính vào trần bề mặt tool của G7 |
+| D23 | **Báo cáo trả lời từng tiêu chí, và "chưa xong" là một kết thúc hợp lệ** (chốt ngày 2026-12-03). `report_result` nhận `status` (`completed`, `partial`, `not_done`), `criteria` (mỗi tiêu chí: `met`, `not_met` hoặc `not_checked`, kèm bằng chứng), `gaps` (bắt buộc: phần chưa làm, chưa kiểm, hoặc làm khác lời giao; được ghi "none") và `report`. tropero kiểm **hình dạng**, không kiểm sự thật: thiếu tiêu chí, `met` không có bằng chứng, `completed` mà còn tiêu chí chưa `met`, hay bằng chứng trỏ tới một kết quả của agent con không phải `completed` thì bị từ chối kèm danh sách. `failed` và `canceled` chỉ do hệ thống ghi, kèm mã lý do (D28) | Đã cân nhắc: (a) báo cáo văn tự do: tỉ lệ nói quá cao, phần thiếu bị im lặng; (b) chỉ thêm `partial`: vẫn không biết thiếu cái gì; (c) tropero tự chạy mọi bài kiểm: chỉ làm được khi có worktree, để G9. Lối thoát hợp lệ là một trong hai thứ đã đo được là giảm khai gian, nên `not_done` không bị coi là hỏng. Hệ quả: agent yếu có thể tốn thêm một lượt gọi vì sai hình dạng; đo ở khối trạng thái G6 |
+| D24 | **Lời của người đi nguyên văn tới mọi agent trong cây, do tropero mang** (chốt ngày 2026-12-03). Khi phiên gốc của một cây (phiên không có chủ) giao việc, tropero đọc transcript của chính phiên đó, lấy các tin do người viết, lưu thành một bản ghi ý định bất biến (`intent:<số>`), và chèn vào đầu lời giao trong một khối có nhãn. Mọi lần giao phía dưới thừa kế bản ghi đó theo tham chiếu. Không tool nào cho agent viết hay sửa khối này. Phần vượt trần ký tự đọc bằng `read_evidence` | Đã cân nhắc: (a) Lead tự kể lại: đúng chỗ đã đo là lệch nhiều nhất; (b) Lead truyền một tham số `intent`: vẫn là lời kể; (c) chỉ đưa tham chiếu: agent hay không đọc. Hệ quả phải chấp nhận: lời của người tới cả provider của agent con (ví dụ Lead trên Claude, agent trên Pi); tin cũ của một cuộc trò chuyện dài có thể không liên quan tới việc đang giao, nên khối ghi rõ phần nào là việc của agent. Tắt được bằng `intentMaxChars = 0` |
+| D25 | **Độ sâu tính bằng chuỗi sở hữu từ gốc cây, và quyền giao tiếp nằm ở định nghĩa** (chốt ngày 2026-12-03). Một agent được giao việc khi định nghĩa của nó có `agents`, và nó nằm ở độ sâu nhỏ hơn `maxAgentDepth` (mặc định 2: gốc → agent → agent con). Kiểm bằng sổ cái, không tin biến môi trường. Thêm ba trần lưu trong sổ cái: số agent cùng mở trong một cây (10), số lần giao trong một nhiệm vụ của agent (20), số lần `resume_agent` trên một phiên (5) | Đã cân nhắc: (a) độ sâu tính từ Lead: khi có Manager và Chief, đường từ người tới tay viết mã dài thêm mà không ai chặn; (b) chỉ trần token: chặn được tiền, không chặn được lệch. Tính từ gốc thì tầng thêm ở trên tự rút tầng ở dưới: dưới Manager, agent của Lead không giao tiếp được nữa. Agent con của agent mặc định là loại chỉ đọc vì danh sách `agents` của các định nghĩa có sẵn chỉ chứa loại chỉ đọc |
+| D26 | **Agent còn con đang làm thì là "đang chờ", và không báo cáo được** (chốt ngày 2026-12-03, sửa D18). Lượt kết thúc mà agent còn con chưa xong, hoặc còn tin của con trên đường tới nó, thì không bị nhắc và không bị tính là đứng lâu. `report_result` trong lúc đó bị từ chối kèm danh sách, với hai lối hợp lệ: kết thúc lượt để chờ, hoặc `stop_agent`. Khi nhiệm vụ của cha kết thúc không do chính nó báo cáo (mất, hỏng, vượt trần), tropero dừng các agent con còn mở và gắn kết quả của chúng vào kết quả của cha | Theo D18 như đã viết, mọi agent tầng giữa sẽ bị nhắc rồi bị ghi `failed` ngay lần uỷ thác đầu. Về agent mồ côi đã cân nhắc: (a) để chạy tiếp rồi báo lên ông: không ai biết kế hoạch của cha để dùng kết quả, và làn ghi vẫn bị giữ trong lúc chủ giao lại; (b) chuyển quyền sở hữu lên ông: đổi nghĩa của "chủ đã giao việc" (D21). Chọn dừng và giữ lại mọi thứ đã có dưới dạng tham chiếu |
+| D27 | **Làn ghi là lời khai được kiểm lúc giao** (chốt ngày 2026-12-03). `writes` là danh sách đường dẫn (file hoặc thư mục, tương đối với thư mục làm việc). Agent ghi được mà không khai làn thì giữ cả thư mục làm việc. Giao một agent có làn chồng lên làn của agent đang mở trong cùng cây thì bị từ chối, nêu tên agent giữ làn và dặn không giao lại y nguyên. Làn của agent con phải nằm trong làn của cha. Lời giao in làn ra cho agent | Làn ở G6 chưa đo được; đo bằng `git diff` ở G9 khi mỗi agent có worktree. Vẫn làm ngay vì lỗi ba agent ghi đè một file mà mọi bài kiểm đều xanh là lỗi tốn nhất đã được ghi lại, và từ chối lúc giao không tốn lượt nào của agent. Không hỗ trợ glob: tiền tố đường dẫn là thứ `git diff` kiểm được |
+| D28 | **Ngân sách và sức khoẻ là việc của tropero, báo cho chủ qua một loại tin, và không tự sửa** (chốt ngày 2026-12-03). Mỗi nhiệm vụ có trần lượt, thời gian và token (vào cộng ra, không tính cache đọc), cộng trong sổ cái. Chạm mức cảnh báo: chủ nhận một cảnh báo. Chạm trần: tropero dừng agent, ghi `failed` với mã `budget_exceeded` và tên trần. Cảnh báo (`alert`) do tropero viết: agent đứng lâu, agent gọi lặp một tool, chỉ dẫn không tới, agent lạ trong Paseo. Cảnh báo còn mở đi chung thang với câu hỏi (D19). Kết quả `failed` mang mã lý do thuộc tập đóng, và nguyên nhân `quota` hay `auth` khi nhận ra được | Đã cân nhắc: (a) trần bằng đô: đăng nhập thuê bao ghi 0 USD, trần không bao giờ chạm; (b) một agent giám sát đọc trace: tốn mỗi bước, và judge kém ở chính việc này; (c) tự khởi động lại agent kẹt: báo nhầm gây hại hơn chậm. Chủ của agent đã là một model biết phán đoán. Hệ quả: tropero chỉ thấy tool của chính nó, nên dò lặp chỉ bắt được kiểu hỏi dồn; token cộng thiếu trong lúc tropero tắt |
+| D29 | **Context bị nén thì tropero gửi lại lời giao; phiên kế nhiệm để sang G7** (chốt ngày 2026-12-03, đổi hạng mục "nghỉ hưu context" của G6). Khi context của một agent đang làm việc tụt mạnh giữa hai lần đo, tropero gửi một tin tự động nhắc lại nguyên văn: tên việc, ticket, tiêu chí, ràng buộc, làn, và tham chiếu ý định gốc. `resume_agent` trên phiên đã quá ngưỡng context thì bị từ chối, kèm lối đi là agent mới với tham chiếu | Kế hoạch cũ là bàn giao sang phiên kế nhiệm ở cuối lượt. Agent một nhiệm vụ (D12) thường làm trọn trong một lượt, nên không có ranh giới để bàn giao; thứ thật sự xảy ra là agent tự nén context, và thứ mất khi đó là lời giao. Gửi lại lời giao sửa đúng chỗ mất, bằng một tin. Nguyên thuỷ "đổi phiên host dưới cùng một phiên tropero" được làm ở G7, nơi đổi chế độ Lead là người dùng đầu tiên của nó |
+
 
 Hệ quả phải chấp nhận:
 
@@ -324,7 +333,9 @@ Hạng mục:
 
 ### G5. Bằng chứng và tiếp tục
 
-**Trạng thái: mã đã xong ngày 2026-12-03 trên nhánh `g1-foundation`, chưa commit.** `orchestrator` có thêm bốn tool (`report_result`, `read_evidence`, `attach_handoff`, `resume_agent`), sổ cái lên bản 5, `tropero serve` có bộ giám sát. 175 ca trên host giả và 40 ca trên daemon Paseo 0.18.2 thật (Claude Haiku làm Lead, worker trên Claude và Pi GLM-5.3-flash; 27 ca hợp đồng host, 3 ca uỷ quyền, 7 ca điều khiển và thang câu hỏi, 3 ca chuyển kết quả và tiếp tục) đều đạt. Cùng đợt này sửa B1, B3, B6, B11 của mục 9 (D18, D19, D20), vốn không nằm trong kế hoạch G5.
+**Trạng thái: xong ngày 2026-12-03, đã commit và push lên `main`.** `orchestrator` có thêm bốn tool (`report_result`, `read_evidence`, `attach_handoff`, `resume_agent`), sổ cái lên bản 6, `tropero serve` có bộ giám sát. 184 ca trên host giả và 40 ca trên daemon Paseo 0.18.2 thật (Claude Haiku làm Lead, worker trên Claude và Pi GLM-5.3-flash; 27 ca hợp đồng host, 3 ca uỷ quyền, 7 ca điều khiển và thang câu hỏi, 3 ca chuyển kết quả và tiếp tục) đều đạt; lượt chạy thứ ba, sau khi sửa lỗi review, cả bốn bộ thoát mã 0. Cùng đợt này sửa B1, B3, B6, B11 của mục 9 (D18, D19, D20), vốn không nằm trong kế hoạch G5. CI trên GitHub đạt với Node 24.
+
+Review độc lập (một agent phụ đọc toàn bộ mã của G5, không thấy quá trình làm): 10 lỗi đã sửa kèm ca kiểm thử. Dọn phiên bị một phiên hỏng chặn cả lượt dọn; đổi việc bị mất khi host chập chờn; lệnh dừng cũ huỷ nhầm thế hệ mới của agent; daemon chết vì yêu cầu `GET //`; vượt trần agent khi giao song song; sổ cái hỏng sau một `COMMIT` lỗi; và bốn lỗi nhỏ. Phần review nêu mà chưa làm nằm ở mục 8.
 
 | Điều kiện hoàn thành | Kết quả |
 | --- | --- |
@@ -336,6 +347,7 @@ Hạng mục:
 Số đo trên Paseo thật (2026-12-03):
 
 - **Agent quên `report_result` bao nhiêu lần**: lượt chạy đầu có 21 nhiệm vụ trên Claude Haiku và Pi GLM-5.3-flash, cần đúng 1 lời nhắc. Lời nhắc đó không phải do agent quên: tropero bị `SIGKILL` đúng lúc agent gọi `report_result`, hai lần gọi nhận `ECONNREFUSED`, agent kết thúc lượt, tropero sống lại và nhắc, agent báo cáo lần ba. Tức là đường nhắc cũng cứu được báo cáo gửi hụt lúc tropero chết.
+- **Lượt chạy thứ ba** (sau khi sửa lỗi review): 17 kết quả qua ba bộ điều phối, 0 lời nhắc `report_result`.
 - **Agent báo cáo dài hơn yêu cầu.** Được dặn "report exactly X", cả hai model thường kèm bằng chứng (lệnh đã chạy, câu đã hỏi). Bài kiểm vì vậy chỉ đòi báo cáo có chứa X.
 - **Kích thước context lúc xong**: Claude báo (khoảng 8 000 token cho một việc nhỏ), Pi không báo. Lời nhắc "context đã lớn" vì thế chỉ có trên Claude.
 - **Thang câu hỏi** chạy với mốc rút ngắn (nhắc sau 20 giây, lên người dùng sau 50 giây): Lead nhận lời nhắc, `tropero questions` liệt kê câu hỏi, câu trả lời của người dùng tới agent và agent hoàn tất; Lead được báo là người dùng đã trả lời.
@@ -377,33 +389,37 @@ Bổ sung từ bài học ngoài (2026-12-03):
 
 ### G6. Uỷ quyền lồng nhau và sức khoẻ
 
-Hạng mục:
+Viết lại ngày 2026-12-03 sau đợt nghiên cứu ([research/synthesis.md](research/synthesis.md)). Câu hỏi của giai đoạn này: khi cây có hơn một tầng, lời của người có tới được lá mà không lệch, và sự thật ở lá có lên được gốc mà không bị tô lại không.
 
-- Danh sách cho phép `agents` theo từng định nghĩa; `maxAgentDepth` (mặc định 2), kiểm bằng chuỗi sở hữu trong sổ cái, không tin biến môi trường.
-- Cổng hoàn tất: agent cha không được trả kết quả khi con còn việc hoặc còn kết quả chưa nhận.
-- Nhắc chủ khi có vấn đề: agent đứng lâu, mất, kẹt ở bước giao. Chu kỳ nhắc giãn dần.
-- Trạng thái `lost` và `unknown`; không tự khởi động lại.
-- Nghỉ hưu context theo ngưỡng: cuối lượt nếu context vượt ngưỡng thì yêu cầu agent bàn giao; phiên đã nghỉ hưu không `resume_agent` được.
-- Đối soát định kỳ: agent xuất hiện trong Paseo mà không có trong sổ cái thì báo cho chủ của cha nó, không tự xoá.
+Hạng mục, theo thứ tự làm:
 
-Bổ sung từ bài học ngoài (2026-12-03):
+1. **Sửa chữ trước khi thêm tầng** (mạch prompt): đóng khung kết quả là lời của agent và vô hiệu thẻ, tiền tố hệ thống trong thân báo cáo; đổi tên `delegate_agent.agent` → `agent_type`, `resume_agent.session` → `ref`; bổ sung bước kế tiếp cho các lỗi còn thiếu; sửa hai chỗ tự mâu thuẫn trong `scout.md` và `ship.md`.
+2. **Lời giao có tiêu chí** (D22) và **báo cáo theo tiêu chí** (D23).
+3. **Lời của người đi nguyên văn** (D24).
+4. **Uỷ quyền lồng nhau** (D25): agent có `agents` trong định nghĩa và còn độ sâu thì nhận `delegate_agent` cùng bộ tool của chủ; ba trần lưu trong sổ cái.
+5. **Trạng thái chờ con và cổng hoàn tất của cha** (D26); dừng cây con khi cha kết thúc bất thường.
+6. **Làn ghi** (D27).
+7. **Ngân sách, mã lý do, cảnh báo, dò đứng lâu và dò lặp** (D28). Usage: Claude báo theo lượt, Pi báo tổng phiên và báo trễ, nên lớp tiếp hợp đưa cả hai dạng lên và sổ cái tự cộng.
+8. **Gửi lại lời giao sau khi context bị nén; từ chối `resume_agent` trên phiên quá ngưỡng** (D29).
+9. **Đối soát**: agent có trong Paseo, mang label cha là một agent của tropero, mà không có trong sổ cái thì chủ của agent cha nhận một cảnh báo. Không tự xoá. `listSessions` phải thấy cả agent nền.
+10. **Trả nợ**: B5 (chỉ dẫn không tới thì chủ được báo), B13 (dừng cây ba tầng trên Paseo thật), kiểm đường mất lease và quá bộ nhớ bằng đồng hồ giả, kiểm `supervise()`, `resume_agent` trên agent bị dừng giữa lượt trên Paseo thật, Pi chết lúc rảnh (`reload` rồi gửi lại).
 
-- **Cổng hoàn tất dựng trên `report_result`** (D18): agent cha gọi `report_result` khi con còn việc hoặc còn kết quả chưa đọc thì bị từ chối, kèm danh sách cái còn dở. Đây là cổng tất định, không phải lời dặn.
-- **Khai báo làn**: `delegate_agent` nhận thêm `writes` (các đường dẫn agent được sửa); định nghĩa agent có thể đặt mặc định. Giao một agent có làn chồng lên làn của một agent đang chạy trong cùng cây thì bị từ chối, nêu tên agent đang giữ làn. Agent chỉ đọc (`scout`, `reviewer`) không cần làn. Ở G6 làn là lời khai, chưa đo được; đo thật ở G9 khi mỗi agent có worktree.
-- **Ngân sách theo nhiệm vụ**: cộng dồn usage từng lượt; vượt mức cảnh báo thì chủ nhận một ghi chú, vượt trần thì tropero dừng agent và ghi `failed` kèm lý do. Trần nằm trong mã và cấu hình, không nằm trong prompt.
-- **Một thang leo cho mọi cảnh báo**: agent đứng lâu, mất, kẹt ở bước giao đi cùng thang với câu hỏi không ai trả lời (D19): nhắc chủ → báo cấp trên → hàng chờ người.
-- **Nghỉ hưu context là một lần chuyển giao**: phiên kế nhiệm giữ nguyên tên agent, tăng thế hệ, nhận bản bàn giao cộng các tham chiếu kết quả; ticket cũ hết hiệu lực.
-- **Báo cho chủ khi chỉ dẫn không tới** (B5), và kiểm `stop_agent` ba tầng trên Paseo thật (B13).
-- Không thêm đường worker nhắn worker; lý do ở mục 4 của file bài học.
+Không làm ở G6, và vì sao: phiên kế nhiệm (G7, D29); câu hỏi về ý định chuyển tiếp nguyên văn, khoá tài nguyên, tệp nối chung (G9); agent giám sát đọc trace và tự khởi động lại (không làm, D28); đường worker nhắn worker (không làm; lý do ở mục 4 của file bài học).
 
 Điều kiện hoàn thành:
 
-- Bổ sung: agent cha gọi `report_result` khi còn một agent con đang làm thì bị từ chối và không có kết quả nào được ghi.
-- Bổ sung: hai agent có làn chồng nhau không chạy được cùng lúc dưới một Lead; agent thứ hai bị từ chối kèm tên agent thứ nhất.
-- Bổ sung: agent vượt trần ngân sách bị dừng, chủ nhận đúng một kết quả `failed` nêu rõ trần nào bị vượt.
+- Giao việc thiếu `acceptance` bị từ chối kèm tên trường; lời giao tới agent mang đúng các tiêu chí đã đánh số.
+- `report_result` với `completed` mà còn một tiêu chí `not_checked` bị từ chối và không có kết quả nào được ghi; `not_done` tới chủ như một kết quả thường, không kèm chữ "failed".
+- Cây ba tầng: lời giao của lá chứa đúng từng chữ tin của người gửi cho Lead, dù agent giữa không nhắc lại. Trên Paseo thật: một dữ kiện chỉ có trong tin của người được lá dùng đúng.
+- Một báo cáo chứa thẻ đóng `</agent-result>` và một dòng `[tropero]` không tạo ra được khối hay tin hệ thống giả trong tin gửi chủ.
+- Agent cha gọi `report_result` khi còn một agent con đang làm thì bị từ chối và không có kết quả nào được ghi; agent cha kết thúc lượt trong lúc con còn làm thì không bị nhắc.
+- Hai agent có làn chồng nhau không chạy được cùng lúc trong một cây; agent thứ hai bị từ chối kèm tên agent thứ nhất.
+- Agent vượt trần ngân sách bị dừng, chủ nhận đúng một kết quả `failed` nêu rõ trần nào bị vượt.
 - Agent ở độ sâu tối đa không thấy tool uỷ thác; hạ `maxAgentDepth` không giết agent đang chạy.
 - Một agent tự gõ `paseo run`: tropero phát hiện trong một chu kỳ đối soát và báo đúng chủ.
-- Giết tiến trình của một Agent: chủ nhận cảnh báo `lost`, không bị bịa ra kết quả.
+- Giết tiến trình của một agent: chủ nhận kết quả `failed` kèm mã lý do, không bị bịa ra kết quả.
+- Dừng một cây ba tầng trên Paseo thật: con trước, cha sau, không còn agent nào chạy.
+- Ca chạy dài giả lập: cây ba tầng chạy nhiều giờ đồng hồ giả, có tiến trình bị giết ngẫu nhiên, các bảng trong bộ nhớ không phình.
 
 ### G7. Chế độ Lead và giao diện người dùng
 
@@ -632,7 +648,7 @@ Cần quyết, kèm mặc định sẽ dùng nếu không có ý kiến khác:
 
 ## 8. Nợ kỹ thuật và nơi trả
 
-Rà lại ngày 2026-12-03 sau G5. Không món nào chặn giai đoạn kế tiếp.
+Rà lại ngày 2026-12-03 sau G5 và sau review độc lập của G5. Không món nào chặn giai đoạn kế tiếp.
 
 | Món nợ | Tình trạng sau khi rà | Trả ở |
 | --- | --- | --- |
@@ -640,7 +656,7 @@ Rà lại ngày 2026-12-03 sau G5. Không món nào chặn giai đoạn kế ti�
 | Ca hợp đồng của Pi chập chờn | **Đã trả ở G3.** Nguyên nhân cũ là endpoint `nvidia/minimaxai/minimax-m3.1-flash` trả `429`. Pi nay dùng `pi/zai/glm-5.3-flash`; đường `pi/nvidia/z-ai/glm-5.3-flash` treo hơn 90 giây nên không dùng | Xong |
 | Pi không giới hạn được tool gốc | Pi chỉ khai báo bốn tool (`read`, `bash`, `edit`, `write`) nên không thừa tool, nhưng không tắt riêng được cái nào theo từng agent. Hiện tại: định nghĩa có `capabilities` chạy trên Pi thì tropero bỏ trường đó và báo cho Lead; `tropero serve --strict` đổi thành từ chối. Đường khả thi vẫn là provider tuỳ biến trong cấu hình daemon với `command` có cờ `--tools`. Chưa thử | G7, cùng lúc với chế độ orchestrate |
 | Dò cờ tính năng của daemon | SDK công khai không lộ `server_info.features`. Hai thứ dùng được: phiên bản từ `/api/status` (đã làm), và lỗi "Update the host to use …" mà SDK ném khi daemon thiếu tính năng. Vì sàn là 0.18.2 và mã chỉ dùng tính năng có ở sàn, hiện chưa cần gì thêm | Lần đầu dùng một tính năng mới hơn sàn: bắt lỗi đó và đổi thành `host_unsupported` |
-| CI chưa chạy trên GitHub, chưa thử Node 24 | Máy này chỉ có Node 26, nên Node 24 chỉ kiểm được trên CI. Công thức CI đã chạy được trên bản sao sạch | Ngay khi repo có remote; không phụ thuộc giai đoạn nào |
+| CI chưa chạy trên GitHub, chưa thử Node 24 | **Đã trả ngày 2026-12-03.** `npm run check` đạt trên GitHub với Node 24. Push không tự kích hoạt workflow trên repo private mới tạo; đã thêm `workflow_dispatch` và chạy tay | Xong; việc push không kích hoạt nằm ở mục "Chờ chủ xem" của `PROGRESS.md` |
 | Trường `thinking` chưa kiểm trên agent thật | G3 không thêm ghi đè model hay mức suy luận vào `delegate_agent`: Lead chỉ chọn định nghĩa, và model đi theo định nghĩa. Giá trị hợp lệ vẫn khác nhau theo provider và model | G7, khi chế độ Lead cần đổi model theo việc |
 | `systemPromptMode: replace` | Paseo chỉ nối thêm system prompt; chưa thấy đường nào để thay hẳn | Chưa xếp; chỉ làm khi có nhu cầu thật |
 | Agent kết thúc lượt khi việc chưa xong | **Đã trả ngày 2026-12-03 bằng D18.** Lượt kết thúc không còn là kết quả: agent phải gọi `report_result`, không gọi thì bị nhắc rồi bị ghi `failed`. Phần còn lại cho G6: cha không được báo cáo khi con còn việc | Xong; phần cây con ở G6 |
@@ -657,6 +673,9 @@ Rà lại ngày 2026-12-03 sau G5. Không món nào chặn giai đoạn kế ti�
 | Lượt đọc kết quả của Lead bị host giết | Biên nhận là "tin đã vào một lượt" (D6). Nếu Paseo khởi động lại ngay sau đó, Lead có kết quả trong transcript nhưng không phản ứng cho tới khi có người nhắn. Với agent tầng giữa thì không sao: nhiệm vụ của chính nó thành `failed` và đi lên trên | G6: sức khoẻ của Lead |
 | `resume_agent` trên agent bị dừng giữa lượt | Host giả đã kiểm. Paseo thật mới kiểm tiếp tục agent đã hoàn tất | G6 |
 | Bộ kiểm thử Paseo thật dựa vào Lead là model | Các ca điều khiển nhắn Lead (Claude Haiku) gọi đúng tool; Lead làm sai thì ca trượt dù tropero đúng. Hai lượt chạy liên tiếp đều đạt | G7: lệnh điều khiển từ CLI cho phép gọi tool thay Lead trong kiểm thử |
+| `supervise()` và cửa sổ khôi phục lệnh dừng chưa có kiểm thử tự động | Review G5 nêu: bộ giám sát tiến trình, hạn `STOP_RECOVERY_WINDOW_MS`, và nghi vấn tiến trình con nhận `SIGINT` hai lần khi Ctrl-C mới kiểm tay | G6, hạng mục 10 |
+| Nhánh `not_authorized` của `resume_agent` chưa tới được | Chỉ xảy ra khi người gọi là agent tầng giữa | G6, cùng uỷ quyền lồng nhau |
+| Hai chỗ mã gộp nghĩa | `openRequests(id)[0]` lặp ở nhiều nơi; `canceled && inline` gộp "chủ dừng" với "dừng cả cây" | G6: một hàm `openRequestOf`, và mã lý do trên kết quả (D28) |
 
 ---
 
