@@ -1,0 +1,9 @@
+{
+  "name": "@tropero/rooms",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Rooms: a configuration directory per agent provider, kept apart from the user's own agent setup.",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": { "@tropero/core": "*" }
+}

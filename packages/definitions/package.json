@@ -1,0 +1,9 @@
+{
+  "name": "@tropero/definitions",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Agent definitions: file format, layering, project trust and translation to launch options.",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": { "@tropero/core": "*", "@tropero/host": "*", "yaml": "^2.8.0" }
+}
