@@ -225,4 +225,9 @@ export const MIGRATIONS: readonly string[] = [
   -- Kích thước context của agent lúc xong, nếu host cho biết.
   ALTER TABLE results ADD COLUMN context_tokens INTEGER;
   `,
+  // 6: một Lead sống lâu có rất nhiều con đã đóng; tìm con còn mở không được quét hết chúng.
+  `
+  DROP INDEX ownership_by_owner;
+  CREATE INDEX ownership_by_owner ON ownership_edges(owner_id, created_at) WHERE closed_at IS NULL;
+  `,
 ];

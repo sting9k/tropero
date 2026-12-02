@@ -1,5 +1,5 @@
 import { isTroperoError, messageMarker, systemClock, wrapMessage, type Clock, type MessageId, type SessionId } from "@tropero/core";
-import { wasProcessed, type HostAdapter, type HostSession, type TranscriptEntry } from "@tropero/host";
+import { neverSent, wasProcessed, type HostAdapter, type HostSession, type TranscriptEntry } from "@tropero/host";
 import type { Ledger, NewMessage, OutboxRow } from "@tropero/ledger";
 
 export interface OutboxDeps {
@@ -186,6 +186,12 @@ export class Outbox {
       if (isTroperoError(error) && (error.category === "target_not_found" || error.category === "invalid_request")) {
         this.ledger.failMessage(message.id, reason);
         return "failed";
+      }
+      // Chưa hề rời tiến trình này (đang mất kết nối): không tính là một lần gửi, nên cả `steer` lẫn `interrupt`
+      // được thử lại khi nối lại, mà không sợ giao hai lần.
+      if (neverSent(error)) {
+        this.ledger.noteDeliveryError(message.id, reason);
+        return "deferred";
       }
       this.ledger.recordAttempt(message.id, { error: reason });
       return "deferred";

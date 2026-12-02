@@ -335,15 +335,19 @@ describe("outbox", () => {
     assert.equal(ledger.getMessage(id)?.state, "confirmed");
   });
 
-  it("does not resend a steer that could not be confirmed", async () => {
+  it("sends a steer that never left this process once the host is back, exactly once", async () => {
     const { host, ledger, runtime, deps, spec } = await setup();
-    const lead = await createTrackedSession(deps, { ...spec, prompt: busy("NEVER", 5_000) }, { role: "lead" });
+    const lead = await createTrackedSession(deps, { ...spec, prompt: busy("BASE", 300) }, { role: "lead" });
     host.simulateDisconnect();
     const id = await runtime.outbox.send({ recipientId: lead.id, kind: "steer", body: "append the word LATE", behavior: "steer" });
+    assert.equal(ledger.getMessage(id)?.attempts, 0, "a call that was blocked before reaching the host is not an attempt");
+    assert.equal(ledger.getMessage(id)?.lastError, "The fake host is disconnected.");
     host.simulateReconnect();
     await runtime.settled();
-    assert.equal(ledger.getMessage(id)?.state, "failed");
-    assert.ok(!(await host.readTranscript(lead.hostSessionId)).some((e) => e.text.includes("LATE")));
+    await runtime.outbox.flush(lead.id);
+    await until(async () => ledger.getMessage(id)?.state === "confirmed" || (await runtime.outbox.flush(lead.id)).confirmed.includes(id), "the steer is confirmed");
+    assert.equal(ledger.getMessage(id)?.attempts, 1);
+    assert.equal((await host.waitForTurn(lead.hostSessionId, 3_000)).lastMessage, "BASE LATE");
   });
 
   it("gives a sent interrupt time to show up before failing it, and never sends it twice", async () => {

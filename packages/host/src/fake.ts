@@ -16,6 +16,7 @@ import type {
   TurnWait,
   WorktreeSpec,
 } from "./adapter.ts";
+import { NEVER_SENT } from "./adapter.ts";
 import { git, uncommittedChanges } from "./git.ts";
 
 export interface FakeHostOptions {
@@ -350,7 +351,7 @@ export class FakeHost implements HostAdapter {
 
   private requireConnected(operation: string): void {
     if (!this.connected) {
-      throw new TroperoError({ category: "host_unavailable", operation, message: "The fake host is disconnected." });
+      throw new TroperoError({ category: "host_unavailable", operation, message: "The fake host is disconnected.", details: NEVER_SENT });
     }
   }
 

@@ -115,6 +115,9 @@ async function readBody(req: http.IncomingMessage): Promise<unknown> {
 
 const megabytes = (bytes: number) => Math.round(bytes / 1024 / 1024);
 
+/** Văn bản của agent đặt vào biến môi trường: bỏ NUL (làm `spawn` ném lỗi) và cắt ngắn, vì môi trường có trần kích thước. */
+const envText = (text: string) => text.replaceAll("\0", "").slice(0, 4_000);
+
 const describeWait = (ms: number) => (ms < 90_000 ? `${Math.round(ms / 1000)}s` : ms < 90 * 60_000 ? `${Math.round(ms / 60_000)}m` : `${Math.round(ms / 3_600_000)}h`);
 
 /**
@@ -198,8 +201,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             TROPERO_EVENT: "question",
             TROPERO_AGENT: question.agent,
             TROPERO_OWNER: question.owner ?? "",
-            TROPERO_TITLE: question.title,
-            TROPERO_QUESTION: question.question,
+            TROPERO_TITLE: envText(question.title),
+            TROPERO_QUESTION: envText(question.question),
             TROPERO_WAITING_SECONDS: String(Math.round(question.waitingMs / 1000)),
           },
         });
@@ -281,7 +284,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
     };
     server.on("request", (req, res) => {
-      const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
+      // Đường dẫn do bên gọi đặt: một URL hỏng (ví dụ `//`) không được làm chết tiến trình.
+      let pathname: string;
+      try {
+        pathname = new URL(req.url ?? "/", "http://localhost").pathname;
+      } catch {
+        return void res.writeHead(400).end();
+      }
       if (pathname === "/mcp") return void mcp(req, res);
       if (pathname.startsWith("/control/")) return void control(req, res, pathname.slice("/control/".length));
       res.writeHead(404).end();

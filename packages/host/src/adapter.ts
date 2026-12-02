@@ -1,4 +1,4 @@
-import type { HostSessionId } from "@tropero/core";
+import { isTroperoError, type HostSessionId } from "@tropero/core";
 
 export type HostSessionStatus = "initializing" | "idle" | "running" | "error" | "closed";
 
@@ -201,6 +201,14 @@ export function finalMessage(entries: TranscriptEntry[]): string {
   let start = entries.length;
   while (start > 0 && entries[start - 1]?.role === "assistant") start--;
   return entries.slice(start).map((entry) => entry.text).join("").trim();
+}
+
+/** `details` của lỗi `host_unavailable` khi lời gọi bị chặn trước lúc gửi bất cứ thứ gì cho host. */
+export const NEVER_SENT = { reachedHost: false } as const;
+
+/** Lỗi này có chắc chắn xảy ra trước khi lời gọi rời tiến trình không. Khi đó thử lại không thể gây tác dụng hai lần. */
+export function neverSent(error: unknown): boolean {
+  return isTroperoError(error) && error.category === "host_unavailable" && (error.details as { reachedHost?: unknown } | null)?.reachedHost === false;
 }
 
 /**

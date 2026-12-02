@@ -4,6 +4,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { TroperoError, asHostSessionId, isTroperoError, sleep, type HostSessionId } from "@tropero/core";
 import {
   AGENT_CAPABILITIES,
+  NEVER_SENT,
   uncommittedChanges,
   type AgentCapability,
   type Delivery,
@@ -572,7 +573,7 @@ export class PaseoHost implements HostAdapter {
 
   private requireClient(operation: string): PaseoClient {
     if (!this.client || !this.connected) {
-      throw new TroperoError({ category: "host_unavailable", operation, message: "Not connected to the Paseo daemon." });
+      throw new TroperoError({ category: "host_unavailable", operation, message: "Not connected to the Paseo daemon.", details: NEVER_SENT });
     }
     return this.client;
   }

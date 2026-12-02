@@ -267,6 +267,8 @@ describe("tropero daemon", () => {
       const info = JSON.parse(readFileSync(path.join(s.home, "daemon.json"), "utf8")) as { port: number };
       const anonymous = await fetch(`http://127.0.0.1:${info.port}/control/status`);
       assert.equal(anonymous.status, 401);
+      // Một đường dẫn không phân tích được thành URL không được làm chết daemon.
+      assert.equal((await fetch(`http://127.0.0.1:${info.port}//`)).status, 400);
       const report = await controlRequest<StatusReport>(s.home, "GET", "status");
       assert.deepEqual(report.host, { name: "fake", version: "0.0.0", connected: true });
       assert.equal(report.pid, daemon.info.pid);

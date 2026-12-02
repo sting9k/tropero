@@ -383,12 +383,17 @@ export class Ledger {
           message: "A transaction callback must be synchronous.",
         });
       }
+      this.db.exec(this.depth === 1 ? "COMMIT" : `RELEASE ${name}`);
       this.depth--;
-      this.db.exec(this.depth === 0 ? "COMMIT" : `RELEASE ${name}`);
       return result;
     } catch (error) {
+      // `depth` chỉ giảm một lần, kể cả khi chính lệnh COMMIT ném lỗi.
       this.depth--;
-      this.db.exec(this.depth === 0 ? "ROLLBACK" : `ROLLBACK TO ${name}; RELEASE ${name}`);
+      try {
+        this.db.exec(this.depth === 0 ? "ROLLBACK" : `ROLLBACK TO ${name}; RELEASE ${name}`);
+      } catch {
+        // Giao dịch đã bị SQLite tự huỷ (ví dụ đĩa đầy): lỗi gốc mới là điều cần báo.
+      }
       throw error;
     }
   }
@@ -560,6 +565,11 @@ export class Ledger {
       result.error ?? null,
       id,
     );
+  }
+
+  /** Ghi lý do một tin chưa gửi đi được, không tính là một lần gửi. */
+  noteDeliveryError(id: MessageId, error: string): void {
+    this.run("UPDATE outbox SET last_error = ? WHERE id = ? AND state IN ('pending', 'sent')", error, id);
   }
 
   /** Xác nhận tin đã tới người nhận. Gọi lại nhiều lần là vô hại. */

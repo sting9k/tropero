@@ -40,6 +40,26 @@ describe("ledger", () => {
     }
   });
 
+  it("stays usable after a commit fails", () => {
+    const ledger = Ledger.open(":memory:");
+    // Giả lập đĩa đầy đúng lúc COMMIT; không có cách nào gây ra lỗi này qua giao diện công khai.
+    const db = (ledger as unknown as { db: { exec(sql: string): void } }).db;
+    const exec = db.exec.bind(db);
+    let failNext = true;
+    db.exec = (sql) => {
+      if (sql === "COMMIT" && failNext) {
+        failNext = false;
+        throw new Error("database or disk is full");
+      }
+      exec(sql);
+    };
+    assert.throws(() => ledger.transaction(() => ledger.setConfig("a", "1")), /disk is full/);
+    assert.equal(ledger.getConfig("a"), null, "the failed transaction left nothing behind");
+    ledger.transaction(() => ledger.setConfig("b", "2"));
+    assert.equal(ledger.getConfig("b"), "2");
+    ledger.close();
+  });
+
   it("rolls back the whole transaction on error, including nested ones", () => {
     const ledger = Ledger.open(":memory:");
     assert.throws(() =>
