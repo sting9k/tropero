@@ -1,0 +1,120 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { isTroperoError } from "@tropero/core";
+import { DONE, TOOLS, busy, definition, quiesce, rosterOf, until, world, type World } from "./world.ts";
+
+const TREE = rosterOf(definition("builder", { agents: ["scout"] }), definition("scout", { capabilities: ["read", "search"] }));
+const tree = () => world({}, { ...TOOLS, rosterFor: () => TREE });
+
+const inboxText = async (w: World) => (await w.leadInbox()).map((entry) => entry.text).join("\n\n");
+const userMessages = (w: World, hostSessionId: Parameters<World["host"]["specOf"]>[0]) => /<user-messages ref="intent:\d+">\n([\s\S]*?)\n<\/user-messages>/.exec(w.host.specOf(hostSessionId)?.prompt ?? "")?.[1];
+
+describe("the user acting from the command line", () => {
+  it("stops an agent with everything it started, tells the owner which agents and where their work is kept, and leaves the owner able to continue it", async () => {
+    const w = await tree();
+    const builder = await w.delegate("builder", "Build", busy("X", 5_000), { writes: ["src"] });
+    const scout = await w.delegate("scout", "Look", busy("Y", 5_000), {}, builder);
+
+    const [done, ...rest] = await w.orchestrator.stopAsUser({ session: "builder-1", reason: "wrong branch" });
+    assert.deepEqual(rest, []);
+    assert.deepEqual([done?.agent, done?.owner, done?.report.stopped, done?.report.ref], ["builder-1", "lead-1", ["scout-1", "builder-1"], "result:builder-1#2"]);
+    for (const agent of [builder, scout]) assert.equal((await w.host.getSession(agent.hostSessionId))?.archived ?? true, true, `${agent.handle} is gone from the host`);
+    assert.deepEqual(
+      w.ledger.resultsOf(builder.id).map((result) => [result.status, result.reason, result.detail]),
+      [["canceled", "stopped", "Stopped by the user from the command line: wrong branch"]],
+    );
+
+    await until(async () => (await inboxText(w)).includes("<user-action"), "the lead is told");
+    const told = await inboxText(w);
+    assert.match(told, /^\[tropero\] 1 action taken by the user about your agents\. No other agents are working for you\.\n/);
+    assert.ok(
+      told.includes(
+        '<user-action agent="builder-1" type="builder" task="Build">\nThe user stopped builder-1 from the command line, giving this reason: wrong branch\nStopped with it, because builder-1 had started them: scout-1.\n' +
+          "What builder-1 had done is kept as result:builder-1#2; read it with read_evidence. No result message will arrive for it.\nContinue or replace builder-1 only if the user asks for that.\n</user-action>",
+      ),
+      told,
+    );
+    assert.match(told, /\nThe user took those actions from the command line, in your place\. They are done: do not repeat or undo them, and plan from the state they leave\./);
+    assert.equal(await w.deliveries("builder-1"), 0, "a stopped agent delivers no result message");
+
+    // Dừng bởi người là một lần dừng sạch: chủ tiếp tục được agent đó nếu người bảo vậy.
+    await w.ok(w.lead, "resume_agent", { ref: "result:builder-1#2", task: busy("Z", 5_000), acceptance: [DONE] });
+    await quiesce(w);
+  });
+
+  it("stops every agent of a lead when the lead is named, keeps the lead, and says so when there is nothing to stop", async () => {
+    const w = await tree();
+    await w.delegate("scout", "One", busy("X", 5_000));
+    await w.delegate("scout", "Two", busy("Y", 5_000));
+    const done = await w.orchestrator.stopAsUser({ session: "lead-1" });
+    assert.deepEqual(done.map((entry) => [entry.agent, entry.owner, entry.report.stopped]), [
+      ["scout-1", "lead-1", ["scout-1"]],
+      ["scout-2", "lead-1", ["scout-2"]],
+    ]);
+    assert.deepEqual(w.ledger.listOpenSessions().map((session) => session.handle), ["lead-1"]);
+    await until(async () => ((await inboxText(w)).match(/<user-action /g) ?? []).length === 2, "the lead is told about both");
+
+    await assert.rejects(w.orchestrator.stopAsUser({ session: "lead-1" }), (error) => isTroperoError(error) && error.message === "lead-1 has no agents at work." && error.nextAction === 'Run "tropero status" to see what is running.');
+    await assert.rejects(w.orchestrator.stopAsUser({ session: "scout-1" }), (error) => isTroperoError(error) && error.message === "scout-1 has ended.");
+    await quiesce(w);
+  });
+
+  it("calls a tool in a session's place through the tool's own checks, tells the session what was done, and the result arrives like any other", async () => {
+    const w = await tree();
+    const refused = await w.orchestrator.callAsUser({ session: "lead-1", tool: "delegate_agent", args: { agent_type: "scout", title: "Map it", task: "x" } });
+    assert.equal(refused.isError, true);
+    assert.match(refused.text, /^"acceptance" is required: a list of at least one entry\./);
+
+    const accepted = await w.orchestrator.callAsUser({ session: "lead-1", tool: "delegate_agent", args: { agent_type: "scout", title: "Map it", task: busy("X", 300), acceptance: [DONE] } });
+    assert.match(accepted.text, /^Accepted: scout-1 \(scout on fake\/model\) is now working on "Map it"\./);
+    const scout = w.ledger.findSessionByHandle("scout-1");
+    assert.equal(w.ledger.ownerOf(scout?.id as never), w.lead.id, "the agent belongs to the session the user acted for");
+
+    const listed = await w.orchestrator.callAsUser({ session: "lead-1", tool: "list_agents", args: {} });
+    assert.match(listed.text, /^1 agent:\n- scout-1 \(scout\) "Map it": working/);
+
+    await until(async () => (await inboxText(w)).includes("<user-action"), "the lead is told");
+    const told = await inboxText(w);
+    assert.match(
+      told,
+      /<user-action agent="scout-1" type="scout" task="Map it">\nCalled delegate_agent in your place\.\nagent_type: scout\ntitle: Map it\ntask: \[\[sleep:300\]\] Reply with exactly X and nothing else\.\nacceptance: \["The task is done\."\]\n\nWhat tropero answered:\nAccepted: scout-1 /,
+    );
+    assert.equal((told.match(/<user-action /g) ?? []).length, 1, "reading the list of agents is not reported");
+
+    await w.report(scout as never, "MAPPED");
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the result reaches the lead");
+
+    // Tool của agent là lời của chính agent; người không nói thay nó được.
+    const builder = await w.delegate("builder", "Build", busy("Y", 5_000));
+    await assert.rejects(
+      w.orchestrator.callAsUser({ session: builder.handle as string, tool: "report_result", args: {} }),
+      (error) => isTroperoError(error) && error.message === '"report_result" is not a tool that can be called for builder-1.' && /^Use one of: read_evidence, delegate_agent, /.test(error.nextAction ?? ""),
+    );
+    await assert.rejects(w.orchestrator.callAsUser({ session: "nobody-9", tool: "list_agents", args: {} }), (error) => isTroperoError(error) && error.message === 'No session is called "nobody-9".');
+    await quiesce(w);
+  });
+
+  it("adds what the user typed at the command line to the words that later agents receive, in order, without repeating the chat", async () => {
+    const w = await tree();
+    await w.say("Keep the public API stable.");
+    const task = busy("X", 5_000);
+    await w.orchestrator.callAsUser({ session: "lead-1", tool: "delegate_agent", args: { agent_type: "scout", title: "First", task, acceptance: [DONE] } });
+    const first = w.ledger.findSessionByHandle("scout-1");
+    assert.equal(userMessages(w, first?.hostSessionId as never), "Keep the public API stable.", "its own task is not repeated above it as the user's words");
+
+    await w.ok(first as never, "await_owner", { question: "Tabs or spaces?" });
+    await w.orchestrator.answerAsUser({ agent: "scout-1", answer: "Use spaces." });
+    await w.say("Also update the changelog.");
+    const second = await w.delegate("scout", "Second", busy("Y", 5_000));
+    assert.equal(
+      userMessages(w, second.hostSessionId),
+      [
+        "[message 1 of 4]\nKeep the public API stable.",
+        `[message 2 of 4, typed at the command line as a task for scout-1]\n${task}`,
+        "[message 3 of 4, typed at the command line as an answer to a question from scout-1]\nUse spaces.",
+        "[message 4 of 4]\nAlso update the changelog.",
+      ].join("\n\n"),
+    );
+    await quiesce(w);
+  });
+});

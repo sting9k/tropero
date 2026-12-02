@@ -17,6 +17,8 @@ Commands:
   status [--json]                      Show the daemon and every tree of agents: who is doing what, for how long, at what cost
   stats [<session>] [--json]           Show what each tree used (turns, tokens), agents that have finished included
   intent <session>                     Print the user's words as the agents in that session's tree receive them
+  call <session> <tool> [json]         Call one of a session's tools in its place, for example to delegate or steer; the session is told
+  stop <session> [reason...]           Stop an agent and every agent it started; with a Lead's name, stop all of its agents
   questions [--json]                   List the questions agents are waiting on
   answer <agent> <text...>             Answer an agent's question yourself, in place of its owner
   room [--json]                        Show the rooms: the agent configuration tropero's agents run with
@@ -386,6 +388,44 @@ async function answer(args: Parsed, io: CliIo): Promise<number> {
   return 0;
 }
 
+/** `tropero call lead-1 delegate_agent '{"agent_type":"scout",…}'`: gọi một tool của chủ thay cho phiên đó. */
+async function call(args: Parsed, io: CliIo): Promise<number> {
+  const { controlRequest } = await import("./daemon.ts");
+  const [, session, tool, ...rest] = args.positional;
+  if (!session || !tool) throw new Error(`call needs a session and a tool, for example: tropero call lead-1 list_agents, or tropero call lead-1 steer_agent '{"agent":"scout-1","message":"Skip the tests."}'`);
+  let parsed: unknown = {};
+  if (rest.length > 0) {
+    try {
+      parsed = JSON.parse(rest.join(" "));
+    } catch (error) {
+      throw new Error(`the arguments of ${tool} must be one JSON object, for example '{"agent":"scout-1"}': ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  const result = await controlRequest<{ text: string; isError?: boolean }>(troperoHome(), "POST", "call", { session, tool, args: parsed });
+  (result.isError ? io.err : io.out)(result.text);
+  return result.isError ? 1 : 0;
+}
+
+/** `tropero stop builder-1 wrong branch`: dừng một agent cùng cây con của nó; tên một Lead thì dừng mọi agent của Lead đó. */
+async function stop(args: Parsed, io: CliIo): Promise<number> {
+  const { controlRequest } = await import("./daemon.ts");
+  const session = args.positional[1];
+  if (!session) throw new Error("stop needs a session, for example: tropero stop builder-1");
+  const reason = args.positional.slice(2).join(" ");
+  const { stopped } = await controlRequest<{ stopped: Awaited<ReturnType<import("@tropero/orchestrator").Orchestrator["stopAsUser"]>> }>(troperoHome(), "POST", "stop", { session, reason });
+  let left = 0;
+  for (const { agent, report } of stopped) {
+    for (const handle of report.stopped) io.out(`stopped ${handle}${handle === agent ? (report.ref ? ` (what it had done is kept as ${report.ref})` : "") : ` (started under ${agent})`}`);
+    for (const failure of report.failed) io.err(`could not stop ${failure.handle}: ${failure.reason}`);
+    for (const handle of report.kept) io.err(`left ${handle} running: an agent below it could not be stopped`);
+    left += report.failed.length + report.kept.length;
+  }
+  const owners = [...new Set(stopped.flatMap((entry) => (entry.owner && entry.report.stopped.length > 0 ? [entry.owner] : [])))];
+  if (owners.length > 0) io.out(`${owners.join(", ")} ${owners.length === 1 ? "is" : "are"} told what you stopped.`);
+  if (left > 0) io.err('Some agents are still running. Run "tropero stop" again in a moment.');
+  return left > 0 ? 1 : 0;
+}
+
 const LOGIN_LABEL = { room: "its own", shared: "this machine's", missing: "none" } as const;
 
 /** `tropero room`: liệt kê room. `tropero room login pi zai`: chạy lệnh đăng nhập của chính agent trong room. */
@@ -471,6 +511,10 @@ export function run(argv: string[], io: CliIo): number | Promise<number> {
         return status(args, io).catch(fail);
       case "stats":
         return stats(args, io).catch(fail);
+      case "call":
+        return call(args, io).catch(fail);
+      case "stop":
+        return stop(args, io).catch(fail);
       case "intent":
         return intent(args, io).catch(fail);
       case "config":

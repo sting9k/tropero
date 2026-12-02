@@ -182,15 +182,45 @@ describe("tropero daemon", () => {
       const agent = await s.mcpFor(hostSessionId);
       await s.report(agent, hostSessionId, "Renamed.");
       await until(async () => !(await s.cli("status")).out.includes("generalist-1"), "the agent is cleaned up");
+      // Lượt Lead đọc kết quả có thể còn đang chạy: tổng số lượt là 2 hoặc 3.
       const stats = (await s.cli("stats", "lead-1")).out;
       assert.match(stats, /^lead-1 in \S+\nSESSION\s+STATE\s+TURNS\s+TOKENS\s+CACHE READ\s+TOOLS\/TURN\s+MODEL\s+DEFINITION\n/);
       assert.match(stats, /\n {2}generalist-1\s+closed\s+1\s+1\.5k\s+0\s+-\s+fake\/model\s+generalist@[0-9a-f]{12}\n/, "a finished agent is still counted");
-      assert.match(stats, /\ntotal\s+3\s+3\.0k\s+0\nReminders to report: 0\. Reports refused: 0\. Alerts: 0\. Tasks stopped at a limit: 0\. Assignments sent again after a context compaction: 0\.\n/);
+      assert.match(stats, /\ntotal\s+[23]\s+3\.0k\s+0\nReminders to report: 0\. Reports refused: 0\. Alerts: 0\. Tasks stopped at a limit: 0\. Assignments sent again after a context compaction: 0\.\n/);
 
       const unknown = await s.cli("stats", "nobody-9");
       assert.deepEqual([unknown.code, unknown.err], [1, 'error: No session is called "nobody-9".\nRun "tropero status" to see the sessions.']);
       await agent.close();
       await lead.close();
+      assert.deepEqual(s.log.filter((line) => line.startsWith("error")), []);
+    } finally {
+      await s.cleanup();
+    }
+  });
+
+  it("lets the user act in a lead's place from the CLI: call one of its tools, then stop what was started", async () => {
+    const s = await sandbox();
+    try {
+      await s.start();
+      await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
+      // Lời giao được chép vào tin báo cho Lead, nên Lead giả cũng đọc chỉ thị `[[sleep:…]]` trong đó: giữ nó ngắn.
+      const task = { agent_type: "generalist", title: "Rename the module", task: "[[sleep:1200]] Rename it.", acceptance: ["The task is done."] };
+      const called = await s.cli("call", "lead-1", "delegate_agent", JSON.stringify(task));
+      assert.equal(called.code, 0, called.err);
+      assert.match(called.out, /^Accepted: generalist-1 \(generalist on fake\/model\) is now working on "Rename the module"\./);
+      assert.match((await s.cli("call", "lead-1", "list_agents")).out, /^1 agent:\n- generalist-1 \(generalist\) "Rename the module": working/);
+
+      const refused = await s.cli("call", "lead-1", "steer_agent", '{"agent":"nobody-9","message":"Faster."}');
+      assert.deepEqual([refused.code, refused.out, refused.err.split("\n")[0]], [1, "", 'You have no agent named "nobody-9".']);
+      const garbled = await s.cli("call", "lead-1", "steer_agent", "{agent:");
+      assert.equal(garbled.code, 1);
+      assert.match(garbled.err, /^error: the arguments of steer_agent must be one JSON object, for example '\{"agent":"scout-1"\}': /);
+
+      const stopped = await s.cli("stop", "lead-1", "wrong", "branch");
+      assert.deepEqual([stopped.code, stopped.out], [0, "stopped generalist-1 (what it had done is kept as result:generalist-1#1)\nlead-1 is told what you stopped."]);
+      await until(async () => (await s.received("fake_1")).some((text) => text.includes("The user stopped generalist-1 from the command line, giving this reason: wrong branch")), "the lead is told why");
+      const nothing = await s.cli("stop", "lead-1");
+      assert.deepEqual([nothing.code, nothing.err], [1, 'error: lead-1 has no agents at work.\nRun "tropero status" to see what is running.']);
       assert.deepEqual(s.log.filter((line) => line.startsWith("error")), []);
     } finally {
       await s.cleanup();

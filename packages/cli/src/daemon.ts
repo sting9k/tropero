@@ -278,6 +278,24 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           log(`the user answered the question of ${answered.handle}`);
           return send(200, answered);
         }
+        if (req.method === "POST" && route === "call") {
+          const body = (await readBody(req)) as { session?: unknown; tool?: unknown; args?: unknown };
+          if (typeof body.session !== "string" || typeof body.tool !== "string") {
+            throw new TroperoError({ category: "invalid_request", operation: "control.call", message: '"session" and "tool" are required.' });
+          }
+          const result = await orchestrator.callAsUser({ session: body.session, tool: body.tool, args: body.args ?? {} });
+          log(`the user called ${body.tool} for ${body.session}${result.isError ? " (refused)" : ""}`);
+          return send(200, result);
+        }
+        if (req.method === "POST" && route === "stop") {
+          const body = (await readBody(req)) as { session?: unknown; reason?: unknown };
+          if (typeof body.session !== "string") {
+            throw new TroperoError({ category: "invalid_request", operation: "control.stop", message: '"session" is required.' });
+          }
+          const stopped = await orchestrator.stopAsUser({ session: body.session, ...(typeof body.reason === "string" && body.reason.trim() !== "" ? { reason: body.reason.trim() } : {}) });
+          log(`the user stopped ${stopped.flatMap((entry) => entry.report.stopped).join(", ") || "nothing"} (asked for ${body.session})`);
+          return send(200, { stopped });
+        }
         return send(404, { error: { message: `No such control route: ${req.method} ${route}.` } });
       } catch (error) {
         const failure = toTroperoError(error, `control.${route}`);

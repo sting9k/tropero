@@ -90,6 +90,19 @@ export const STOP_AGENT = "stop_agent";
 const STOP_RECOVERY_WINDOW_MS = 10 * 60_000;
 /** Các tool agent dùng để nói về nhiệm vụ đang làm của chính nó. */
 const WORKER_TOOLS = new Set(["report_result", "await_owner", "notify_owner", "attach_handoff"]);
+/**
+ * Tool của chủ làm thay đổi cây, và phần lời mà người gõ khi gọi nó từ dòng lệnh: tham số nào, và lời đó là gì đối với agent được nhắc tới.
+ * Tool không có ở đây chỉ đọc: gọi thay thì không ai cần được báo.
+ */
+const TYPED_AS: Record<string, { field: string; what: string } | null> = {
+  delegate_agent: { field: "task", what: "a task for" },
+  interrupt_agent: { field: "task", what: "a new task for" },
+  resume_agent: { field: "task", what: "a further task for" },
+  steer_agent: { field: "message", what: "an instruction to" },
+  reply_agent: { field: "answer", what: "an answer to a question from" },
+  // Lý do dừng không phải lời dặn cho agent nào.
+  stop_agent: null,
+};
 /** Độ dài tối đa của một dòng khi đọc báo cáo theo trang. */
 const EVIDENCE_LINE_CHARS = 4_000;
 const RESULT_REF = /^result:([A-Za-z0-9_-]+)#(\d+)$/;
@@ -449,14 +462,22 @@ const configHash = (spec: { systemPrompt?: string; thinking?: string | null; cap
     .digest("hex")
     .slice(0, 12);
 
-const parseIntent = (row: IntentRow) => JSON.parse(row.body) as { messages: string[]; dropped: number };
+/**
+ * Một lời của người trong bản ghi của cây: tin nhắn cho phiên gốc (chuỗi trần), hoặc lời gõ ở dòng lệnh kèm việc nó được gõ để làm,
+ * ví dụ `{ text: "Use spaces.", via: "an answer to a question from scout-1" }`. `via` do tropero viết, không chứa chữ nào của agent.
+ */
+type Said = string | { text: string; via: string };
+const saidText = (entry: Said) => (typeof entry === "string" ? entry : entry.text);
+const withText = (entry: Said, text: string): Said => (typeof entry === "string" ? text : { ...entry, text });
+const parseIntent = (row: IntentRow) => JSON.parse(row.body) as { messages: Said[]; dropped: number };
 
 /** In các tin từ vị trí `from`. Nhiều tin thì mỗi tin mang số thứ tự trong cả chuỗi, ví dụ `[message 2 of 3]`. */
-function renderIntent(messages: string[], from = 0): string {
-  if (messages.length === 1) return messages[0] as string;
+function renderIntent(messages: Said[], from = 0): string {
+  const only = messages[0];
+  if (messages.length === 1 && typeof only === "string") return only;
   return messages
     .slice(from)
-    .map((text, index) => `[message ${from + index + 1} of ${messages.length}]\n${text}`)
+    .map((entry, index) => `[message ${from + index + 1} of ${messages.length}${typeof entry === "string" ? "" : `, typed at the command line as ${entry.via}`}]\n${saidText(entry)}`)
     .join("\n\n");
 }
 
@@ -1071,7 +1092,105 @@ export class Orchestrator implements ToolSurface {
     }
     const owner = this.ledger.getSession(question.ownerId);
     await this.deliverAnswer(question, target, { ownerHandle: owner?.handle ?? "your owner", answer: input.answer, by: "human" }, operation);
+    await this.noteTyped(target.id, input.answer, `an answer to a question from ${input.agent}`);
     return { handle: input.agent, owner: owner?.handle ?? null };
+  }
+
+  /**
+   * Người gọi một tool của chủ thay cho một phiên, từ dòng lệnh (D33): giao việc, trả lời, chỉ dẫn, đổi việc, tiếp tục, dừng, xem.
+   * Lời gọi qua đúng các bước kiểm của tool đó. Việc làm thay đổi cây thì phiên được báo trong tin `[tropero]` kế tiếp, mang nhãn
+   * là hành động của người, và lời người gõ đi vào bản ghi lời của cây.
+   */
+  async callAsUser(input: { session: string; tool: string; args: unknown }): Promise<ToolResult> {
+    const operation = "orchestrator.callAsUser";
+    const session = this.requireNamed(input.session, operation);
+    // Tool của agent (báo cáo, hỏi chủ, ghi chú) là lời của chính agent: không ai nói thay nó được.
+    const offered = this.toolsOf(this.identityOf(session), this.openAgents(session.id).length > 0)
+      .map((tool) => tool.name)
+      .filter((name) => !WORKER_TOOLS.has(name));
+    if (!offered.includes(input.tool)) {
+      throw new TroperoError({
+        category: "invalid_request",
+        operation,
+        message: offered.length > 0 ? `"${input.tool}" is not a tool that can be called for ${input.session}.` : `${input.session} has no tools that can be called in its place.`,
+        nextAction: offered.length > 0 ? `Use one of: ${offered.join(", ")}.` : 'Name the session that owns the agents; "tropero status" shows it.',
+      });
+    }
+    let result: ToolResult;
+    try {
+      result = await this.run(session, input.tool, input.args);
+    } catch (error) {
+      if (!isTroperoError(error)) this.options.onError?.(error);
+      return { isError: true, text: describeError(error) };
+    }
+    if (result.isError || !(input.tool in TYPED_AS)) return result;
+
+    const args = (typeof input.args === "object" && input.args !== null ? input.args : {}) as Record<string, unknown>;
+    const handle = /^Accepted: (\S+)/.exec(result.text)?.[1] ?? (typeof args.agent === "string" ? args.agent : RESULT_REF.exec(String(args.ref ?? ""))?.[1]);
+    const agent = handle ? this.ledger.findSessionByHandle(handle) : null;
+    const request = agent ? this.ledger.latestRequestFor(agent.id) : null;
+    if (agent && request) {
+      const given = Object.entries(args).map(([name, value]) => `${name}: ${typeof value === "string" ? value : JSON.stringify(value)}`);
+      this.ledger.insertNotice({ kind: "operator", sessionId: agent.id, ownerId: session.id, requestId: request.id, body: [`Called ${input.tool} in your place.`, ...given, "", "What tropero answered:", result.text].join("\n") });
+      this.touch(session.id);
+    }
+    const via = TYPED_AS[input.tool];
+    const typed = via ? args[via.field] : null;
+    if (via && typeof typed === "string") await this.noteTyped(session.id, typed, `${via.what} ${handle ?? "an agent"}`);
+    return result;
+  }
+
+  /**
+   * Người dừng một agent cùng mọi agent nó đã giao, từ dòng lệnh; tên một phiên gốc thì dừng mọi agent của phiên đó (D33).
+   * Chủ của từng agent bị dừng được báo: dừng những ai, và tham chiếu tới phần đã làm.
+   */
+  async stopAsUser(input: { session: string; reason?: string }): Promise<Array<{ agent: string; owner: string | null; report: StopReport }>> {
+    const operation = "orchestrator.stopAsUser";
+    const named = this.requireNamed(input.session, operation);
+    const detail = `Stopped by the user from the command line${input.reason ? `: ${input.reason}` : "."}`;
+    const targets = named.role === "agent" ? [named] : this.ledger.childrenOf(named.id).flatMap((id) => this.ledger.getSession(id) ?? []).filter((child) => this.ledger.openRequestOf(child.id));
+    if (targets.length === 0) {
+      throw new TroperoError({ category: "invalid_request", operation, message: `${input.session} has no agents at work.`, nextAction: 'Run "tropero status" to see what is running.' });
+    }
+    const done: Array<{ agent: string; owner: string | null; report: StopReport }> = [];
+    for (const target of targets) {
+      const agent = target.handle ?? target.id;
+      const report = await this.stopOpenTask(target, detail, operation);
+      const owner = this.ledger.getSession(this.ledger.everOwnerOf(target.id) ?? target.id);
+      const request = this.ledger.latestRequestFor(target.id);
+      if (owner && owner.id !== target.id && owner.closedAt === null && request) {
+        const others = report.stopped.filter((handle) => handle !== agent);
+        // Người dừng có chủ ý: tin này không gợi ý chủ tiếp tục agent đó, chỉ nói phần đã làm nằm ở đâu.
+        const body = report.stopped.includes(agent)
+          ? [
+              `The user stopped ${agent} from the command line${input.reason ? `, giving this reason: ${input.reason}` : "."}`,
+              others.length > 0 ? `Stopped with it, because ${agent} had started them: ${others.join(", ")}.` : "",
+              report.ref ? `What ${agent} had done is kept as ${report.ref}; read it with read_evidence. No result message will arrive for it.` : "No result message will arrive for it.",
+              `Continue or replace ${agent} only if the user asks for that.`,
+            ]
+              .filter(Boolean)
+              .join("\n")
+          : `The user tried to stop ${agent} from the command line, and it could not be stopped.\n${describeStop(agent, report, this.limits.entryMaxChars).text}`;
+        this.ledger.insertNotice({ kind: "operator", sessionId: target.id, ownerId: owner.id, requestId: request.id, body });
+        this.touch(owner.id);
+      }
+      done.push({ agent, owner: owner && owner.id !== target.id ? owner.handle : null, report });
+    }
+    return done;
+  }
+
+  /** Một phiên còn mở, theo tên người gõ ở dòng lệnh. */
+  private requireNamed(handle: string, operation: string): SessionRow {
+    const session = this.ledger.findSessionByHandle(handle);
+    if (!session || session.closedAt !== null) {
+      throw new TroperoError({
+        category: "target_not_found",
+        operation,
+        message: session ? `${handle} has ended.` : `No session is called "${handle}".`,
+        nextAction: 'Run "tropero status" to see the sessions.',
+      });
+    }
+    return session;
   }
 
   /** Mọi câu hỏi và cảnh báo đang mở, cũ trước. */
@@ -1215,8 +1334,12 @@ export class Orchestrator implements ToolSurface {
     const operation = "orchestrator.stopAgent";
     const caller = this.requireCaller(callerId, operation);
     const target = this.resolveAgent(caller, input.agent, operation);
+    return this.stopOpenTask(target, `Stopped by ${caller.handle ?? "its owner"}${input.reason ? `: ${input.reason}` : "."}`, operation);
+  }
+
+  /** Dừng một agent đang có nhiệm vụ mở, cùng cây con của nó. `detail` nói ai dừng và vì sao; nó đi vào kết quả `canceled` của agent. */
+  private stopOpenTask(target: SessionRow, detail: string, operation: string): Promise<StopReport> {
     this.requireOpenTask(target, operation);
-    const detail = `Stopped by ${caller.handle ?? "its owner"}${input.reason ? `: ${input.reason}` : "."}`;
     // Chạy nối đuôi với vòng xử lý nền, để việc ghi kết quả không chen vào giữa lúc đang dừng.
     return this.exclusive(async () => {
       // Trong lúc chờ tới lượt, vòng xử lý nền có thể đã ghi kết quả: khi đó agent đã xong, không còn gì để dừng.
@@ -2664,31 +2787,43 @@ export class Orchestrator implements ToolSurface {
    * Lời của người mà một lần giao của `caller` phục vụ (D24). Phiên gốc: chép từ transcript của chính nó, nối vào bản đã ghi lần trước,
    * để tin cũ không mất khi transcript dài quá tầm đọc. Agent: chuyển tiếp đúng bản mà nhiệm vụ của nó đang mang, không tự chép gì.
    */
-  private async intentFor(caller: SessionRow, own: RequestRow | null): Promise<IntentRow | null> {
+  private async intentFor(caller: SessionRow, own: RequestRow | null, typed: Said | null = null): Promise<IntentRow | null> {
     if (this.limits.intentMaxChars <= 0) return null;
     if (own) return own.intentId === null ? null : this.ledger.getIntent(own.intentId);
     const latest = this.ledger.latestIntent(caller.id);
-    let transcript: TranscriptEntry[];
+    let transcript: TranscriptEntry[] = [];
     try {
       transcript = await this.host.readTranscript(caller.hostSessionId, { limit: this.transcriptLimit });
     } catch (error) {
       // Mất host thì không đọc được gì mới; lời đổi việc và lời tiếp tục vẫn xếp hàng được, với bản đã ghi lần trước.
-      if (isTroperoError(error) && error.category === "host_unavailable") return latest;
-      throw error;
+      if (!(isTroperoError(error) && error.category === "host_unavailable")) throw error;
+      if (!typed) return latest;
     }
     // Mọi tin `user` không do tropero hay một agent khác gửi là lời của người.
     const said = transcript
       .filter((entry) => entry.role === "user" && !entry.viaAgent && entry.text.trim() !== "" && !entry.text.startsWith(SYSTEM_PREFIX) && !TROPERO_MARK.test(entry.text))
       .map((entry) => entry.text.trim());
     const before = latest ? parseIntent(latest) : { messages: [], dropped: 0 };
-    const all = [...before.messages, ...said.slice(newFrom(before.messages, said))];
+    // Chỉ tin nhắn mới so được với transcript: lời gõ ở dòng lệnh không nằm trong đó.
+    const chat = before.messages.filter((entry) => typeof entry === "string");
+    const all: Said[] = [...before.messages, ...said.slice(newFrom(chat, said)), ...(typed ? [typed] : [])];
     if (all.length === 0) return null;
     let size = 0;
     let from = all.length;
-    while (from > 0 && size + (all[from - 1] as string).length <= this.limits.intentStoreChars) size += (all[--from] as string).length;
+    while (from > 0 && size + saidText(all[from - 1] as Said).length <= this.limits.intentStoreChars) size += saidText(all[--from] as Said).length;
     // Tin mới nhất luôn được giữ, kể cả khi một mình nó đã quá trần.
-    const kept = from === all.length ? [truncateMiddle(all.at(-1) as string, this.limits.intentStoreChars)] : all.slice(from);
+    const last = all.at(-1) as Said;
+    const kept = from === all.length ? [withText(last, truncateMiddle(saidText(last), this.limits.intentStoreChars))] : all.slice(from);
     return this.ledger.recordIntent(caller.id, JSON.stringify({ messages: kept, dropped: before.dropped + all.length - kept.length }));
+  }
+
+  /**
+   * Lời người gõ ở dòng lệnh đi vào bản ghi lời của cây (B16): agent được giao sau đó thấy nó cùng với lời người nhắn cho phiên gốc.
+   * `via` nói lời đó được gõ để làm gì, ví dụ `an answer to a question from scout-1`.
+   */
+  private async noteTyped(sessionId: SessionId, text: string, via: string): Promise<void> {
+    const root = this.ledger.getSession(this.rootOf(sessionId));
+    if (root && root.closedAt === null && text.trim() !== "") await this.intentFor(root, null, { text: text.trim(), via });
   }
 
   /**
@@ -2711,9 +2846,10 @@ export class Orchestrator implements ToolSurface {
     const { messages, dropped } = parseIntent(row);
     let size = 0;
     let from = messages.length;
-    while (from > 0 && size + (messages[from - 1] as string).length <= this.limits.intentMaxChars) size += (messages[--from] as string).length;
+    while (from > 0 && size + saidText(messages[from - 1] as Said).length <= this.limits.intentMaxChars) size += saidText(messages[--from] as Said).length;
     const fits = from < messages.length;
-    const text = fits ? renderIntent(messages, from) : renderIntent([...messages.slice(0, -1), truncateMiddle(messages.at(-1) ?? "", this.limits.intentMaxChars)], messages.length - 1);
+    const last = messages.at(-1) ?? "";
+    const text = fits ? renderIntent(messages, from) : renderIntent([...messages.slice(0, -1), withText(last, truncateMiddle(saidText(last), this.limits.intentMaxChars))], messages.length - 1);
     return { ref: `intent:${row.id}`, to: this.ledger.getSession(row.sessionId)?.handle ?? "the lead", text, shortened: dropped > 0 || from > 0 || !fits };
   }
 
