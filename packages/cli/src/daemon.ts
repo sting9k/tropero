@@ -5,9 +5,9 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { TroperoError, toTroperoError } from "@tropero/core";
-import { loadRoster, resolveRosterDirs } from "@tropero/definitions";
+import { installPlaybooks, loadRoster, resolveRosterDirs } from "@tropero/definitions";
 import type { HostAdapter } from "@tropero/host";
-import { Ledger } from "@tropero/ledger";
+import { Ledger, type LeadMode } from "@tropero/ledger";
 import { createMcpHandler } from "@tropero/mcp";
 import { Orchestrator, type InboxItem, type OrchestratorOptions, type TreeView } from "@tropero/orchestrator";
 import { Rooms } from "@tropero/rooms";
@@ -171,7 +171,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const rooms = options.rooms === false ? null : (options.rooms ?? new Rooms({ home: options.home }));
     if (!rooms) log("rooms are off: agents run with this machine's own agent configuration");
     for (const room of (await rooms?.all()) ?? []) {
-      log(`room ${room.provider}: ${room.dir} (login: ${room.login})`);
+      // Playbook (D37) là skill của tropero trong room: ghi lại ở mỗi lần khởi động, để bản đi kèm mã luôn là bản agent nạp.
+      const playbooks = installPlaybooks(path.join(room.dir, "skills"), { modelOverrides: false });
+      log(`room ${room.provider}: ${room.dir} (login: ${room.login}; playbooks: ${playbooks.join(", ")})`);
       if (room.login === "missing") for (const note of room.notes) log(`warning: ${note}`);
     }
 
@@ -268,18 +270,20 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           return send(200, raised);
         }
         if (req.method === "POST" && route === "lead") {
-          const body = (await readBody(req)) as { provider?: unknown; cwd?: unknown; prompt?: unknown; title?: unknown };
+          const body = (await readBody(req)) as { provider?: unknown; cwd?: unknown; prompt?: unknown; title?: unknown; mode?: unknown };
           if (typeof body.provider !== "string" || typeof body.cwd !== "string") {
             throw new TroperoError({ category: "invalid_request", operation: "control.lead", message: '"provider" and "cwd" are required.' });
           }
           const lead = await orchestrator.createLead({
             provider: body.provider,
             cwd: body.cwd,
+            // Giá trị lạ do `createLead` từ chối.
+            ...(body.mode !== undefined ? { mode: body.mode as LeadMode } : {}),
             ...(typeof body.prompt === "string" && body.prompt !== "" ? { prompt: body.prompt } : {}),
             ...(typeof body.title === "string" && body.title !== "" ? { title: body.title } : {}),
           });
-          log(`lead ${lead.handle} created on ${lead.provider} (${lead.hostSessionId})`);
-          return send(200, { handle: lead.handle, id: lead.id, hostSessionId: lead.hostSessionId, provider: lead.provider, cwd: lead.cwd });
+          log(`lead ${lead.handle} created on ${lead.provider} in ${lead.mode} mode (${lead.hostSessionId})`);
+          return send(200, { handle: lead.handle, id: lead.id, hostSessionId: lead.hostSessionId, provider: lead.provider, cwd: lead.cwd, mode: lead.mode });
         }
         if (req.method === "POST" && route === "answer") {
           const body = (await readBody(req)) as { agent?: unknown; answer?: unknown };

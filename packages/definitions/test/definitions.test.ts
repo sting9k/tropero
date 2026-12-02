@@ -128,7 +128,7 @@ describe("roster layering", () => {
       w.write(w.dir("bundled"), "open.md", definition("name: open"));
       w.write(w.dir("global"), "open.md", definition("name: open\ncapabilities: [-edit, -shell]", ""));
       const roster = loadRoster({ bundled: w.dir("bundled"), global: w.dir("global") });
-      assert.deepEqual(roster.definitions.get("open")?.capabilities, ["read", "search", "web"]);
+      assert.deepEqual(roster.definitions.get("open")?.capabilities, ["read", "search", "web", "skills"]);
       assert.equal(loadRoster({ bundled: w.dir("bundled") }).definitions.get("open")?.capabilities, null);
     } finally {
       w.cleanup();

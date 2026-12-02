@@ -69,6 +69,7 @@ const CLAUDE_TOOLS: Record<AgentCapability, string[]> = {
   edit: ["Edit", "Write", "NotebookEdit"],
   shell: ["Bash", "TaskStop"],
   web: ["WebFetch", "WebSearch"],
+  skills: ["Skill"],
 };
 /** Luôn có: Claude cần `ToolSearch` để nạp tool MCP bị hoãn. */
 const CLAUDE_ALWAYS = ["ToolSearch"];

@@ -8,8 +8,8 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 
 ## Đang đứng ở đâu
 
-- **Đang làm:** G7. Xong mã và ca kiểm host giả cho hạng mục 1 (file cấu hình), 2 (usage theo phiên và theo cây, `tropero stats`, sổ cái bản 9), 3 (`tropero status` dạng cây, `tropero intent`), 4 (`tropero call`, `tropero stop`, lời gõ ở CLI vào bản ghi lời), 5 (`tropero inbox`, bỏ `tropero questions`), 6 (trần token theo cây, `tropero budget`). Hạng mục 7 và 11 xong một nửa: đã có ca kiểm giữ trần bề mặt tool và năm playbook cùng hàm cài; còn thiếu việc cài vào room lúc daemon khởi động và phần của ghi đè model. 267 ca host giả xanh.
-- **Bước kế tiếp:** hạng mục 8 (chế độ Lead, nhóm tool `skills`) cùng phần còn lại của 11 (cài playbook vào room) → 9 (phiên kế nhiệm; thêm loại mục `renew` vào `InboxItem`) → 10 (D40) → 12 (ghi đè model) → 13 (đo sandbox) → 14 (nợ trên Paseo thật, bộ kiểm thật dùng `tropero call`; thêm ca cây chạm trần trên Paseo thật) → làm lại README cho trọn các lệnh của G7 → ca chạy dài giả lập → hai lượt review độc lập → khối trạng thái.
+- **Đang làm:** G7. Xong mã và ca kiểm host giả cho hạng mục 1 (file cấu hình), 2 (usage theo phiên và theo cây, `tropero stats`, sổ cái bản 9), 3 (`tropero status` dạng cây, `tropero intent`), 4 (`tropero call`, `tropero stop`, lời gõ ở CLI vào bản ghi lời), 5 (`tropero inbox`), 6 (trần token theo cây, `tropero budget`), 8 (chế độ Lead `flexible`/`orchestrate`, `tropero lead --mode`, khoá `lead.mode`, nhóm tool `skills`). Hạng mục 7 và 11 còn phần của ghi đè model: ba playbook không cần ghi đè model đã được daemon cài vào room lúc khởi động; hai playbook còn lại và ca kiểm bề mặt cho chúng đi cùng hạng mục 12. 270 ca host giả xanh.
+- **Bước kế tiếp:** 9 (phiên kế nhiệm; thêm loại mục `renew` vào `InboxItem`) → 10 (D40) → 12 (ghi đè model; nối `modelOverrides` của `installPlaybooks`) → 13 (đo sandbox) → 14 (nợ trên Paseo thật, bộ kiểm thật dùng `tropero call`; ca cây chạm trần; Lead `orchestrate` trên Claude thật không có tool sửa và bị từ chối trên Pi; Lead nạp playbook bằng `Skill`; agent không giao việc có tự nạp playbook không) → làm lại README cho trọn các lệnh của G7 → ca chạy dài giả lập → hai lượt review độc lập → khối trạng thái.
 - **G6 đã đóng**: khối trạng thái kèm số đo nằm ở mục G6 của ROADMAP.
 - **Daemon Paseo thử** (`.g0/home`, cổng 6790): bật khi chạy các bộ kiểm thật (`scratchpad/real/run.sh` trong phiên làm việc, hoặc lệnh ở mục 5 của ROADMAP); tắt khi không dùng.
 - **Chạy bộ kiểm thật trên đúng một commit**: dùng một `git worktree` riêng trỏ vào commit đó, để cây làm việc chính vẫn sửa được trong lúc bộ kiểm chạy.
@@ -20,7 +20,7 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 | --- | --- | --- | --- |
 | G5 | Bằng chứng và tiếp tục | Xong | 184 ca host giả, 40 ca Paseo thật (chạy lại sau khi sửa lỗi review). Review độc lập: 10 lỗi đã sửa, phần còn lại ghi ở mục 8 của ROADMAP |
 | G6 | Uỷ quyền lồng nhau và sức khoẻ | Xong | 235 ca host giả, 49 ca Paseo thật (chạy lại sau khi sửa lỗi review). Thiết kế: D22–D29, D42, D43. Hai lượt review độc lập: 17 phát hiện về logic, 25 về câu chữ |
-| G7 | Chế độ Lead và giao diện người dùng | Đang làm | Thiết kế: D30–D41, D44–D48 |
+| G7 | Chế độ Lead và giao diện người dùng | Đang làm | Thiết kế: D30–D41, D44–D49 |
 | G8 | Sổ đăng ký, giám sát, peer cục bộ | Chờ | |
 | G9 | Manager | Chờ | |
 | G10 | Chief | Chờ | |
@@ -92,7 +92,7 @@ Số hạng mục khớp với mục G7 của ROADMAP.
 | 5 | `tropero inbox` (D39, D48) | Xong |
 | 6 | Trần token theo cây, `tropero budget` (D35, D47) | Xong |
 | 7 | Trần bề mặt tool theo vai, có ca kiểm giữ (D36) | Đang làm |
-| 8 | Chế độ Lead `flexible` / `orchestrate`, nhóm tool `skills` (D31) | Chờ |
+| 8 | Chế độ Lead `flexible` / `orchestrate`, nhóm tool `skills` (D31, D49) | Xong |
 | 9 | Phiên kế nhiệm `tropero lead renew` (D32) | Chờ |
 | 10 | Giao lại một lần tin mà lượt đọc bị cắt (D40) | Chờ |
 | 11 | Playbook dạng skill (D37) | Đang làm |
@@ -200,6 +200,7 @@ Các quyết định tôi đã tự chọn mà chủ có thể muốn đảo. Vi
 | 24 | **D47**: lúc cây chạm trần, Lead không nhận tin riêng; nó biết qua kết quả của các agent bị dừng và qua lời từ chối khi giao thêm. Lúc gần chạm và lúc được nới thì có tin riêng | Mỗi tin thêm là một lượt của Lead, đúng lúc cây hết token | Gọi `tellRoot` ở nhánh chạm trần của `syncTree` |
 | 25 | **D48**: bỏ lệnh `tropero questions`, thay bằng `tropero inbox` (`--all` cho thứ chưa tới lượt người); biến môi trường của lệnh thông báo đổi tên: `TROPERO_AGENT` → `TROPERO_SESSION`, `TROPERO_QUESTION` → `TROPERO_TEXT`, thêm `TROPERO_TREE`, `TROPERO_WHAT`, `TROPERO_NEXT` | Một nơi xem cho mọi thứ cần người; chưa có người dùng nào nên đổi tên bây giờ là rẻ nhất | Thêm lại lệnh `questions` như một tên khác của `inbox --all` |
 | 26 | **D44–D46** (từ đợt trước): cây là cây của một Lead; `tropero call` chỉ gọi thay tool của chủ; lời gõ ở dòng lệnh vào bản ghi lời của cây kèm nhãn | Xem bảng quyết định trong ROADMAP | Từng quyết định ghi cách đảo ở cột lý do |
+| 27 | **D49**: playbook nằm trong room, nên agent Claude nào không bị giới hạn tool cũng thấy ba dòng mô tả playbook, kể cả agent không giao việc được; Lead `orchestrate` không có nhóm `web` | Giữ "bỏ trống `capabilities` là mọi nhóm" và không chặn skill của chính chủ đặt trong room; tra cứu web là việc Lead giao được | Bỏ `skills` khỏi bộ tool của agent không giao việc trong `planLaunch`; thêm `web` vào `ORCHESTRATE_CAPABILITIES` |
 
 ## Nhật ký mốc
 

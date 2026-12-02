@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { TroperoError } from "@tropero/core";
-import { DEFAULT_HEALTH_EVERY_MS, DEFAULT_LIMITS, type OrchestratorLimits } from "@tropero/orchestrator";
+import { DEFAULT_HEALTH_EVERY_MS, DEFAULT_LIMITS, LEAD_MODES, type OrchestratorLimits } from "@tropero/orchestrator";
 
 export const DEFAULT_PASEO_URL = "ws://127.0.0.1:6767/ws";
 export const DEFAULT_PORT = 6810;
@@ -26,6 +26,8 @@ export interface Setting {
   /** Giá trị nhỏ nhất và lớn nhất cho phép. */
   min?: number;
   max?: number;
+  /** Khoá kiểu chuỗi chỉ nhận một trong các giá trị này. */
+  choices?: readonly string[];
 }
 
 type LimitRow = [name: string, limit: keyof OrchestratorLimits, kind: Kind, describe: string, env?: string | null, min?: number];
@@ -82,6 +84,7 @@ export const SETTINGS: Setting[] = [
   { key: "strict", kind: "boolean", fallback: false, describe: "Refuse a delegation when the provider cannot apply part of the agent definition" },
   { key: "rooms", kind: "boolean", fallback: true, describe: "Run agents with tropero's own agent configuration instead of this machine's" },
   { key: "lead.provider", kind: "string", fallback: "", env: "TROPERO_LEAD_PROVIDER", describe: 'Provider and model for "tropero lead" when --provider is not given' },
+  { key: "lead.mode", kind: "string", fallback: "flexible", choices: LEAD_MODES, describe: 'Mode for "tropero lead" when --mode is not given: flexible (the Lead may also work itself) or orchestrate (it only reads and delegates)' },
   { key: "limits.healthEverySeconds", kind: "seconds", fallback: DEFAULT_HEALTH_EVERY_MS / 1000, min: 1, describe: "How often agents are checked for stalls, compaction and strangers" },
   ...LIMITS.map(
     ([name, limit, kind, describe, env, min]): Setting => ({ key: `limits.${name}`, kind, fallback: toFile(kind, DEFAULT_LIMITS[limit]), describe, ...(env ? { env } : {}), ...(min !== undefined ? { min } : {}) }),
@@ -123,6 +126,7 @@ function check(setting: Setting, value: unknown, where: string | null, written: 
   switch (setting.kind) {
     case "string":
       if (typeof value !== "string") throw bad("a string");
+      if (setting.choices && !setting.choices.includes(value)) throw bad(`one of ${setting.choices.join(", ")}`);
       break;
     case "boolean":
       if (typeof value !== "boolean") throw bad("true or false");

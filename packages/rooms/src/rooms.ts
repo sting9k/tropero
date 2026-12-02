@@ -78,7 +78,8 @@ const isSymlink = (file: string): boolean => {
  * và bộ nhớ của người dùng không vào room; thứ duy nhất có thể mượn từ máy là đăng nhập.
  *
  * Người dùng được sửa mọi thứ trong room (ví dụ thêm `CLAUDE.md` áp cho mọi agent của tropero);
- * tropero chỉ tạo thư mục và liên kết đăng nhập, không ghi đè gì.
+ * lớp này chỉ tạo thư mục và liên kết đăng nhập, không ghi đè gì. Thứ duy nhất tropero tự ghi vào room
+ * là các playbook `skills/tropero-*`, do daemon ghi lại ở mỗi lần khởi động.
  */
 export class Rooms {
   private readonly options: RoomsOptions;

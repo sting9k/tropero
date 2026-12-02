@@ -20,6 +20,13 @@ Open a Lead in the project you want to work on:
 npm run tropero -- lead --provider claude/claude-sonnet-5-5 --cwd /path/to/project
 ```
 
+A Lead runs in one of two modes, fixed when it is opened:
+
+- `flexible` (the default): the Lead delegates, and may also do small things itself.
+- `orchestrate`: the Lead reads, searches and delegates. It has no tools to change files or run commands, so every change is made by an agent. Open one with `--mode orchestrate`, or make it the default with `tropero config set lead.mode orchestrate`.
+
+The mode is the set of tools the session is created with, not an instruction it could ignore. That needs a provider whose built-in tools can be limited: Claude Code can; Pi through Paseo cannot, and tropero refuses to open an `orchestrate` Lead there.
+
 Talk to the Lead in the Paseo app. Results, questions and notes from its agents come back to it as messages that start with `[tropero]`.
 
 Other commands: `status` shows the daemon and its sessions, `inbox` lists what is waiting for you, `answer` answers an agent's question yourself, `budget` shows or raises the token limit of a tree, `definitions` lists the agents a Lead can delegate to, `trust` lets a project add its own, `room` shows the rooms.
@@ -112,6 +119,8 @@ Agents started by tropero do not run with your own agent configuration. Each kin
 | Pi | `~/.tropero/rooms/pi` | `PI_CODING_AGENT_DIR` |
 
 Your `CLAUDE.md`, rules, hooks, skills, plugins, extensions, MCP servers and memory stay out of the room. Anything you put in a room applies to every tropero agent of that kind: for example `~/.tropero/rooms/claude/CLAUDE.md` or `~/.tropero/rooms/pi/AGENTS.md`.
+
+tropero keeps its own playbooks in each room, as skills named `tropero-...` under the room's `skills` directory: short guides a Lead loads when it needs one, for example before splitting work between agents that edit at the same time. The daemon writes them again at every start, so change a copy under another name if you want your own version. Your other skills in the room are left alone.
 
 The one thing a room may borrow from your machine is the login:
 

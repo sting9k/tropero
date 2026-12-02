@@ -17,7 +17,7 @@ import {
   type ToolSurface,
 } from "@tropero/core";
 import { planLaunch, type AgentDefinition, type Roster } from "@tropero/definitions";
-import { finalMessage, wasProcessed, type HostAdapter, type HostEvent, type HostSession, type McpServerSpec, type TranscriptEntry, type TurnOutcome } from "@tropero/host";
+import { finalMessage, wasProcessed, type AgentCapability, type HostAdapter, type HostEvent, type HostSession, type McpServerSpec, type TranscriptEntry, type TurnOutcome } from "@tropero/host";
 import {
   AGENT_OUTCOMES,
   type AgentOutcome,
@@ -41,7 +41,6 @@ import {
 import { OPERATION_LABEL, createTrackedSession, type Outbox } from "@tropero/runtime";
 import { describeLane, laneOutside, lanesOverlap, normalizeLane, WHOLE_DIRECTORY } from "./lanes.ts";
 import {
-  LEAD_PROMPT,
   SYSTEM_PREFIX,
   answerMessage,
   budgetRaisedMessage,
@@ -52,6 +51,7 @@ import {
   formatUpdates,
   inputCore,
   interruptBrief,
+  leadPrompt,
   nudgeMessage,
   plural,
   quoteAgentText,
@@ -134,6 +134,10 @@ function newFrom(kept: string[], said: string[]): number {
   }
   return 0;
 }
+
+/** Các chế độ của Lead, và nhóm tool gốc của chế độ chỉ điều phối: không sửa file, không shell, không web. */
+export const LEAD_MODES: readonly LeadMode[] = ["flexible", "orchestrate"];
+const ORCHESTRATE_CAPABILITIES: readonly AgentCapability[] = ["read", "search", "skills"];
 
 /** Giới hạn tropero tự thêm cho agent loại chỉ đọc chạy trên provider không giới hạn được tool. */
 const READ_ONLY_LIMIT = "Do not change any files: your agent type is read-only.";
@@ -642,21 +646,39 @@ export class Orchestrator implements ToolSurface {
 
   // --- Phiên Lead ---
 
-  /** Mở một phiên Lead có sẵn tool của tropero. */
-  async createLead(input: { provider: string; cwd: string; prompt?: string; title?: string }): Promise<SessionRow> {
+  /**
+   * Mở một phiên Lead có sẵn tool của tropero. Chế độ (D31) là bộ tool gốc của phiên, cố định từ lúc mở:
+   * `flexible` có mọi nhóm; `orchestrate` chỉ đọc, tìm và nạp skill, nên chỉ mở được trên provider giới hạn được tool gốc.
+   */
+  async createLead(input: { provider: string; cwd: string; prompt?: string; title?: string; mode?: LeadMode }): Promise<SessionRow> {
+    const mode = input.mode ?? "flexible";
+    if (!LEAD_MODES.includes(mode)) {
+      throw new TroperoError({ category: "invalid_request", operation: "orchestrator.createLead", message: `Unknown Lead mode "${String(mode)}".`, nextAction: `Use one of: ${LEAD_MODES.join(", ")}.` });
+    }
+    if (mode === "orchestrate" && !this.host.capabilities(input.provider).restrictCapabilities) {
+      throw new TroperoError({
+        category: "host_unsupported",
+        operation: "orchestrator.createLead",
+        message: `A Lead in "orchestrate" mode must be unable to change files or run commands, and the built-in tools of ${input.provider} cannot be limited on this host.`,
+        nextAction: 'Open it in "flexible" mode, or on a provider whose tools can be limited, such as Claude Code.',
+      });
+    }
     const id = newSessionId();
     const handle = `lead-${this.ledger.nextSequence("handle:lead")}`;
+    const systemPrompt = leadPrompt(mode);
+    const capabilities = mode === "orchestrate" ? ORCHESTRATE_CAPABILITIES : null;
     return this.launch(
       id,
       {
         provider: input.provider,
         cwd: input.cwd,
         title: input.title ?? handle,
-        systemPrompt: LEAD_PROMPT,
+        systemPrompt,
         unattended: true,
+        ...(capabilities ? { capabilities: [...capabilities] } : {}),
         ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
       },
-      { role: "lead", id, handle, recovery: "adopt", definitionHash: configHash({ systemPrompt: LEAD_PROMPT }, this.toolsOf({ role: "lead", cwd: input.cwd, definition: null, depth: 0 })) },
+      { role: "lead", id, handle, mode, recovery: "adopt", definitionHash: configHash({ systemPrompt, capabilities }, this.toolsOf({ role: "lead", cwd: input.cwd, definition: null, depth: 0 })) },
     );
   }
 

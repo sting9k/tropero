@@ -9,8 +9,8 @@ const USAGE = `Usage: tropero <command> [options]
 Commands:
   serve [--paseo <ws-url>] [--port <n>] [--strict] [--no-rooms] [--notify <command>] [--no-supervise]
                                        Run the tropero daemon in the foreground; it restarts itself after a crash
-  lead --provider <provider/model> [--cwd <dir>] [--title <text>] [prompt...]
-                                       Open a Lead session that can delegate work
+  lead --provider <provider/model> [--mode <flexible|orchestrate>] [--cwd <dir>] [--title <text>] [prompt...]
+                                       Open a Lead session that can delegate work; in orchestrate mode it cannot change files or run commands itself
   config [--json]                      Show every setting, its value and where the value comes from
   config set <setting> <value>         Change a setting in config.json (applies when the daemon next starts)
   config unset <setting>               Remove a setting from config.json, back to its default
@@ -215,20 +215,22 @@ async function serve(args: Parsed, io: CliIo, argv: string[]): Promise<number> {
 async function lead(args: Parsed, io: CliIo): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
   const { loadConfig } = await import("./config.ts");
-  const provider = args.flags.get("provider") ?? loadConfig(troperoHome()).get<string>("lead.provider");
+  const config = loadConfig(troperoHome());
+  const provider = args.flags.get("provider") ?? config.get<string>("lead.provider");
   if (typeof provider !== "string" || !provider.includes("/")) {
     throw new Error('lead needs --provider <provider/model>, for example "--provider claude/claude-sonnet-5-5"');
   }
   const cwd = path.resolve(String(args.flags.get("cwd") ?? process.cwd()));
   const prompt = args.positional.slice(1).join(" ");
   const title = args.flags.get("title");
-  const created = await controlRequest<{ handle: string; hostSessionId: string; provider: string; cwd: string }>(troperoHome(), "POST", "lead", {
+  const created = await controlRequest<{ handle: string; hostSessionId: string; provider: string; cwd: string; mode: string }>(troperoHome(), "POST", "lead", {
     provider,
     cwd,
+    mode: args.flags.get("mode") ?? config.get<string>("lead.mode"),
     ...(prompt ? { prompt } : {}),
     ...(typeof title === "string" ? { title } : {}),
   });
-  io.out(`${created.handle} is ready on ${created.provider} in ${created.cwd}`);
+  io.out(`${created.handle} is ready on ${created.provider} in ${created.cwd}${created.mode === "orchestrate" ? " (orchestrate: it reads and delegates, and cannot change files or run commands)" : ""}`);
   io.out(`Paseo agent: ${created.hostSessionId}`);
   io.out(`Talk to it in the Paseo app, or run: paseo attach ${created.hostSessionId}`);
   return 0;
@@ -503,6 +505,7 @@ async function room(args: Parsed, io: CliIo): Promise<number> {
   for (const entry of rooms) for (const note of entry.notes) io.out(`\n${entry.provider}: ${note}`);
   io.out("\nAgents started by tropero use these directories instead of your own agent configuration.");
   io.out("Anything you put in a room (instructions, settings, skills) applies to every tropero agent of that kind.");
+  io.out('The skills named "tropero-..." in a room are tropero\'s own playbooks: the daemon writes them again at every start.');
   return 0;
 }
 
@@ -547,7 +550,7 @@ export function run(argv: string[], io: CliIo): number | Promise<number> {
     return 1;
   };
   try {
-    const args = parseArgs(argv, ["cwd", "paseo", "port", "provider", "title", "notify", "add"]);
+    const args = parseArgs(argv, ["cwd", "paseo", "port", "provider", "title", "notify", "add", "mode"]);
     switch (args.positional[0]) {
       case "serve":
         return serve(args, io, argv).catch(fail);

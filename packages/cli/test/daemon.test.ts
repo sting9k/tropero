@@ -118,15 +118,47 @@ describe("tropero daemon", () => {
     }
   });
 
+  it("opens a lead in the mode asked for, or else the configured one, and says why a mode is refused", async () => {
+    const s = await sandbox();
+    try {
+      await s.start();
+      const asked = await s.cli("lead", "--provider", "fake/model", "--cwd", s.home, "--mode", "orchestrate");
+      assert.equal(asked.code, 0, asked.err);
+      assert.match(asked.out, /^lead-1 is ready on fake\/model in \S+ \(orchestrate: it reads and delegates, and cannot change files or run commands\)\n/);
+      assert.deepEqual(s.host.specOf(asHostSessionId("fake_1"))?.capabilities, ["read", "search", "skills"]);
+      assert.ok(s.log.includes("lead lead-1 created on fake/model in orchestrate mode (fake_1)"));
+
+      const unknown = await s.cli("lead", "--provider", "fake/model", "--cwd", s.home, "--mode", "solo");
+      assert.equal(unknown.code, 1);
+      assert.equal(unknown.err, 'error: Unknown Lead mode "solo".\nUse one of: flexible, orchestrate.');
+
+      const plain = await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
+      assert.match(plain.out, /^lead-2 is ready on fake\/model in \S+\n/);
+      assert.equal((await s.cli("config", "set", "lead.mode", "orchestrate")).code, 0);
+      const configured = await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
+      assert.match(configured.out, /^lead-3 is ready on fake\/model in \S+ \(orchestrate: /);
+      assert.match((await s.cli("lead", "--provider", "fake/model", "--cwd", s.home, "--mode", "flexible")).out, /^lead-4 is ready on fake\/model in \S+\n/);
+
+      const headers = (await s.cli("status")).out.split("\n").flatMap((line) => /^(lead-\d \(\w+\)) in /.exec(line)?.[1] ?? []);
+      assert.deepEqual(headers, ["lead-1 (orchestrate)", "lead-2 (flexible)", "lead-3 (orchestrate)", "lead-4 (flexible)"]);
+    } finally {
+      await s.cleanup();
+    }
+  });
+
   it("lets an agent ask its owner over MCP, shows it as blocked, and resumes it on the answer", async () => {
     const s = await sandbox();
     try {
       await s.start();
       assert.deepEqual(
         s.log.filter((line) => line.startsWith("room ")),
-        [`room claude: ${path.join(s.home, "rooms", "claude")} (login: room)`, `room pi: ${path.join(s.home, "rooms", "pi")} (login: missing)`],
+        ["claude: room", "pi: missing"].map((room) => {
+          const [provider, login] = room.split(": ");
+          return `room ${provider}: ${path.join(s.home, "rooms", provider!)} (login: ${login}; playbooks: tropero-maker-checker, tropero-review-panel, tropero-split-lanes)`;
+        }),
       );
       assert.ok(s.log.some((line) => line.startsWith("warning: No saved Pi credentials")));
+      for (const room of ["claude", "pi"]) assert.match(readFileSync(path.join(s.home, "rooms", room, "skills", "tropero-split-lanes", "SKILL.md"), "utf8"), /^---\nname: tropero-split-lanes\n/);
 
       await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
       const lead = await s.mcpFor("fake_1");
@@ -167,8 +199,8 @@ describe("tropero daemon", () => {
       await lead.callTool({ name: "delegate_agent", arguments: { agent_type: "generalist", acceptance: ["The task is done."], title: "Rename the module", task: "[[sleep:600]] Rename it.", writes: ["src/core"] } });
 
       const status = (await s.cli("status")).out.split("\n");
-      const at = status.findIndex((line) => line.startsWith("lead-1 in "));
-      assert.match(status[at] ?? "", /^lead-1 in \S+: 1 turn, 1\.5k tokens so far, limit 20\.0M$/);
+      const at = status.findIndex((line) => line.startsWith("lead-1 "));
+      assert.match(status[at] ?? "", /^lead-1 \(flexible\) in \S+: 1 turn, 1\.5k tokens so far, limit 20\.0M$/);
       assert.match(status[at + 1] ?? "", /^SESSION\s+STATE\s+FOR\s+TASK\s+USED\s+MAY CHANGE\s+MODEL\s+NOTE$/);
       assert.match(status[at + 2] ?? "", /^lead-1\s+idle\s+-\s+-\s+1 turn, 1\.5k tokens\s+-\s+fake\/model\s+-$/);
       assert.match(status[at + 3] ?? "", /^ {2}generalist-1\s+working\s+\d+s\s+Rename the module\s+0 turns, 0 tokens\s+src\/core\s+fake\/model\s+-$/);
@@ -184,7 +216,7 @@ describe("tropero daemon", () => {
       await until(async () => !(await s.cli("status")).out.includes("generalist-1"), "the agent is cleaned up");
       // Lượt Lead đọc kết quả có thể còn đang chạy: tổng số lượt là 2 hoặc 3.
       const stats = (await s.cli("stats", "lead-1")).out;
-      assert.match(stats, /^lead-1 in \S+\nSESSION\s+STATE\s+TURNS\s+TOKENS\s+CACHE READ\s+TOOLS\/TURN\s+MODEL\s+DEFINITION\n/);
+      assert.match(stats, /^lead-1 \(flexible\) in \S+\nSESSION\s+STATE\s+TURNS\s+TOKENS\s+CACHE READ\s+TOOLS\/TURN\s+MODEL\s+DEFINITION\n/);
       assert.match(stats, /\n {2}generalist-1\s+closed\s+1\s+1\.5k\s+0\s+-\s+fake\/model\s+generalist@[0-9a-f]{12}\n/, "a finished agent is still counted");
       assert.match(stats, /\ntotal\s+[23]\s+3\.0k\s+0\nToken limit of the tree: 3\.0k of 20\.0M used\.\nReminders to report: 0\. Reports refused: 0\. Alerts: 0\. Tasks stopped at a limit: 0\. Assignments sent again after a context compaction: 0\.\n/);
 
@@ -246,7 +278,7 @@ describe("tropero daemon", () => {
       );
       const status = (await s.cli("status")).out;
       assert.match(status, /\n1 item\(s\) need you \(lead-1\): run "tropero inbox"\n/);
-      assert.match(status, /\nlead-1 in \S+: \d turns?, 21k tokens so far, limit 20k \(reached: its agents are stopped; raise it with "tropero budget lead-1 --add <tokens>"\)\n/);
+      assert.match(status, /\nlead-1 \(flexible\) in \S+: \d turns?, 21k tokens so far, limit 20k \(reached: its agents are stopped; raise it with "tropero budget lead-1 --add <tokens>"\)\n/);
       assert.equal(
         (await s.cli("inbox")).out,
         [

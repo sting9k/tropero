@@ -58,6 +58,7 @@ describe("settings", () => {
     assert.throws(() => loadConfig(home(t, { limits: { taskMaxTurns: "many" } }), {}), /Setting "limits\.taskMaxTurns" in .*config\.json must be a whole number, 0 or more; got "many"/);
     assert.throws(() => loadConfig(home(t, { limits: { budgetWarnRatio: 80 } }), {}), /must be a number from 0 to 1; got 80/);
     assert.throws(() => loadConfig(home(t, { rooms: "no" }), {}), /Setting "rooms" .* must be true or false; got "no"/);
+    assert.throws(() => loadConfig(home(t, { lead: { mode: "solo" } }), {}), /Setting "lead\.mode" in .*config\.json must be one of flexible, orchestrate; got "solo"/);
     assert.throws(() => loadConfig(home(t, { port: 0 }), {}), /Setting "port" .* must be from 1 to 65535; got 0/);
     assert.throws(() => loadConfig(home(t, { limits: { activeStepMaxSeconds: 10 } }), {}), /Setting "limits\.activeStepMaxSeconds" .* must be 60 or more; got 10/);
     assert.throws(() => loadConfig(home(t), { TROPERO_QUESTION_REMIND_SECONDS: "5,,x" }), /in the environment variable TROPERO_QUESTION_REMIND_SECONDS must be a list of seconds/);

@@ -22,8 +22,11 @@ export interface HostSession {
   usage: TurnUsage | null;
 }
 
-/** Nhóm tool trung lập với provider. Ví dụ `edit` → Claude: `Edit`, `Write`, `NotebookEdit`. */
-export const AGENT_CAPABILITIES = ["read", "search", "edit", "shell", "web"] as const;
+/**
+ * Nhóm tool trung lập với provider. Ví dụ `edit` → Claude: `Edit`, `Write`, `NotebookEdit`.
+ * `skills`: nạp skill nằm trong thư mục cấu hình của agent (Claude: tool `Skill`).
+ */
+export const AGENT_CAPABILITIES = ["read", "search", "edit", "shell", "web", "skills"] as const;
 export type AgentCapability = (typeof AGENT_CAPABILITIES)[number];
 
 export type McpServerSpec =
@@ -51,7 +54,7 @@ export interface SessionSpec {
   unattended?: boolean;
   /** Mức suy luận, chuyển nguyên cho host (Paseo: `thinkingOptionId`). */
   thinking?: string;
-  /** Chỉ cho phép các nhóm tool này. Bỏ trống: cả năm nhóm. Provider không hỗ trợ thì tạo phiên bị từ chối. */
+  /** Chỉ cho phép các nhóm tool này. Bỏ trống: mọi nhóm. Provider không hỗ trợ thì tạo phiên bị từ chối. */
   capabilities?: AgentCapability[];
   /** Biến môi trường của tiến trình agent. Host lưu lại dạng văn bản thường: không đặt bí mật vào đây. */
   env?: Record<string, string>;
