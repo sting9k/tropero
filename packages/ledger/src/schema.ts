@@ -429,4 +429,9 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX notices_by_request ON notices(request_id);
   CREATE INDEX notices_by_ref ON notices(ref) WHERE ref IS NOT NULL;
   `,
+  `
+  -- Vì sao người được khuyên đổi phiên gốc này (D50, D51). NULL đúng lúc renew_advised_at là NULL.
+  ALTER TABLE sessions ADD COLUMN renew_reason TEXT CHECK (renew_reason IN ('large', 'failing', 'gone'));
+  UPDATE sessions SET renew_reason = 'large' WHERE renew_advised_at IS NOT NULL;
+  `,
 ];

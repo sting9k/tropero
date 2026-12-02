@@ -153,7 +153,7 @@ describe("tropero daemon", () => {
       await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
       s.host.simulateContext(asHostSessionId("fake_1"), 160_000);
       assert.ok(s.log.includes("needs you: The session of lead-1 has grown very large: lead-1 holds 150k tokens of context or more. A session this large tends to lose track of what it was told early on, and every turn of it costs more. (next: tropero renew lead-1)"));
-      assert.match((await s.cli("inbox")).out, /^1\. The session of lead-1 has grown very large \(renew\)\n {3}lead-1 holds 150k tokens of context or more\. .*\n {3}So far: Nothing, and lead-1 was not told: .*\n {3}Next: {3}tropero renew lead-1\n$/);
+      assert.match((await s.cli("inbox")).out, /^1\. The session of lead-1 has grown very large \(renew: large\)\n {3}lead-1 holds 150k tokens of context or more\. .*\n {3}So far: Nothing, and lead-1 was not told: .*\n {3}Next: {3}tropero renew lead-1\n$/);
 
       const renewed = await s.cli("renew", "lead-1", "--no-note");
       assert.equal(renewed.code, 0, renewed.err);

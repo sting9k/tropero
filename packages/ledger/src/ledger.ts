@@ -31,6 +31,8 @@ export type TurnState = "idle" | "running";
  * - `session_missing`: phiên không còn trên host.
  */
 export type AttentionReason = "turn_lost" | "turn_failed" | "turn_ended_unobserved" | "session_missing";
+/** `large`: context đã lớn (D50). `failing`: lượt cứ bị host cắt. `gone`: phiên host không còn (D51). */
+export type RenewReason = "large" | "failing" | "gone";
 export type OutboxState = "pending" | "sent" | "confirmed" | "failed";
 export type DeliveryBehavior = "queue" | "steer" | "interrupt";
 export type OperationState = "started" | "committed" | "rolled_back";
@@ -109,7 +111,8 @@ export interface SessionRow {
   cacheTokens: number;
   /** Chế độ của phiên gốc; `null` với agent. */
   mode: LeadMode | null;
-  /** Lúc người được khuyên mở phiên kế nhiệm cho phiên gốc này. */
+  /** Vì sao, và từ lúc nào, người được khuyên mở phiên kế nhiệm cho phiên gốc này. Hai trường cùng có hoặc cùng `null`. */
+  renewReason: RenewReason | null;
   renewAdvisedAt: number | null;
   /** Dấu băm của cấu hình phiên lúc mở; `null` với phiên mở trước bản 9. Model thực chạy nằm ở `provider`. */
   definitionHash: string | null;
@@ -316,7 +319,7 @@ export interface OperationRow {
 type Row = Record<string, unknown>;
 
 const SESSION_COLUMNS =
-  "id, host, host_session_id, provider, role, kind, definition, cwd, created_at, closed_at, observed_status, observed_at, turn_state, attention, attention_note, attention_at, handle, generation, usage_mark, cache_mark, tree_id, turns, tokens, cache_tokens, mode, renew_advised_at, definition_hash";
+  "id, host, host_session_id, provider, role, kind, definition, cwd, created_at, closed_at, observed_status, observed_at, turn_state, attention, attention_note, attention_at, handle, generation, usage_mark, cache_mark, tree_id, turns, tokens, cache_tokens, mode, renew_advised_at, definition_hash, renew_reason";
 const REQUEST_COLUMNS = "id, kind, owner_id, target_id, title, body, state, created_at, settled_at, report_mode, ticket, report, report_at, nudges, brief, intent_id, turns, tokens, cache_tokens, task_at, active_ms, active_at";
 const TREE_COLUMNS = "id, turns, tokens, cache_tokens, tokens_added, warned_at, stopped_at, nudges, rejections, alerts, budget_stops, reanchors";
 const TREE_COUNTER_COLUMNS: Record<TreeCounter, string> = { nudges: "nudges", rejections: "rejections", alerts: "alerts", budgetStops: "budget_stops", reanchors: "reanchors" };
@@ -352,6 +355,7 @@ function toSession(row: Row): SessionRow {
     tokens: row.tokens as number,
     cacheTokens: row.cache_tokens as number,
     mode: (row.mode as LeadMode | null) ?? null,
+    renewReason: (row.renew_reason as RenewReason | null) ?? null,
     renewAdvisedAt: (row.renew_advised_at as number | null) ?? null,
     definitionHash: (row.definition_hash as string | null) ?? null,
   };
@@ -637,7 +641,7 @@ export class Ledger {
     return this.transaction(() => {
       const renewed =
         this.run(
-          "UPDATE sessions SET host_session_id = ?, generation = generation + 1, mode = ?, definition_hash = ?, usage_mark = 0, cache_mark = 0, renew_advised_at = NULL, " +
+          "UPDATE sessions SET host_session_id = ?, generation = generation + 1, mode = ?, definition_hash = ?, usage_mark = 0, cache_mark = 0, renew_advised_at = NULL, renew_reason = NULL, " +
             "attention = NULL, attention_note = NULL, attention_at = NULL, turn_state = 'idle', observed_status = 'unknown', observed_at = NULL " +
             "WHERE id = ? AND host_session_id = ? AND closed_at IS NULL",
           input.to,
@@ -651,16 +655,16 @@ export class Ledger {
     });
   }
 
-  /** Đặt hoặc gỡ lời khuyên đổi phiên của một phiên gốc. `false`: không có gì đổi. */
-  adviseRenew(id: SessionId, advised: boolean): boolean {
-    return advised
-      ? this.run("UPDATE sessions SET renew_advised_at = ? WHERE id = ? AND renew_advised_at IS NULL", this.clock.now(), id) === 1
-      : this.run("UPDATE sessions SET renew_advised_at = NULL WHERE id = ? AND renew_advised_at IS NOT NULL", id) === 1;
+  /** Đặt lý do của lời khuyên đổi phiên cho một phiên gốc, hoặc gỡ lời khuyên (`null`). `false`: không có gì đổi. */
+  adviseRenew(id: SessionId, reason: RenewReason | null): boolean {
+    return reason
+      ? this.run("UPDATE sessions SET renew_reason = ?, renew_advised_at = ? WHERE id = ? AND renew_reason IS NOT ?", reason, this.clock.now(), id, reason) === 1
+      : this.run("UPDATE sessions SET renew_reason = NULL, renew_advised_at = NULL WHERE id = ? AND renew_reason IS NOT NULL", id) === 1;
   }
 
   /** Phiên gốc đang mở mà người được khuyên đổi phiên, cũ trước. */
   renewAdvised(): SessionRow[] {
-    return this.all(`SELECT ${SESSION_COLUMNS} FROM sessions WHERE renew_advised_at IS NOT NULL AND closed_at IS NULL ORDER BY renew_advised_at, rowid`).map(toSession);
+    return this.all(`SELECT ${SESSION_COLUMNS} FROM sessions WHERE renew_reason IS NOT NULL AND closed_at IS NULL ORDER BY renew_advised_at, rowid`).map(toSession);
   }
 
   /**

@@ -138,15 +138,15 @@ describe("moving a session to a new host session", () => {
   it("keeps the session and its name, stops the old host session, and lets only the new token in", async () => {
     const { host, ledger, deps, spec, lead, oldToken, newToken, meta } = await leadWithToken();
     ledger.setUsageMark(lead.id, { tokens: 900, cacheTokens: 90 });
-    ledger.adviseRenew(lead.id, true);
+    ledger.adviseRenew(lead.id, "large");
 
     const renewed = await renewTrackedSession(deps, lead, { ...spec, prompt: reply("READY") }, meta);
     assert.equal(renewed.id, lead.id);
     assert.equal(renewed.handle, "lead-1");
     assert.notEqual(renewed.hostSessionId, lead.hostSessionId);
     assert.deepEqual(
-      { generation: renewed.generation, mode: renewed.mode, definitionHash: renewed.definitionHash, usageMark: renewed.usageMark, renewAdvisedAt: renewed.renewAdvisedAt },
-      { generation: lead.generation + 1, mode: "orchestrate", definitionHash: "h2", usageMark: 0, renewAdvisedAt: null },
+      { generation: renewed.generation, mode: renewed.mode, definitionHash: renewed.definitionHash, usageMark: renewed.usageMark, renewReason: renewed.renewReason, renewAdvisedAt: renewed.renewAdvisedAt },
+      { generation: lead.generation + 1, mode: "orchestrate", definitionHash: "h2", usageMark: 0, renewReason: null, renewAdvisedAt: null },
     );
     assert.deepEqual(await openOnHost(host), [renewed.hostSessionId]);
     assert.equal(ledger.resolveToken(oldToken), null, "the old host session can no longer call tools");

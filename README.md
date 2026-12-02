@@ -94,6 +94,8 @@ npm run tropero -- renew lead-1
 
 `--mode orchestrate` or `--mode flexible` changes the Lead's mode at the same time. `--no-note` skips the note, for a session that is stuck; tropero also goes on without one when the earlier session does not answer within `limits.renewNoteWaitSeconds`.
 
+The same command is the way out when a Lead's session breaks. If the agent host cuts short a turn in which the Lead was reading a message from tropero (an API error, a host restart), tropero delivers that message again, once, and says so in its first line. A turn you stopped yourself is left alone. If the second reading is cut short too, or the Lead's session is gone from the host, tropero stops sending and puts a `renew` entry in `tropero inbox` (`renew: failing` or `renew: gone`); its agents keep working and their results are kept for the fresh session.
+
 ### Passing results on
 
 Every result has a reference, such as `result:scout-1#4`, shown on the result message. The report behind it stays readable after its agent is gone.

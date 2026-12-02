@@ -248,6 +248,17 @@ Your turn ended without a report, so your owner has received nothing from you: p
 }
 
 /**
+ * Một tin được giao lại cho phiên gốc vì lượt đọc nó bị host cắt (D40).
+ * `error`: lỗi host báo cho lượt đó, nếu có. `body`: nguyên văn tin gốc.
+ */
+export function redeliveryMessage(input: { error: string | null; body: string }): string {
+  const why = input.error ? ` (${input.error.replaceAll(/\s+/g, " ").trim().slice(0, 200)})` : "";
+  return `${SYSTEM_PREFIX} Automated system notice. The agent host cut short the turn in which you were reading the message below${why}, so tropero is delivering it again, once. If you had already acted on part of it, do not act twice: check with list_agents what is already running.
+
+${input.body}`;
+}
+
+/**
  * Lời xin ghi chú bàn giao, gửi cho phiên host sắp bị thay của một Lead (D32). Chỉ hỏi thứ sổ cái không có:
  * kế hoạch, quyết định của người trong lúc trò chuyện, điều đã tìm ra. Dấu ở cuối để nhận ra lượt trả lời.
  */

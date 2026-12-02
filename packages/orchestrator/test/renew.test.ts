@@ -206,7 +206,7 @@ describe("renewing a lead", () => {
       { ...item, since: 0, waitingMs: 0 },
       {
         kind: "renew",
-        subject: null,
+        subject: "large",
         session: "lead-1",
         tree: "lead-1",
         owner: null,

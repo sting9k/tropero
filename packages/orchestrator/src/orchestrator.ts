@@ -11,6 +11,7 @@ import {
   sleep,
   systemClock,
   type Clock,
+  type MessageId,
   type SessionId,
   type ToolDefinition,
   type ToolResult,
@@ -30,6 +31,7 @@ import {
   type Ledger,
   type NoticeRow,
   type OutboxRow,
+  type RenewReason,
   type RequestRow,
   type ResultRow,
   type ResultStatus,
@@ -58,6 +60,7 @@ import {
   plural,
   quoteAgentText,
   reanchorMessage,
+  redeliveryMessage,
   renderClaims,
   resumeBrief,
   steerMessage,
@@ -93,6 +96,9 @@ const ADVISORY_KINDS = ["steer", "reanchor"];
 export const STOP_AGENT = "stop_agent";
 /** Loại tin trong hộp thư đi: tropero báo phiên gốc về trần token của cây. */
 export const BUDGET_KIND = "budget";
+/** Tin giao lại cho phiên gốc (D40); `refId` là id của tin gốc. Tin loại này không bao giờ được giao lại. */
+export const REDELIVERY_KIND = "redelivery";
+const MESSAGE_MARKS = /<tropero-message id="([^"]+)"\/>/g;
 /** Quá chừng này mà vẫn không dừng xong một cây sau khi khởi động lại thì thôi thử. */
 const STOP_RECOVERY_WINDOW_MS = 10 * 60_000;
 /** Các tool agent dùng để nói về nhiệm vụ đang làm của chính nó. */
@@ -597,6 +603,8 @@ export class Orchestrator implements ToolSurface {
   private readonly neverStartedGraceMs: number;
   private readonly transcriptLimit: number;
 
+  /** Lượt của phiên gốc mà host vừa báo hỏng. Mất khi khởi động lại; khi đó `mendRoot` đọc lượt cuối trong transcript. */
+  private readonly cutTurns = new Map<SessionId, string>();
   /** Phiên gốc đang được đổi phiên host: mỗi phiên một lần đổi tại một thời điểm. */
   private readonly renewing = new Set<SessionId>();
   /** Phiên đã được cấp token nhưng chưa có bản ghi trong sổ cái. */
@@ -621,6 +629,7 @@ export class Orchestrator implements ToolSurface {
     recoveredStops: 0,
     pruned: 0,
     orphansStopped: 0,
+    redeliveries: 0,
   };
   private lastPrunedAt = 0;
   private lastHealthAt = 0;
@@ -1531,28 +1540,93 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Lời khuyên đổi phiên là trạng thái suy ra (D50): có khi context của phiên gốc từ `retireContextTokens` trở lên,
-   * mất khi context tụt xuống dưới (host vừa nén) hoặc khi phiên đã được đổi. Người chỉ được báo lúc nó xuất hiện.
+   * Lời khuyên đổi phiên vì context lớn là trạng thái suy ra (D50): có khi context của phiên gốc
+   * từ `retireContextTokens` trở lên, mất khi nó tụt xuống dưới hoặc khi phiên đã được đổi.
+   * Lý do nặng hơn (`failing`, `gone`) do `mendRoot` đặt và không bị lý do này đè lên.
    */
   private adviseRenew(root: SessionRow, contextTokens: number): void {
-    const advised = contextTokens >= this.limits.retireContextTokens;
-    if (advised === (root.renewAdvisedAt !== null) || !this.ledger.adviseRenew(root.id, advised)) return;
-    if (advised) this.options.onNeedsHuman?.(this.renewItem(this.ledger.getSession(root.id) as SessionRow));
+    if (root.renewReason !== null && root.renewReason !== "large") return;
+    const large = contextTokens >= this.limits.retireContextTokens;
+    if (large !== (root.renewReason === "large")) this.adviseRoot(root.id, large ? "large" : null);
+  }
+
+  /** Đặt hoặc gỡ lời khuyên đổi phiên; người chỉ được báo lúc một lý do mới xuất hiện. */
+  private adviseRoot(id: SessionId, reason: RenewReason | null): void {
+    if (this.ledger.adviseRenew(id, reason) && reason) this.options.onNeedsHuman?.(this.renewItem(this.ledger.getSession(id) as SessionRow));
+  }
+
+  /**
+   * Xét một phiên gốc mang cờ, hoặc đã bị báo là mất khỏi host (D40, D51).
+   * Lượt bị host cắt: mỗi tin của tropero đã vào lượt đó được xếp gửi lại, một lần trong đời tin.
+   * Lượt bị cắt là lượt đọc một bản gửi lại, hoặc phiên host không còn: người được khuyên đổi phiên.
+   * Cờ luôn được gỡ ở đây; lý do của lời khuyên là thứ ở lại.
+   */
+  private async mendRoot(id: SessionId): Promise<void> {
+    const root = this.ledger.getSession(id);
+    if (!root || root.closedAt !== null) return;
+    const live = await this.host.getSession(root.hostSessionId);
+    if (!live) {
+      this.ledger.clearAttention(root.id);
+      this.cutTurns.delete(root.id);
+      return this.adviseRoot(root.id, "gone");
+    }
+    if (root.renewReason === "gone") this.ledger.adviseRenew(root.id, null);
+    if (root.attention === null) return;
+    if (root.attention !== "turn_failed" && root.attention !== "turn_lost") {
+      // Lượt kết thúc lúc tropero không nghe, hoặc phiên đã có lại trên host: không có gì để giao lại.
+      return this.ledger.clearAttention(root.id);
+    }
+
+    // Hộp thư đi xét trước: tin chưa vào lượt nào thì nó tự gửi lại, cùng id. Chỉ tin nó đã coi là giao xong mới thuộc về bước này.
+    await this.outbox.flush(root.id);
+    const known = this.cutTurns.get(root.id);
+    let cut = known ? (await this.host.readTranscript(root.hostSessionId, { limit: this.transcriptLimit })).filter((entry) => entry.turnId === known) : [];
+    // Không chỉ ra được lượt bị cắt: lượt cuối là nó, trừ khi phiên đang chạy một lượt mới hơn.
+    if (cut.length === 0 && !isRunning(live.status)) cut = await this.host.readLastTurn(root.hostSessionId);
+    const ids = new Set(cut.filter((entry) => entry.role === "user").flatMap((entry) => [...entry.text.matchAll(MESSAGE_MARKS)].map((match) => match[1] as MessageId)));
+    const read = [...ids].flatMap((messageId) => this.ledger.getMessage(messageId) ?? []).filter((message) => message.recipientId === root.id && message.state === "confirmed");
+    this.ledger.transaction(() => {
+      for (const message of read) {
+        // Bản gửi lại, tin đã bị dọn thân, hoặc tin đã được gửi lại một lần: không gửi nữa.
+        if (message.kind === REDELIVERY_KIND || message.body === "" || this.ledger.messagesByRef(message.id).some((other) => other.kind === REDELIVERY_KIND)) continue;
+        this.ledger.enqueueMessage({ recipientId: root.id, kind: REDELIVERY_KIND, body: redeliveryMessage({ error: root.attentionNote, body: message.body }), behavior: "queue", refId: message.id });
+        this.counters.redeliveries++;
+      }
+      this.ledger.clearAttention(root.id);
+    });
+    this.cutTurns.delete(root.id);
+    if (read.some((message) => message.kind === REDELIVERY_KIND)) this.adviseRoot(root.id, "failing");
   }
 
   private renewItem(root: SessionRow): InboxItem {
     const handle = root.handle ?? root.id;
     const since = root.renewAdvisedAt ?? this.clock.now();
+    const why = root.renewReason ?? "large";
+    const words = {
+      large: {
+        what: `The session of ${handle} has grown very large`,
+        text: `${handle} holds ${formatTokens(this.limits.retireContextTokens)} tokens of context or more. A session this large tends to lose track of what it was told early on, and every turn of it costs more.`,
+        done: `Nothing, and ${handle} was not told: tropero never replaces a Lead's session on its own. ${handle} and its agents keep working.`,
+      },
+      failing: {
+        what: `The turns of ${handle} keep failing on the agent host`,
+        text: `The agent host cut short a turn in which ${handle} was reading a message from tropero, and then the turn in which it read that message again. ${handle} may not have acted on it.`,
+        done: `Delivered the message a second time, and will not deliver it a third. The agents of ${handle} keep working and their results are kept. This item goes away once ${handle} completes a turn.`,
+      },
+      gone: {
+        what: `The session of ${handle} is gone from the agent host`,
+        text: `tropero can no longer find the session of ${handle} on the agent host, so nothing can be delivered to it.`,
+        done: `Nothing can be done from here. The agents of ${handle} keep working and their results are kept; a fresh session starts from them.`,
+      },
+    }[why];
     return {
       kind: "renew",
-      subject: null,
+      subject: why,
       session: handle,
       tree: handle,
       owner: null,
       title: "",
-      what: `The session of ${handle} has grown very large`,
-      text: `${handle} holds ${formatTokens(this.limits.retireContextTokens)} tokens of context or more. A session this large tends to lose track of what it was told early on, and every turn of it costs more.`,
-      done: `Nothing, and ${handle} was not told: tropero never replaces a Lead's session on its own. ${handle} and its agents keep working.`,
+      ...words,
       next: [`tropero renew ${handle}`],
       since,
       waitingMs: this.clock.now() - since,
@@ -2231,6 +2305,7 @@ export class Orchestrator implements ToolSurface {
       await this.guarded(() => this.settle(request));
     }
     for (const id of [...this.compacted]) await this.guarded(() => this.reanchor(id));
+    for (const root of this.ailingRoots(full, targets)) await this.guarded(() => this.mendRoot(root));
     if (full && this.clock.now() - this.lastHealthAt >= this.healthEveryMs) {
       this.lastHealthAt = this.clock.now();
       await this.guarded(() => this.checkHealth());
@@ -2270,6 +2345,7 @@ export class Orchestrator implements ToolSurface {
       watched: this.watch.size,
       repeats: this.repeats.size,
       compacted: this.compacted.size,
+      cutTurns: this.cutTurns.size,
     };
   }
 
@@ -2281,6 +2357,7 @@ export class Orchestrator implements ToolSurface {
     this.watch.delete(id);
     this.repeats.delete(id);
     this.compacted.delete(id);
+    this.cutTurns.delete(id);
   }
 
   /** Giữ các bảng trong bộ nhớ và sổ cái ở kích thước của việc đang chạy, không phải của mọi việc đã từng chạy. */
@@ -2290,12 +2367,20 @@ export class Orchestrator implements ToolSurface {
     // Hai bảng này chỉ có nghĩa với agent đang làm việc; bảng lặp còn dùng cho phiên gốc nên giữ tới khi phiên đóng.
     for (const id of [...this.watch.keys(), ...this.compacted]) if (!this.ledger.openRequestOf(id)) this.forgetHealth(id);
     for (const id of this.repeats.keys()) if (this.ledger.getSession(id)?.closedAt !== null) this.repeats.delete(id);
+    for (const id of this.cutTurns.keys()) if (this.ledger.getSession(id)?.closedAt !== null) this.cutTurns.delete(id);
     const now = this.clock.now();
     if (now - this.lastPrunedAt < 60 * 60_000) return;
     this.lastPrunedAt = now;
     const pruned = this.ledger.prune(this.options.retentionMs ?? 7 * 24 * 60 * 60_000);
     this.counters.pruned += pruned.messageBodies + pruned.operations;
     this.ledger.maintain();
+  }
+
+  /** Phiên gốc cần `mendRoot` xét ở vòng này: phiên mang cờ; ở vòng đầy đủ thêm phiên đã bị báo là mất khỏi host. */
+  private ailingRoots(full: boolean, targets: ReadonlySet<SessionId>): SessionId[] {
+    const flagged = this.ledger.sessionsNeedingAttention().filter((row) => row.role === "lead" && (full || targets.has(row.id)));
+    const gone = full ? this.ledger.renewAdvised().filter((row) => row.renewReason === "gone") : [];
+    return [...new Set([...flagged, ...gone].map((row) => row.id))];
   }
 
   private forgetHealth(id: SessionId): void {
@@ -2342,7 +2427,12 @@ export class Orchestrator implements ToolSurface {
       });
       if (perTurn) this.syncTree(row.treeId);
       if (request && usage?.contextWindowUsedTokens !== undefined) this.observeContext(row.id, usage.contextWindowUsedTokens);
-      if (row.role === "lead" && usage?.contextWindowUsedTokens !== undefined) this.adviseRenew(row, usage.contextWindowUsedTokens);
+      if (row.role === "lead") {
+        if (event.outcome.kind === "failed" && event.turnId !== null) this.cutTurns.set(row.id, event.turnId);
+        // Phiên gốc từng bị báo là hỏng hoặc mất, nay chạy xong một lượt: nó sống lại.
+        const revived = event.outcome.kind === "completed" && row.renewReason !== null && row.renewReason !== "large" && this.ledger.adviseRenew(row.id, null);
+        if (usage?.contextWindowUsedTokens !== undefined) this.adviseRenew(revived ? { ...row, renewReason: null } : row, usage.contextWindowUsedTokens);
+      }
     }
     this.touch(row.id);
   }

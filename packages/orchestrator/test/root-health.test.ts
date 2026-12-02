@@ -1,0 +1,158 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import type { InboxItem } from "@tropero/orchestrator";
+import { TOOLS, quiesce, reply, until, world, type World } from "./world.ts";
+
+const again = (error: string) =>
+  `[tropero] Automated system notice. The agent host cut short the turn in which you were reading the message below (${error}), so tropero is delivering it again, once. If you had already acted on part of it, do not act twice: check with list_agents what is already running.\n\n`;
+const unmarked = (text: string) => text.replace(/\n\n<tropero-message id="[^"]+"\/>$/, "");
+/** Mọi lần kết quả của scout-1 tới Lead, cũ trước. */
+const copies = async (w: World) => (await w.leadInbox()).map((entry) => entry.text).filter((text) => text.includes('<agent-result agent="scout-1"'));
+const advice = (w: World) => w.orchestrator.inbox().filter((item) => item.kind === "renew");
+const leadNow = (w: World) => w.ledger.getSession(w.lead.id) as World["lead"];
+
+/**
+ * scout-1 báo cáo xong và Lead đang đọc kết quả đó. `directive` nằm trong báo cáo nên lái lượt đọc của Lead trên host giả:
+ * `[[sleep:400]]` cho lượt dài 400 ms, `[[fail:…]]` cho lượt hỏng.
+ */
+async function leadReads(w: World, directive: string): Promise<void> {
+  const scout = await w.delegate("scout", "Map the module", reply("MAPPED"));
+  await w.report(scout, `The module has three parts. ${directive}`);
+  await until(async () => (await copies(w)).length >= 1, "the result to reach the lead");
+  // Hộp thư đi đã coi tin là giao xong: từ đây nó không tự gửi lại nữa.
+  await until(() => w.ledger.unconfirmedMessages(w.lead.id).length === 0, "the delivery to be confirmed");
+}
+
+/** Vài vòng xử lý đầy đủ và một lần khởi động lại: thứ gì định gửi thêm thì đã gửi. */
+async function settleTwice(w: World): Promise<void> {
+  await w.host.waitForTurn(leadNow(w).hostSessionId, 2_000);
+  await quiesce(w);
+  w.crash();
+  await w.boot();
+  await quiesce(w);
+}
+
+describe("a lead whose turn the agent host cuts short", () => {
+  it("is given the message it was reading again, exactly once, with a line saying so", async () => {
+    const w = await world({}, TOOLS);
+    await leadReads(w, "[[sleep:400]]");
+    w.host.simulateCrash(w.lead.hostSessionId, "API Error: 529\nOverloaded");
+
+    await until(async () => (await copies(w)).length === 2, "the result to be delivered again");
+    const [first, second] = await copies(w);
+    assert.equal(unmarked(second as string), again("API Error: 529 Overloaded") + unmarked(first as string));
+
+    await settleTwice(w);
+    assert.equal((await copies(w)).length, 2);
+    assert.equal(leadNow(w).attention, null, "the lead is not left marked as failed");
+    assert.deepEqual(advice(w), []);
+  });
+
+  it("is given the message again when the host restarted in the middle of the turn", async () => {
+    const w = await world({}, TOOLS);
+    await leadReads(w, "[[sleep:600]]");
+    await w.host.simulateRestart();
+
+    await until(async () => (await copies(w)).length === 2, "the result to be delivered again");
+    const [first, second] = await copies(w);
+    assert.equal(unmarked(second as string), again("session closed without a turn-ended event") + unmarked(first as string));
+
+    await settleTwice(w);
+    assert.equal((await copies(w)).length, 2);
+    assert.deepEqual(advice(w), []);
+  });
+
+  it("is not given the message again when it was the user who stopped the turn", async () => {
+    const w = await world({}, TOOLS);
+    await leadReads(w, "[[sleep:400]]");
+    await w.host.cancelTurn(w.lead.hostSessionId);
+
+    await settleTwice(w);
+    assert.equal((await copies(w)).length, 1);
+  });
+
+  it("is not sent the message a third time: the user is told to renew the lead, until the lead completes a turn", async () => {
+    const told: InboxItem[] = [];
+    const w = await world({}, { ...TOOLS, onNeedsHuman: (item) => told.push(item) });
+    await leadReads(w, "[[fail:API Error: 529 Overloaded]]");
+
+    await until(() => advice(w).length === 1, "the user to be told");
+    const [item] = advice(w);
+    assert.deepEqual(
+      { ...item, since: 0, waitingMs: 0 },
+      {
+        kind: "renew",
+        subject: "failing",
+        session: "lead-1",
+        tree: "lead-1",
+        owner: null,
+        title: "",
+        what: "The turns of lead-1 keep failing on the agent host",
+        text: "The agent host cut short a turn in which lead-1 was reading a message from tropero, and then the turn in which it read that message again. lead-1 may not have acted on it.",
+        done: "Delivered the message a second time, and will not deliver it a third. The agents of lead-1 keep working and their results are kept. This item goes away once lead-1 completes a turn.",
+        next: ["tropero renew lead-1"],
+        since: 0,
+        waitingMs: 0,
+        needsYou: true,
+      },
+    );
+    await settleTwice(w);
+    assert.equal((await copies(w)).length, 2);
+    assert.deepEqual(told.map((entry) => `${entry.kind}: ${entry.subject}`), ["renew: failing"], "the user is told once");
+
+    await w.say("Carry on with what you have.");
+    assert.deepEqual(advice(w), []);
+    await quiesce(w);
+  });
+});
+
+describe("a lead whose session is gone from the agent host", () => {
+  it("is put before the user, taken back if the host finds the session again, and can still be renewed", async () => {
+    const told: InboxItem[] = [];
+    const w = await world({}, { limits: { renewNoteWaitMs: 500 }, onNeedsHuman: (item) => told.push(item) });
+    const reconnect = async () => {
+      w.host.simulateDisconnect();
+      w.host.simulateReconnect();
+      await w.runtime.reconcile();
+      await w.orchestrator.pump();
+    };
+
+    // Host tạm thời không thấy phiên, rồi thấy lại.
+    const getSession = w.host.getSession.bind(w.host);
+    w.host.getSession = async (id) => (id === w.lead.hostSessionId ? null : getSession(id));
+    await reconnect();
+    assert.deepEqual(advice(w).map((item) => item.subject), ["gone"]);
+    w.host.getSession = getSession;
+    await w.orchestrator.pump();
+    assert.deepEqual(advice(w), []);
+
+    w.host.simulateDeletion(w.lead.hostSessionId);
+    await reconnect();
+    const [item] = advice(w);
+    assert.deepEqual(
+      { ...item, since: 0, waitingMs: 0 },
+      {
+        kind: "renew",
+        subject: "gone",
+        session: "lead-1",
+        tree: "lead-1",
+        owner: null,
+        title: "",
+        what: "The session of lead-1 is gone from the agent host",
+        text: "tropero can no longer find the session of lead-1 on the agent host, so nothing can be delivered to it.",
+        done: "Nothing can be done from here. The agents of lead-1 keep working and their results are kept; a fresh session starts from them.",
+        next: ["tropero renew lead-1"],
+        since: 0,
+        waitingMs: 0,
+        needsYou: true,
+      },
+    );
+    assert.deepEqual(told.map((entry) => entry.subject), ["gone", "gone"]);
+
+    const report = await w.orchestrator.renewLead({ session: "lead-1" });
+    assert.equal(report.generation, 2);
+    assert.notEqual(await w.host.getSession(leadNow(w).hostSessionId), null);
+    assert.deepEqual(advice(w), []);
+    await quiesce(w);
+  });
+});
