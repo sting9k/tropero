@@ -30,7 +30,7 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 | Việc | Trạng thái |
 | --- | --- |
 | Lập sổ việc này | Xong |
-| Rà `.gitignore`, rà lộ bí mật, tạo repo private, push lần đầu | Chờ |
+| Rà `.gitignore`, rà lộ bí mật, tạo repo private `sting9k/tropero`, push lần đầu | Xong |
 | Nghiên cứu nền: bảy mạch, ghi vào `research/` | Đang làm |
 | Tổng hợp nghiên cứu thành `research/synthesis.md`: lấy gì, bỏ gì, vào G nào | Chờ |
 | Mạch prompt: áp kết quả vào prompt Lead, lời giao việc, mô tả tool (trước G6) | Chờ |
@@ -152,9 +152,14 @@ Các quyết định tôi đã tự chọn mà chủ có thể muốn đảo. Vi
 
 | # | Quyết định | Lý do | Đảo lại thế nào |
 | --- | --- | --- | --- |
+| 1 | Commit mang tên `sting9k` và email dạng `…+sting9k@users.noreply.github.com`, đặt riêng cho repo này (`git config` cục bộ) | Luật không đưa tên, email riêng ra dịch vụ ngoài; máy chưa đặt danh tính Git nào cho repo | `git config user.name` / `user.email` trong repo; lịch sử cũ sửa bằng `git rebase --root --exec` nếu cần |
+| 2 | Lịch sử Git bắt đầu bằng bốn commit theo lớp (khung dự án, nền tảng, định nghĩa và room, điều phối), không tách theo G0–G5 | Trước đợt này chưa có commit nào, nên không dựng lại được ranh giới từng G một cách trung thực | Không cần đảo; từ đây mỗi phần việc một commit |
+| 3 | Bỏ cụm ví dụ tên một host khác trong ROADMAP mục 7 | Cho chắc với luật không nhắc tên hệ thống gốc | Thêm lại tay nếu muốn |
+| 4 | Agent phụ nghiên cứu tự ghi file trong `research/`; tôi đọc lại, kiểm các điểm quan trọng rồi mới dùng | Chép lại qua tay tôi tốn ngữ cảnh mà không thêm độ tin cậy. Agent phụ không viết mã và không quyết định | Không cần đảo |
 
 ## Nhật ký mốc
 
 | Ngày | Mốc |
 | --- | --- |
 | 2026-12-03 | G5 xong mã; 175 ca host giả, 40 ca Paseo thật. Bắt đầu đợt tự chủ |
+| 2026-12-03 | Push lần đầu lên repo private. Bản sao sạch chạy `npm run check` đạt; sửa một phụ thuộc khai thiếu ở gói `cli` |
