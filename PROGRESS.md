@@ -9,7 +9,7 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 ## Đang đứng ở đâu
 
 - **Đang làm:** G7. Xong mã và ca kiểm host giả cho hạng mục 1 (file cấu hình), 2 (usage theo phiên và theo cây, `tropero stats`, sổ cái bản 9), 3 (`tropero status` dạng cây, `tropero intent`), 4 (`tropero call`, `tropero stop`, lời gõ ở CLI vào bản ghi lời), 5 (`tropero inbox`), 6 (trần token theo cây, `tropero budget`), 8 (chế độ Lead, nhóm tool `skills`), 9 (`tropero renew`: phiên kế nhiệm của Lead, bản bàn giao dựng từ sổ cái, mục `renew` trong inbox; kèm sửa một lỗi cũ: bộ đối soát chạy giữa lúc tạo phiên thì dừng nhầm phiên đang tạo). Hạng mục 7 và 11 còn phần của ghi đè model. 281 ca host giả xanh.
-- **Bước kế tiếp:** 13 (đo sandbox) → 14 (nợ trên Paseo thật, bộ kiểm thật dùng `tropero call`; ca cây chạm trần; Lead `orchestrate` trên Claude thật không có tool sửa và bị từ chối trên Pi; Lead nạp playbook bằng `Skill`; agent không giao việc có tự nạp playbook không; `tropero renew` trên Claude thật: Lead mới trả lời đúng một dữ kiện chỉ có trong lời của người gửi cho phiên cũ, agent đang chạy không bị dừng khi phiên host cũ bị archive) → tách `orchestrator.ts` (mục 8 của ROADMAP) → làm lại README cho trọn các lệnh của G7 → ca chạy dài giả lập → hai lượt review độc lập → khối trạng thái.
+- **Bước kế tiếp:** 14 (nợ trên Paseo thật, bộ kiểm thật dùng `tropero call`; ca cây chạm trần; Lead `orchestrate` trên Claude thật không có tool sửa và bị từ chối trên Pi; Lead nạp playbook bằng `Skill`; agent không giao việc có tự nạp playbook không; `tropero renew` trên Claude thật: Lead mới trả lời đúng một dữ kiện chỉ có trong lời của người gửi cho phiên cũ, agent đang chạy không bị dừng khi phiên host cũ bị archive) → tách `orchestrator.ts` (mục 8 của ROADMAP) → làm lại README cho trọn các lệnh của G7 → ca chạy dài giả lập → hai lượt review độc lập → khối trạng thái.
 - **G6 đã đóng**: khối trạng thái kèm số đo nằm ở mục G6 của ROADMAP.
 - **Daemon Paseo thử** (`.g0/home`, cổng 6790): bật khi chạy các bộ kiểm thật (`scratchpad/real/run.sh` trong phiên làm việc, hoặc lệnh ở mục 5 của ROADMAP); tắt khi không dùng.
 - **Chạy bộ kiểm thật trên đúng một commit**: dùng một `git worktree` riêng trỏ vào commit đó, để cây làm việc chính vẫn sửa được trong lúc bộ kiểm chạy.
@@ -20,7 +20,7 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 | --- | --- | --- | --- |
 | G5 | Bằng chứng và tiếp tục | Xong | 184 ca host giả, 40 ca Paseo thật (chạy lại sau khi sửa lỗi review). Review độc lập: 10 lỗi đã sửa, phần còn lại ghi ở mục 8 của ROADMAP |
 | G6 | Uỷ quyền lồng nhau và sức khoẻ | Xong | 235 ca host giả, 49 ca Paseo thật (chạy lại sau khi sửa lỗi review). Thiết kế: D22–D29, D42, D43. Hai lượt review độc lập: 17 phát hiện về logic, 25 về câu chữ |
-| G7 | Chế độ Lead và giao diện người dùng | Đang làm | Thiết kế: D30–D41, D44–D52 |
+| G7 | Chế độ Lead và giao diện người dùng | Đang làm | Thiết kế: D30–D41, D44–D53 |
 | G8 | Sổ đăng ký, giám sát, peer cục bộ | Chờ | |
 | G9 | Manager | Chờ | |
 | G10 | Chief | Chờ | |
@@ -97,7 +97,7 @@ Số hạng mục khớp với mục G7 của ROADMAP.
 | 10 | Sức khoẻ của phiên gốc: giao lại một lần tin mà lượt đọc bị cắt; phiên gốc hỏng liên tục hoặc mất thì người được khuyên đổi phiên (D40, D51) | Xong |
 | 11 | Playbook dạng skill (D37) | Xong |
 | 12 | Model theo lần giao: danh sách do người đặt, đối chiếu với host (D38, D52) | Xong |
-| 13 | Phép đo sandbox (D41) | Chờ |
+| 13 | Phép đo sandbox (D41, D53): đã đo, không bật mặc định, README chỉ cách tự bật | Xong |
 | 14 | Nợ từ G6: nén context và dừng vì trần trên Paseo thật; bộ giám sát trên Paseo thật; bộ kiểm thật dùng `tropero call`; Lead khai làn dự định | Chờ |
 | – | Chạy dài giả lập, Paseo thật, review độc lập (logic và câu chữ), khối trạng thái, commit, push | Chờ |
 
@@ -207,6 +207,7 @@ Các quyết định tôi đã tự chọn mà chủ có thể muốn đảo. Vi
 | 30 | **D50**: lời khuyên đổi phiên dùng chung ngưỡng `limits.retireContextTokens` (150k) với việc từ chối tiếp tục agent; Lead không được báo, chỉ người được báo qua `tropero inbox` và lệnh thông báo | Một nghĩa cho một con số; báo cho Lead là thêm một lượt mà nó không làm gì được | Thêm một khoá riêng cho Lead trong `OrchestratorLimits` |
 | 31 | **D51**: tin mà lượt đọc của Lead bị host cắt được gửi lại **cả tin**, một lần; lượt đọc bản gửi lại cũng bị cắt thì tropero thôi gửi và báo người (`renew: failing`). Lượt bị người huỷ không được gửi lại | Sau khi host khởi động lại không gì bảo đảm tin cũ còn trong context; gửi mãi vào một phiên hỏng chỉ tốn token | Gửi lại nhiều lần hơn, hoặc chỉ gửi một dòng nhắc thay cho cả tin |
 | 32 | **D52**: model theo lần giao là danh sách `delegate.models` do người đặt (rỗng = tắt), thay cho công tắc `allowModelOverrides` của D38; `thinking` là chuỗi tự do được đối chiếu với host | Người quyết chi phí bằng cách nêu tên model; Lead không chọn sai được vì lược đồ chỉ liệt kê đúng các tên đó | Trở lại công tắc và cho Lead chọn mọi model host có |
+| 33 | **D53**: không bật hàng rào nào của Claude Code theo mặc định (đã đo: khoá tool file chặn được; sandbox shell chặn được nhưng cắt mạng); README chỉ cách tự bật trong room | Nửa hàng rào cho cảm giác an toàn giả; hàng rào đủ thì làm agent mất mạng, trái luật "agent chạy đủ quyền" | Bật khoá tool file mặc định trong room Claude (một dòng trong `rooms.ts`) |
 
 ## Nhật ký mốc
 
