@@ -57,7 +57,8 @@ const READ_EVIDENCE = {
   inputSchema: { type: "object", additionalProperties: false, required: ["ref"], properties: EVIDENCE_PARAMS },
 } as const;
 
-export function delegateTool(roster: string, maxActive: number): ToolDefinition {
+/** `models`: các model được chọn cho từng lần giao (D52); rỗng thì lược đồ không có `model` và `thinking`. */
+export function delegateTool(roster: string, maxActive: number, models: readonly string[]): ToolDefinition {
   return {
     name: "delegate_agent",
     description:
@@ -79,6 +80,15 @@ export function delegateTool(roster: string, maxActive: number): ToolDefinition 
         },
         ...TERMS_PARAMS,
         files: FILES_PARAM,
+        ...(models.length > 0
+          ? {
+              model: { type: "string", enum: [...models], description: "Run this agent on this model instead of its type's own. Leave it out unless the task calls for a particular model." },
+              thinking: {
+                type: "string",
+                description: 'Reasoning effort for this agent, for example "high". The levels depend on the model: one it does not have is refused, with the list of those it has.',
+              },
+            }
+          : {}),
       },
     },
   };

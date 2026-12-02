@@ -8,6 +8,7 @@ import type {
   HostAdapter,
   HostEvent,
   HostInfo,
+  HostModel,
   HostSession,
   HostWorkspace,
   ProviderCapabilities,
@@ -28,6 +29,8 @@ export interface FakeHostOptions {
   restartReportsFailure?: boolean;
   /** Sự kiện kết thúc lượt không mang `turnId`. */
   eventsOmitTurnId?: boolean;
+  /** Model theo provider. Mặc định: provider `fake` có `model`, không có mức suy luận nào. */
+  models?: Record<string, HostModel[]>;
 }
 
 interface FakeTurn {
@@ -107,6 +110,12 @@ export class FakeHost implements HostAdapter {
   subscribe(listener: (event: HostEvent) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  async listModels(provider: string): Promise<HostModel[]> {
+    this.requireConnected("host.listModels");
+    const models = this.options.models ?? { fake: [{ id: "model", aliases: [], thinking: [] }] };
+    return (models[provider] ?? []).map((model) => ({ ...model }));
   }
 
   capabilities(_provider: string): ProviderCapabilities {

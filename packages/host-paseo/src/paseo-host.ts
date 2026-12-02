@@ -12,6 +12,7 @@ import {
   type HostAdapter,
   type HostEvent,
   type HostInfo,
+  type HostModel,
   type HostSession,
   type HostSessionStatus,
   type HostWorkspace,
@@ -274,6 +275,14 @@ export class PaseoHost implements HostAdapter {
 
   capabilities(provider: string): ProviderCapabilities {
     return CAPABILITIES[provider.split("/")[0] ?? ""] ?? UNKNOWN_PROVIDER;
+  }
+
+  async listModels(provider: string): Promise<HostModel[]> {
+    const operation = "host.listModels";
+    const client = this.requireClient(operation);
+    const listed = await this.guard(operation, () => client.providers.listModels(provider));
+    if (listed.error) throw new TroperoError({ category: "host_unsupported", operation, message: `Paseo could not list the models of ${provider}: ${listed.error}` });
+    return (listed.models ?? []).map((model) => ({ id: model.id, aliases: model.aliases ?? [], thinking: (model.thinkingOptions ?? []).map((option) => option.id) }));
   }
 
   async createSession(spec: SessionSpec): Promise<HostSession> {

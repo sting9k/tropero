@@ -155,6 +155,15 @@ export interface ProviderCapabilities {
   usage: "turn" | "session" | "none";
 }
 
+/** Một model host chạy được cho một provider. */
+export interface HostModel {
+  /** Phần sau tên provider. Ví dụ với `pi/zai/glm-5.3-flash` là `zai/glm-5.3-flash`. */
+  id: string;
+  aliases: string[];
+  /** Các mức suy luận model nhận; rỗng: model không có lựa chọn này. */
+  thinking: string[];
+}
+
 export interface WorktreeSpec {
   repoPath: string;
   baseRef: string;
@@ -184,6 +193,8 @@ export interface HostAdapter {
   subscribe(listener: (event: HostEvent) => void): () => void;
 
   capabilities(provider: string): ProviderCapabilities;
+  /** Các model host chạy được cho một provider (`claude`, `pi`), hỏi lúc chạy vì danh sách đổi theo bản cài. */
+  listModels(provider: string): Promise<HostModel[]>;
 
   createSession(spec: SessionSpec): Promise<HostSession>;
   /** `null`: host khẳng định phiên không tồn tại. Không xác định được thì ném `host_unavailable`. */

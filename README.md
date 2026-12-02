@@ -105,6 +105,18 @@ Every result has a reference, such as `result:scout-1#4`, shown on the result me
 - When an agent finishes with a large context (80,000 tokens or more, as reported by the host), the result message says so: for follow-up work, a fresh agent given the reference is usually cheaper than `resume_agent`.
 - An agent can pass results it holds up to its owner with `attach_handoff`.
 
+### Choosing a model for one agent
+
+Every agent runs on the model of its type, or on the Lead's model when the type names none. To let a Lead pick another model for a single delegation, list the models it may pick:
+
+```bash
+npm run tropero -- config set delegate.models claude/claude-opus-5-5,pi/zai/glm-5.3-flash
+```
+
+`delegate_agent` then takes `model`, limited to that list, and `thinking`, a reasoning level of the chosen model. Each result names the model it came from. A model the agent host cannot run, or a reasoning level the model does not have, is refused before anything starts, with the levels that exist; the daemon also warns at start about a listed model the host does not know. With the list empty, which is the default, neither parameter exists and nothing about models is added to any agent's context. Two more playbooks, for comparing models and for running several attempts, are installed only when the list is not empty.
+
+The same check covers `thinking` in an agent definition file: a level its model does not have is left out and the Lead is told, or the delegation is refused when `strict` is on.
+
 ### Tools
 
 | Who | Tool | What it does |

@@ -22,9 +22,12 @@ describe("settings", () => {
   });
 
   it("takes a value from the file, lets the environment replace it, and lets a flag replace both", (t) => {
-    const dir = home(t, { port: 7001, limits: { taskMaxWallSeconds: 60, questionRemindAfterSeconds: [20, 40] } });
+    const dir = home(t, { port: 7001, delegate: { models: ["claude/claude-opus-5-5"] }, limits: { taskMaxWallSeconds: 60, questionRemindAfterSeconds: [20, 40] } });
 
     const fromFile = loadConfig(dir, {});
+    assert.deepEqual(loadConfig(home(t), {}).get("delegate.models"), [], "no model can be chosen until the user lists some");
+    assert.deepEqual(fromFile.get("delegate.models"), ["claude/claude-opus-5-5"]);
+    assert.deepEqual(loadConfig(dir, { TROPERO_DELEGATE_MODELS: "pi/zai/glm-5.3-flash, claude/claude-haiku-5-5" }).get("delegate.models"), ["pi/zai/glm-5.3-flash", "claude/claude-haiku-5-5"]);
     assert.equal(fromFile.get("port"), 7001);
     assert.equal(sourceOf(fromFile, "port"), "config.json");
     assert.equal(sourceOf(fromFile, "maxRssMb"), "default");
@@ -60,6 +63,7 @@ describe("settings", () => {
     assert.throws(() => loadConfig(home(t, { rooms: "no" }), {}), /Setting "rooms" .* must be true or false; got "no"/);
     assert.throws(() => loadConfig(home(t, { lead: { mode: "solo" } }), {}), /Setting "lead\.mode" in .*config\.json must be one of flexible, orchestrate; got "solo"/);
     assert.throws(() => loadConfig(home(t, { port: 0 }), {}), /Setting "port" .* must be from 1 to 65535; got 0/);
+    assert.throws(() => loadConfig(home(t, { delegate: { models: ["opus"] } }), {}), /Setting "delegate\.models" .* must be a list of provider\/model names, for example \["claude\/claude-opus-5-5"\]; got \["opus"\]/);
     assert.throws(() => loadConfig(home(t, { limits: { activeStepMaxSeconds: 10 } }), {}), /Setting "limits\.activeStepMaxSeconds" .* must be 60 or more; got 10/);
     assert.throws(() => loadConfig(home(t), { TROPERO_QUESTION_REMIND_SECONDS: "5,,x" }), /in the environment variable TROPERO_QUESTION_REMIND_SECONDS must be a list of seconds/);
     assert.throws(() => loadConfig(home(t, "{ port: 1 "), {}), /config\.json is not valid JSON/);

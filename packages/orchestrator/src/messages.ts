@@ -399,6 +399,8 @@ export interface CriterionView {
 export interface ResultView {
   handle: string;
   definition: string | null;
+  /** Model agent đã chạy; chỉ có khi model là thứ chọn được cho từng lần giao (D52). */
+  model: string | null;
   title: string;
   status: ResultStatus;
   body: string;
@@ -549,7 +551,7 @@ export function formatUpdates(notices: NoticeView[], results: ResultView[], cont
   const resultBlocks = results.map((result) => {
     const reason = result.detail ? ` detail="${attribute(result.detail)}"` : "";
     const cause = result.reason ? ` cause="${result.reason}"` : "";
-    const definition = result.definition ? ` type="${result.definition}"` : "";
+    const definition = `${result.definition ? ` type="${result.definition}"` : ""}${result.model ? ` model="${result.model}"` : ""}`;
     const handoff = result.handoff.length > 0 ? ` attached="${result.handoff.join(" ")}"` : "";
     const claims = renderClaims(result.criteria, result.gaps, context.evidenceMaxChars);
     const body = result.body.trim() === "" ? "(the agent left no report)" : quoteAgentText(truncateMiddle(result.body.trim(), context.maxChars));

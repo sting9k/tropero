@@ -118,6 +118,16 @@ export function defineHostContract(name: string, setup: () => Promise<ContractHa
       assert.equal(await h.host.getSession(asHostSessionId("00000000-0000-4000-8000-000000000000")), null);
     });
 
+    it("lists the models a provider can run, the one in use among them", async () => {
+      const [family = "", ...rest] = h.provider.split("/");
+      const model = rest.join("/");
+      const models = await h.host.listModels(family);
+      assert.ok(
+        models.some((candidate) => candidate.id === model || candidate.aliases.includes(model)),
+        `${model} is not among: ${models.map((candidate) => candidate.id).join(", ")}`,
+      );
+    });
+
     it("links a child to its parent and does not wake the parent when the child finishes", async () => {
       const parent = await create({ prompt: h.replyPrompt("PARENT") });
       await h.host.waitForTurn(parent.id, h.turnTimeoutMs);

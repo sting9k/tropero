@@ -15,9 +15,12 @@ const CAPS = { lead: 2_800, delegating: 3_600, leaf: 1_200 };
 const size = (tools: ToolDefinition[]) => Math.ceil(JSON.stringify(tools).length / 4);
 const BUNDLED = loadRoster({ bundled: BUNDLED_AGENTS_DIR });
 
+/** Hai model người cho chọn (D52): mỗi tên thêm chữ vào lược đồ của mọi lượt, nên trần được đo khi chúng có mặt. */
+const CHOICES = ["claude/claude-opus-5-5", "pi/zai/glm-5.3-flash"];
+
 /** Một Lead, một agent còn giao tiếp được và một agent lá, với các loại agent đi kèm tropero. */
 async function surfaces() {
-  const w = await world({}, { ...TOOLS, rosterFor: () => BUNDLED });
+  const w = await world({}, { ...TOOLS, rosterFor: () => BUNDLED, modelChoices: CHOICES });
   const delegating = await w.delegate("generalist", "Middle", "[[sleep:5000]] wait");
   const leaf = await w.delegate("scout", "Leaf", "[[sleep:5000]] wait");
   return {
@@ -57,7 +60,7 @@ describe("the tool surface", () => {
   it("is what the playbooks are written against: every tool, parameter, result state and agent type they name exists", async () => {
     const tools = await surfaces();
     const known = new Set([...vocabulary([...tools.lead, ...tools.delegating]), ...BUNDLED.definitions.keys()]);
-    for (const playbook of bundledPlaybooks().filter((candidate) => !candidate.needsModelOverrides)) {
+    for (const playbook of bundledPlaybooks()) {
       const text = readFileSync(path.join(playbook.dir, "SKILL.md"), "utf8");
       // Chỉ xét định danh trong dấu `…`: `resume_agent`, `writes`, `validator`. Đường dẫn ví dụ như `attempts/a` thì bỏ qua.
       const named = [...text.matchAll(/`([a-z][a-z0-9_-]*)`/g)].map((match) => match[1] as string);

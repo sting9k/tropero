@@ -198,6 +198,7 @@ async function serve(args: Parsed, io: CliIo, argv: string[]): Promise<number> {
         onUnsupported: config.get<boolean>("strict") ? "fail" : "drop",
         limits: config.limits(),
         healthEveryMs: config.get<number>("limits.healthEverySeconds") * 1000,
+        modelChoices: config.get<string[]>("delegate.models"),
       },
       onFatal: fatal,
       maxRssMb: config.get<number>("maxRssMb"),
@@ -536,7 +537,7 @@ async function room(args: Parsed, io: CliIo): Promise<number> {
 }
 
 /** Giá trị như người đọc thấy: `[300, 600]` → `300,600`, chuỗi rỗng → `-`. */
-const shown = (value: unknown) => (Array.isArray(value) ? value.join(",") : value === "" ? "-" : String(value));
+const shown = (value: unknown) => (Array.isArray(value) ? value.join(",") || "-" : value === "" ? "-" : String(value));
 
 /** `tropero config`: mọi khoá, giá trị hiệu lực và nguồn. `config set limits.taskMaxTurns 80`, `config unset port`. */
 async function config(args: Parsed, io: CliIo): Promise<number> {

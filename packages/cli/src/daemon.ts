@@ -28,7 +28,7 @@ export interface DaemonOptions {
   /** Cổng của MCP và API điều khiển. `0`: để hệ điều hành chọn (chỉ dùng cho kiểm thử). */
   port?: number;
   log?: (line: string) => void;
-  orchestrator?: Pick<OrchestratorOptions, "onUnsupported" | "limits" | "coalesceMs" | "sweepMs" | "debounceMs" | "retentionMs" | "healthEveryMs">;
+  orchestrator?: Pick<OrchestratorOptions, "onUnsupported" | "limits" | "coalesceMs" | "sweepMs" | "debounceMs" | "retentionMs" | "healthEveryMs" | "modelChoices">;
   outbox?: { deliverTimeoutMs?: number; resendGraceMs?: number; confirmGraceMs?: number };
   /** `false`: agent chạy với cấu hình của máy thay vì trong room. Mặc định: room ở `<home>/rooms`. */
   rooms?: Rooms | false;
@@ -172,7 +172,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (!rooms) log("rooms are off: agents run with this machine's own agent configuration");
     for (const room of (await rooms?.all()) ?? []) {
       // Playbook (D37) là skill của tropero trong room: ghi lại ở mỗi lần khởi động, để bản đi kèm mã luôn là bản agent nạp.
-      const playbooks = installPlaybooks(path.join(room.dir, "skills"), { modelOverrides: false });
+      const playbooks = installPlaybooks(path.join(room.dir, "skills"), { modelOverrides: (options.orchestrator?.modelChoices ?? []).length > 0 });
       log(`room ${room.provider}: ${room.dir} (login: ${room.login}; playbooks: ${playbooks.join(", ")})`);
       if (room.login === "missing") for (const note of room.notes) log(`warning: ${note}`);
     }
@@ -372,6 +372,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
 
     await runtime.start();
     orchestrator.start();
+    // Model người cho phép chọn mà host không chạy được: nói ngay, thay vì để Lead vấp phải giữa việc.
+    for (const { model, reason } of await orchestrator.unusableModelChoices()) log(`warning: model ${model} in delegate.models cannot be used: ${reason}`);
     closers.push(() => {
       orchestrator.stop();
       runtime.stop();

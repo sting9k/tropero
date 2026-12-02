@@ -146,6 +146,19 @@ describe("tropero daemon", () => {
     }
   });
 
+  it("with models listed for delegation, puts the playbooks that choose a model in the rooms and warns about a listed model the host cannot run", async () => {
+    const s = await sandbox();
+    try {
+      await s.start(0, { orchestrator: { ...TUNING.orchestrator, modelChoices: ["fake/model", "fake/huge"] } });
+      const rooms = s.log.filter((line) => line.startsWith("room "));
+      assert.ok(rooms.length > 0, "the rooms are reported");
+      for (const line of rooms) assert.match(line, /playbooks: tropero-best-of-n, tropero-maker-checker, tropero-model-council, tropero-review-panel, tropero-split-lanes\)$/);
+      assert.deepEqual(s.log.filter((line) => line.startsWith("warning: model ")), ["warning: model fake/huge in delegate.models cannot be used: the agent host does not list it"]);
+    } finally {
+      await s.cleanup();
+    }
+  });
+
   it("tells the user when a lead's session has grown too large, and renews the lead from the CLI", async () => {
     const s = await sandbox();
     try {

@@ -18,7 +18,7 @@ import {
   type ToolSurface,
 } from "@tropero/core";
 import { planLaunch, type AgentDefinition, type Roster } from "@tropero/definitions";
-import { finalMessage, wasProcessed, type AgentCapability, type HostAdapter, type HostEvent, type HostSession, type McpServerSpec, type TranscriptEntry, type TurnOutcome } from "@tropero/host";
+import { finalMessage, wasProcessed, type AgentCapability, type HostAdapter, type HostEvent, type HostModel, type HostSession, type McpServerSpec, type TranscriptEntry, type TurnOutcome } from "@tropero/host";
 import {
   AGENT_OUTCOMES,
   type AgentOutcome,
@@ -98,6 +98,8 @@ export const STOP_AGENT = "stop_agent";
 export const BUDGET_KIND = "budget";
 /** Tin giao lại cho phiên gốc (D40); `refId` là id của tin gốc. Tin loại này không bao giờ được giao lại. */
 export const REDELIVERY_KIND = "redelivery";
+/** Danh sách model của host được giữ chừng này: nó chỉ đổi khi người cài lại provider. */
+const MODEL_LIST_TTL_MS = 10 * 60_000;
 const MESSAGE_MARKS = /<tropero-message id="([^"]+)"\/>/g;
 /** Quá chừng này mà vẫn không dừng xong một cây sau khi khởi động lại thì thôi thử. */
 const STOP_RECOVERY_WINDOW_MS = 10 * 60_000;
@@ -351,6 +353,8 @@ export interface OrchestratorOptions {
    * `drop` (mặc định) vẫn chạy và báo rõ cho chủ; `fail` từ chối giao việc.
    */
   onUnsupported?: "fail" | "drop";
+  /** Model mà Lead và agent được chọn cho từng lần giao, dạng `provider/model` (D52). Rỗng (mặc định): không có lựa chọn nào. */
+  modelChoices?: readonly string[];
   /** Chu kỳ quét toàn bộ, phòng khi lỡ sự kiện. */
   sweepMs?: number;
   /** Gom các sự kiện tới sát nhau vào một lần xử lý. */
@@ -457,6 +461,8 @@ export interface Delegation {
   handle: string;
   definition: string;
   provider: string;
+  /** Mức suy luận người giao chọn cho lần này; `null`: của loại agent hoặc của model. */
+  thinking: string | null;
   /** Trường của định nghĩa không được áp dụng trên provider này. */
   unsupported: Array<{ field: string; reason: string }>;
   /** Làn ghi agent đang giữ; `null`: agent không ghi file. */
@@ -602,6 +608,9 @@ export class Orchestrator implements ToolSurface {
   private readonly coalesceMs: number;
   private readonly neverStartedGraceMs: number;
   private readonly transcriptLimit: number;
+  private readonly modelChoices: readonly string[];
+  /** Theo provider (`claude`, `pi`): số khoá bằng số provider trong cấu hình và trong các định nghĩa. */
+  private readonly modelLists = new Map<string, { at: number; models: HostModel[] }>();
 
   /** Lượt của phiên gốc mà host vừa báo hỏng. Mất khi khởi động lại; khi đó `mendRoot` đọc lượt cuối trong transcript. */
   private readonly cutTurns = new Map<SessionId, string>();
@@ -653,6 +662,7 @@ export class Orchestrator implements ToolSurface {
     this.coalesceMs = options.coalesceMs ?? 1_500;
     this.neverStartedGraceMs = options.neverStartedGraceMs ?? 120_000;
     this.transcriptLimit = options.transcriptLimit ?? 500;
+    this.modelChoices = [...new Set(options.modelChoices ?? [])];
     this.healthEveryMs = options.healthEveryMs ?? DEFAULT_HEALTH_EVERY_MS;
   }
 
@@ -828,18 +838,18 @@ export class Orchestrator implements ToolSurface {
    * Giao một nhiệm vụ cho một agent mới. Trả về ngay khi agent được chấp nhận; kết quả tới sau bằng tin nhắn.
    * Lời giao gồm phần văn tự do (`task`) và phần tropero giữ nguyên rồi kiểm lại lúc báo cáo: tiêu chí nhận, ràng buộc, làn ghi.
    */
-  async delegate(callerId: SessionId, input: TermsInput & { agentType: string; title: string; task: string; files?: string[] }): Promise<Delegation> {
+  async delegate(
+    callerId: SessionId,
+    input: TermsInput & { agentType: string; title: string; task: string; files?: string[]; model?: string; thinking?: string },
+  ): Promise<Delegation> {
     const operation = "orchestrator.delegate";
     const caller = this.requireCaller(callerId, operation);
     const own = this.requireDelegator(caller, operation);
     const definition = this.resolveDefinition(caller, input.agentType, operation);
+    const plan = await this.planFor(caller, definition, input, operation);
+    // Từ đây tới lúc giữ chỗ không có lần `await` nào: sức chứa và làn được xét rồi giữ trong cùng một nhịp.
     this.requireCapacity(caller, own, operation);
     const writes = this.claimLane(caller, own, definition.name, input.writes ?? null, null, operation);
-
-    const [family = "", ...model] = caller.provider.split("/");
-    const plan = planLaunch(definition, { provider: family, model: model.join("/") || null }, (provider) => this.host.capabilities(provider), {
-      onUnsupported: this.options.onUnsupported ?? "drop",
-    });
 
     const id = newSessionId();
     const requestId = newRequestId();
@@ -909,7 +919,88 @@ export class Orchestrator implements ToolSurface {
       this.starting.delete(id);
     }
     this.touch(id);
-    return { handle, definition: definition.name, provider: plan.spec.provider, unsupported: plan.unsupported, writes };
+    return { handle, definition: definition.name, provider: plan.spec.provider, thinking: input.thinking ?? null, unsupported: plan.unsupported, writes };
+  }
+
+  /**
+   * Cấu hình sẽ thật sự chạy cho một lần giao: model và mức suy luận người giao chọn (D52) đè lên của loại agent,
+   * rồi cả hai được đối chiếu với host. Pi nhận mức suy luận sai thì lặng lẽ chạy `medium`, nên phải hỏi trước khi tạo.
+   */
+  private async planFor(caller: SessionRow, definition: AgentDefinition, chosen: { model?: string; thinking?: string }, operation: string) {
+    const choosing = chosen.model !== undefined || chosen.thinking !== undefined;
+    if (choosing && this.modelChoices.length === 0) {
+      throw new TroperoError({ category: "invalid_request", operation, message: "Choosing a model or a reasoning level per agent is turned off.", nextAction: 'Leave "model" and "thinking" out.' });
+    }
+    if (chosen.model !== undefined && !this.modelChoices.includes(chosen.model)) {
+      throw new TroperoError({
+        category: "invalid_request",
+        operation,
+        message: `"${chosen.model}" is not a model you may choose.`,
+        nextAction: `Use one of: ${this.modelChoices.join(", ")}; or leave "model" out.`,
+      });
+    }
+    const [chosenFamily = "", ...chosenModel] = (chosen.model ?? "").split("/");
+    const effective: AgentDefinition = {
+      ...definition,
+      ...(chosen.model !== undefined ? { provider: chosenFamily, model: chosenModel.join("/") } : {}),
+      ...(chosen.thinking !== undefined ? { thinking: chosen.thinking } : {}),
+    };
+    const [family = "", ...model] = caller.provider.split("/");
+    const onUnsupported = this.options.onUnsupported ?? "drop";
+    const plan = planLaunch(effective, { provider: family, model: model.join("/") || null }, (provider) => this.host.capabilities(provider), { onUnsupported });
+    if (!choosing && !plan.spec.thinking) return plan;
+
+    const [planFamily = "", ...planModel] = plan.spec.provider.split("/");
+    const id = planModel.join("/");
+    let listed: HostModel | undefined;
+    try {
+      listed = (await this.modelsOf(planFamily)).find((candidate) => candidate.id === id || candidate.aliases.includes(id));
+    } catch (error) {
+      // Loại agent tự khai mức suy luận mà host không liệt kê được model: chạy như trước nay, host tự xét lúc tạo.
+      if (choosing || (isTroperoError(error) && error.category === "host_unavailable")) throw error;
+      return plan;
+    }
+    if (!listed) {
+      if (chosen.model === undefined) return plan;
+      throw new TroperoError({ category: "host_unsupported", operation, message: `The agent host has no model "${chosen.model}".`, nextAction: 'Use another model, or leave "model" out.' });
+    }
+    const level = plan.spec.thinking;
+    if (!level || listed.thinking.includes(level)) return plan;
+    const has = listed.thinking.length > 0 ? `it has: ${listed.thinking.join(", ")}` : "it has none to choose from";
+    if (chosen.thinking !== undefined || onUnsupported === "fail") {
+      throw new TroperoError({
+        category: "invalid_request",
+        operation,
+        message: `Model ${plan.spec.provider} has no reasoning level "${level}" (${has}).`,
+        nextAction: chosen.thinking !== undefined ? 'Use one of those, or leave "thinking" out.' : `Tell the user that the "${definition.name}" agent type asks for a level its model does not have.`,
+      });
+    }
+    // Mức suy luận sai nằm trong file định nghĩa: bỏ nó, chạy với mức mặc định của model, và nói rõ với người giao.
+    const { thinking: _dropped, ...spec } = plan.spec;
+    return { spec, unsupported: [...plan.unsupported, { field: "thinking", reason: `model ${plan.spec.provider} has no reasoning level "${level}"; ${has}` }] };
+  }
+
+  private async modelsOf(provider: string): Promise<HostModel[]> {
+    const cached = this.modelLists.get(provider);
+    if (cached && this.clock.now() - cached.at < MODEL_LIST_TTL_MS) return cached.models;
+    const models = await this.host.listModels(provider);
+    this.modelLists.set(provider, { at: this.clock.now(), models });
+    return models;
+  }
+
+  /** Các model trong `modelChoices` mà host không chạy được, kèm lý do: để báo cho người lúc khởi động. */
+  async unusableModelChoices(): Promise<Array<{ model: string; reason: string }>> {
+    const unusable: Array<{ model: string; reason: string }> = [];
+    for (const choice of this.modelChoices) {
+      const [family = "", ...model] = choice.split("/");
+      const id = model.join("/");
+      try {
+        if (!(await this.modelsOf(family)).some((candidate) => candidate.id === id || candidate.aliases.includes(id))) unusable.push({ model: choice, reason: "the agent host does not list it" });
+      } catch (error) {
+        unusable.push({ model: choice, reason: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    return unusable;
   }
 
   /** Các agent đang làm việc cho `callerId`, đang chờ trả lời, hoặc đang chờ giao kết quả. */
@@ -2167,7 +2258,17 @@ export class Orchestrator implements ToolSurface {
       switch (name) {
         case "delegate_agent": {
           const title = cleanTitle(text("title"));
-          return { text: this.describeDelegation(await this.delegate(session.id, { agentType: text("agent_type"), title, task: text("task"), ...terms(), files: files() }), title) };
+          const chosen = { model: optionalText(input, "model"), thinking: optionalText(input, "thinking") };
+          const delegation = await this.delegate(session.id, {
+            agentType: text("agent_type"),
+            title,
+            task: text("task"),
+            ...terms(),
+            files: files(),
+            ...(chosen.model !== undefined ? { model: chosen.model } : {}),
+            ...(chosen.thinking !== undefined ? { thinking: chosen.thinking } : {}),
+          });
+          return { text: this.describeDelegation(delegation, title) };
         }
         case "list_agents":
           return { text: describeAgents(this.listAgents(session.id)) };
@@ -3555,7 +3656,7 @@ export class Orchestrator implements ToolSurface {
       roster = `(agent definitions failed to load: ${error instanceof Error ? error.message : String(error)})`;
     }
     const names = new Set(own.map((tool) => tool.name));
-    return [...own, delegateTool(roster, this.limits.maxActiveAgents), ...OWNER_TOOLS.filter((tool) => !names.has(tool.name))];
+    return [...own, delegateTool(roster, this.limits.maxActiveAgents, this.modelChoices), ...OWNER_TOOLS.filter((tool) => !names.has(tool.name))];
   }
 
   /** Agent của một chủ còn nhiệm vụ đang mở. `blocked`: đang chờ chủ trả lời. */
@@ -3580,6 +3681,7 @@ export class Orchestrator implements ToolSurface {
     return {
       handle: session?.handle ?? result.sessionId,
       definition: session?.definition ?? null,
+      model: this.modelChoices.length > 0 ? (session?.provider ?? null) : null,
       title: request?.title ?? "",
       status: result.status,
       body: result.body,
@@ -3620,7 +3722,7 @@ export class Orchestrator implements ToolSurface {
 
   private describeDelegation(delegation: Delegation, title: string): string {
     const lines = [
-      `Accepted: ${delegation.handle} (${delegation.definition} on ${delegation.provider}) is now working on "${title}".`,
+      `Accepted: ${delegation.handle} (${delegation.definition} on ${delegation.provider}${delegation.thinking ? `, reasoning ${delegation.thinking}` : ""}) is now working on "${title}".`,
       "Its result will arrive in this conversation as a message when it finishes. Do not poll or wait in a loop: delegate more work, continue with something else, or end your turn.",
     ];
     if (delegation.writes) {
