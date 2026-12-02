@@ -8,18 +8,19 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 
 ## Đang đứng ở đâu
 
-- **Đang làm:** G6. Thiết kế đã chốt thành D22–D29 trong ROADMAP; đang viết mã theo thứ tự hạng mục 1 → 10 của mục G6.
-- **Bước kế tiếp:** hạng mục 1 (sửa chữ: đóng khung kết quả, đổi tên tham số, lỗi thiếu bước kế tiếp) → D22/D23 → D24 → D25/D26 → D27 → D28 → D29 → đối soát → trả nợ → ca chạy dài → Paseo thật → review độc lập → khối trạng thái.
-- **Agent phụ còn chạy nền:** đọc hai bài viết, bộ skill và các bài nói (`research/articles-and-talks.md`). Khi có: đọc, bổ sung mục 9 của `research/synthesis.md`.
-- **Daemon Paseo thử** (`.g0/home`, cổng 6790) đang bật cho các bộ kiểm thật; tắt khi không dùng.
+- **Đang làm:** G7. Xong mã và ca kiểm host giả cho hạng mục 1 (file cấu hình), 2 (usage theo phiên và theo cây, `tropero stats`, sổ cái bản 9), 3 (`tropero status` dạng cây, `tropero intent`), 4 (`tropero call`, `tropero stop`, lời gõ ở CLI vào bản ghi lời). Hạng mục 7 và 11 xong một nửa: đã có ca kiểm giữ trần bề mặt tool và năm playbook cùng hàm cài; còn thiếu việc cài vào room lúc daemon khởi động và phần của ghi đè model. 260 ca host giả xanh.
+- **Bước kế tiếp:** hạng mục 5 (`tropero inbox`, thay `tropero questions`) → 6 (trần token theo cây, `tropero budget`) → 8 (chế độ Lead, nhóm tool `skills`) cùng phần còn lại của 11 (cài playbook vào room) → 9 (phiên kế nhiệm) → 10 (D40) → 12 (ghi đè model) → 13 (đo sandbox) → 14 (nợ trên Paseo thật, bộ kiểm thật dùng `tropero call`) → ca chạy dài giả lập → hai lượt review độc lập → khối trạng thái.
+- **G6 đã đóng**: khối trạng thái kèm số đo nằm ở mục G6 của ROADMAP.
+- **Daemon Paseo thử** (`.g0/home`, cổng 6790): bật khi chạy các bộ kiểm thật (`scratchpad/real/run.sh` trong phiên làm việc, hoặc lệnh ở mục 5 của ROADMAP); tắt khi không dùng.
+- **Chạy bộ kiểm thật trên đúng một commit**: dùng một `git worktree` riêng trỏ vào commit đó, để cây làm việc chính vẫn sửa được trong lúc bộ kiểm chạy.
 
 ## Bảng tổng
 
 | G | Nội dung | Trạng thái | Ghi chú |
 | --- | --- | --- | --- |
 | G5 | Bằng chứng và tiếp tục | Xong | 184 ca host giả, 40 ca Paseo thật (chạy lại sau khi sửa lỗi review). Review độc lập: 10 lỗi đã sửa, phần còn lại ghi ở mục 8 của ROADMAP |
-| G6 | Uỷ quyền lồng nhau và sức khoẻ | Đang làm | Thiết kế: D22–D29 |
-| G7 | Chế độ Lead và giao diện người dùng | Chờ | |
+| G6 | Uỷ quyền lồng nhau và sức khoẻ | Xong | 235 ca host giả, 49 ca Paseo thật (chạy lại sau khi sửa lỗi review). Thiết kế: D22–D29, D42, D43. Hai lượt review độc lập: 17 phát hiện về logic, 25 về câu chữ |
+| G7 | Chế độ Lead và giao diện người dùng | Đang làm | Thiết kế: D30–D41, D44–D46 |
 | G8 | Sổ đăng ký, giám sát, peer cục bộ | Chờ | |
 | G9 | Manager | Chờ | |
 | G10 | Chief | Chờ | |
@@ -32,9 +33,9 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 | --- | --- |
 | Lập sổ việc này | Xong |
 | Rà `.gitignore`, rà lộ bí mật, tạo repo private `sting9k/tropero`, push lần đầu | Xong |
-| Nghiên cứu nền: tám mạch, ghi vào `research/` | Xong bảy; còn bài viết và bài nói |
-| Tổng hợp nghiên cứu thành `research/synthesis.md`: lấy gì, bỏ gì, vào G nào | Xong (còn mục 9) |
-| Mạch prompt: áp kết quả vào prompt Lead, lời giao việc, mô tả tool | Đang làm, là hạng mục 1–3 của G6 |
+| Nghiên cứu nền: tám mạch, ghi vào `research/` | Xong |
+| Tổng hợp nghiên cứu thành `research/synthesis.md`: lấy gì, bỏ gì, vào G nào | Xong |
+| Mạch prompt: áp kết quả vào prompt Lead, lời giao việc, mô tả tool | Xong ở G6; G7 áp tiếp cho playbook |
 
 ## G5. Bằng chứng và tiếp tục
 
@@ -53,36 +54,52 @@ Số hạng mục khớp với mục G6 của ROADMAP.
 | # | Việc | Trạng thái |
 | --- | --- | --- |
 | – | Nghiên cứu và quyết định D22–D29, sửa ROADMAP trước khi viết mã | Xong |
-| 1 | Sửa chữ: đóng khung và vô hiệu thẻ trong kết quả, đổi tên tham số, lỗi thiếu bước kế tiếp, `scout.md`, `ship.md` | Chờ |
-| 2 | Lời giao có tiêu chí (D22), báo cáo theo tiêu chí (D23); sổ cái bản 7 | Chờ |
-| 3 | Lời của người đi nguyên văn (D24) | Chờ |
-| 4 | Uỷ quyền lồng nhau, ba trần (D25) | Chờ |
-| 5 | Chờ con, cổng hoàn tất của cha, dừng cây con mồ côi (D26) | Chờ |
-| 6 | Làn ghi (D27) | Chờ |
-| 7 | Ngân sách, mã lý do, cảnh báo, đứng lâu, lặp (D28); usage trong lớp tiếp hợp | Chờ |
-| 8 | Gửi lại lời giao sau khi nén; từ chối tiếp tục phiên quá ngưỡng (D29) | Chờ |
-| 9 | Đối soát agent lạ trong Paseo | Chờ |
-| 10 | Trả nợ: B5, B13, mất lease, quá bộ nhớ, `supervise()`, tiếp tục agent dừng giữa lượt, Pi chết lúc rảnh | Chờ |
-| – | Ca chạy dài giả lập cho cây ba tầng, có giết tiến trình ngẫu nhiên | Chờ |
-| – | Kiểm Paseo thật, review độc lập, khối trạng thái, commit, push | Chờ |
+| 1 | Sửa chữ: đóng khung và vô hiệu thẻ trong kết quả, đổi tên tham số, lỗi thiếu bước kế tiếp, `scout.md`, `ship.md` | Xong |
+| 2 | Lời giao có tiêu chí (D22), báo cáo theo tiêu chí (D23); sổ cái bản 7 | Xong |
+| 3 | Lời của người đi nguyên văn (D24) | Xong |
+| 4 | Uỷ quyền lồng nhau, ba trần (D25) | Xong |
+| 5 | Chờ con, cổng hoàn tất của cha, dừng cây con mồ côi (D26) | Xong |
+| 6 | Làn ghi (D27) | Xong |
+| 7 | Ngân sách, mã lý do, cảnh báo, đứng lâu, lặp (D28); usage trong lớp tiếp hợp | Xong |
+| 8 | Gửi lại lời giao sau khi nén; từ chối tiếp tục phiên quá ngưỡng (D29) | Xong |
+| 9 | Đối soát agent lạ trong Paseo | Xong |
+| 10 | Trả nợ: B5, B13, mất lease, quá bộ nhớ, `supervise()`, tiếp tục agent dừng giữa lượt, Pi chết lúc rảnh | Xong |
+| – | Ca chạy dài giả lập cho cây ba tầng, có giết tiến trình ngẫu nhiên | Xong |
+| – | Kiểm Paseo thật, review độc lập, khối trạng thái, commit, push | Xong |
 
-Còn lại từ review G5, làm trong hạng mục 10: kiểm `supervise()`, mất lease, canh bộ nhớ, hết hạn `STOP_RECOVERY_WINDOW_MS`; nghi vấn hai lần SIGINT tới tiến trình con khi Ctrl-C; nhánh `not_authorized` của `resume_agent` (chỉ tới được khi có uỷ quyền lồng nhau). Dọn mã: `openRequests(id)[0]` thành một hàm; `canceled && inline` đang gộp "chủ dừng" với "dừng cả cây".
+Rà khi đóng G6:
+
+- **Nợ chuyển đi** (mục 8 của ROADMAP): gửi lại lời giao sau khi nén và dừng vì trần trên Paseo thật, bộ giám sát trên Paseo thật, Lead khai làn dự định → G7; làn đo bằng Git → G9; dọn bản ghi lời → G8.
+- **Lỗi chấp nhận mới** (mục 9): B15 (tropero chết giữa hai bước của `interrupt_agent`), B16 (lời trả lời qua `tropero answer` không vào bản ghi lời), B17 (agent lạ phát hiện chậm một chu kỳ), B18 (thời gian làm việc tính lại từ 0 khi nâng cấp sổ cái).
+- **Bài học mang sang G7:**
+  1. Review câu chữ là một lượt riêng, không gộp với review logic: nó tìm ra hai lỗ thiết kế (D42, D43) mà review mã không thấy.
+  2. Mỗi phát hiện được nhận phải có ca kiểm đỏ trên mã cũ. Dựng một bản mã trước khi sửa (`git worktree`) rồi chạy chính ca mới trên đó; hai ca đầu tiên tôi viết đỏ vì câu chữ chứ không vì lỗi, phải tách ra mới thấy.
+  3. Mọi văn bản đi qua tay một agent trước khi vào tin của tropero đều phải qua `quoteAgentText`, kể cả thứ tropero "tự viết" nhưng có chứa tên do agent đặt (tên tool, tiêu đề phiên, tên việc).
+  4. Thứ gì đo theo đồng hồ thì phải nghĩ tới máy ngủ và tropero tắt: cộng dồn theo bước, không lấy hiệu hai mốc.
+  5. Không sửa mã `orchestrator`, `ledger`, `cli` trong lúc bộ kiểm thật đang chạy: daemon của bộ kiểm được dựng từ mã nguồn ở mỗi ca.
 
 ## G7. Chế độ Lead và giao diện người dùng
 
-| Việc | Trạng thái |
-| --- | --- |
-| Nghiên cứu: chế độ điều phối, playbook nạp khi cần, giao diện người giám sát cây agent | Chờ |
-| Hai chế độ `flexible` và `orchestrate`; đổi chế độ là một lần chuyển giao context | Chờ |
-| File cấu hình và các khoá | Chờ |
-| Lệnh: cây trạng thái, `stop` cả cây, `stats` token và chi phí, `inbox` | Chờ |
-| Đo và đặt trần lược đồ tool theo vai, có ca kiểm thử giữ | Chờ |
-| Playbook cho Lead dạng skill; bật nhóm `skills` | Chờ |
-| Ghi đè model theo lần giao; kiểm `thinking` trên agent thật | Chờ |
-| Trần chi phí theo cây | Chờ |
-| Lệnh gọi tool thay Lead từ CLI cho kiểm thử | Chờ |
-| Thử sandbox gốc của Claude Code | Chờ |
-| Chạy dài giả lập, Paseo thật, review, khối trạng thái, commit, push | Chờ |
+Số hạng mục khớp với mục G7 của ROADMAP.
+
+| # | Việc | Trạng thái |
+| --- | --- | --- |
+| – | Nghiên cứu và quyết định D30–D41, viết lại mục G7 của ROADMAP trước khi viết mã | Xong |
+| 1 | File cấu hình (D30): `config.json`, `tropero config`, `config set`, `config unset`; thêm khoá `activeStepMaxSeconds` | Xong |
+| 2 | Usage theo phiên, `tropero stats` (D34); sổ cái bản 9 | Xong |
+| 3 | `tropero status` là một cây; `tropero intent <lead>` | Xong |
+| 4 | `tropero call`, `tropero stop` (D33); lời người nói qua CLI vào bản ghi lời (B16) | Xong |
+| 5 | `tropero inbox` (D39) | Chờ |
+| 6 | Trần token theo cây, `tropero budget` (D35) | Chờ |
+| 7 | Trần bề mặt tool theo vai, có ca kiểm giữ (D36) | Đang làm |
+| 8 | Chế độ Lead `flexible` / `orchestrate`, nhóm tool `skills` (D31) | Chờ |
+| 9 | Phiên kế nhiệm `tropero lead renew` (D32) | Chờ |
+| 10 | Giao lại một lần tin mà lượt đọc bị cắt (D40) | Chờ |
+| 11 | Playbook dạng skill (D37) | Đang làm |
+| 12 | Ghi đè model theo lần giao (D38) | Chờ |
+| 13 | Phép đo sandbox (D41) | Chờ |
+| 14 | Nợ từ G6: nén context và dừng vì trần trên Paseo thật; bộ giám sát trên Paseo thật; bộ kiểm thật dùng `tropero call`; Lead khai làn dự định | Chờ |
+| – | Chạy dài giả lập, Paseo thật, review độc lập (logic và câu chữ), khối trạng thái, commit, push | Chờ |
 
 ## G8. Sổ đăng ký, giám sát, peer cục bộ
 
@@ -168,6 +185,16 @@ Các quyết định tôi đã tự chọn mà chủ có thể muốn đảo. Vi
 | 9 | **D23**: agent không còn báo `failed`; chúng báo `partial` hoặc `not_done`. `failed` chỉ do hệ thống ghi | Tách "agent nói thật là chưa xong" khỏi "hệ thống hỏng" | Đổi enum của `report_result` |
 | 10 | **D29**: bỏ "phiên kế nhiệm khi context lớn" khỏi G6, thay bằng gửi lại lời giao sau khi nén; phiên kế nhiệm làm ở G7 | Agent một nhiệm vụ không có ranh giới lượt để bàn giao | Làm lại theo kế hoạch cũ ở G7 |
 | 11 | **D26**: cha chết thì các agent con còn mở bị dừng, kết quả của chúng gắn vào kết quả của cha | Không ai còn giữ kế hoạch để dùng kết quả của chúng; làn ghi không bị giữ vô chủ | Đổi sang "để chạy tiếp và báo lên ông" |
+| 12 | **D28, trần mặc định của một nhiệm vụ**: 50 lượt, 2 000 000 token (vào cộng ra, không tính cache đọc), 8 giờ không kể lúc chờ chủ trả lời; cảnh báo ở 80% | Đủ rộng để không chặn việc thật (số đo trên Paseo thật ghi ở khối trạng thái G6), đủ chặt để một agent chạy vòng không đốt cả đêm | `limits.taskMaxTurns`, `taskMaxTokens`, `taskMaxWallMs`, `budgetWarnRatio`; đặt 0 là tắt trần đó. Thành khoá cấu hình ở G7 |
+| 13 | **D28**: agent bị dừng vì chạm trần thì kết quả là `failed` và phiên đó không tiếp tục được bằng `resume_agent`; chủ giao agent mới kèm `result:` của agent cũ | Một phiên đã đốt hết trần thường là phiên đang lạc; tiếp tục nó là tiêu tiếp vào chỗ lạc | Cho `budget_exceeded` vào nhóm "kết thúc sạch" trong `endedCleanly` |
+| 14 | **D27**: loại agent là "có sửa file" khi định nghĩa không khai `capabilities` hoặc có `edit`; loại như vậy mà không được cho `writes` thì giữ cả thư mục làm việc. Agent chỉ có `shell` không bị tính là sửa file | Phía an toàn cho loại sửa file; còn `shell` thì gần như loại nào cũng có, tính cả nó là chặn hết việc chạy song song | Thêm `shell` vào điều kiện `writer` trong `claimLane` |
+| 15 | **D28**: "đứng lâu" là 20 phút không có bước mới, xét mỗi 5 phút; tropero chỉ báo chủ, không tự dừng và không tự khởi động lại | Một lệnh build hay test dài là bình thường; dừng nhầm đắt hơn báo nhầm | `limits.stalledAfterMs` (0 là tắt), `healthEveryMs` |
+| 16 | Các ý nghiên cứu hoãn sang G7–G9 (Lead khai làn dự định, `reads`, nhãn bằng chứng, hook chặn kết thúc phiên…) | Mỗi ý cần một thứ chưa có ở G6; bảng ở mục 9 của `research/synthesis.md` ghi nơi nhận | Kéo về sớm hơn nếu chủ cần |
+| 17 | **D42**: giới hạn (`constraints`) của nhiệm vụ một agent đang làm được tropero chép nguyên văn vào lời giao của mọi agent nó tạo ra; tiêu chí nhận thì không đi xuống | Không có nó thì giao việc là đường vòng qua một lệnh cấm. Cái giá: một giới hạn không liên quan vẫn đi theo, tốn vài dòng | Bỏ phần `own?.brief?.constraints` trong `limitsFor` |
+| 18 | **D43**: câu trả lời của chủ không nới được làn của agent; muốn nới thì `reply_agent` phải kèm `writes` là làn mới, và làn mới được kiểm chồng lấn | Một câu "được" nói miệng làm sổ cái ghi một làn còn agent sửa ở làn khác | Bỏ tham số `writes` của `reply_agent` và câu dặn trong lời giao |
+| 19 | **Đổi việc (`interrupt_agent`) đặt lại trần của nhiệm vụ**: lượt, token, thời gian và số lần giao tính lại từ 0 | Nhiệm vụ mới là một việc khác; không đặt lại thì một agent sống lâu bị dừng vì việc cũ. Mặt trái: chủ đổi việc liên tục thì một agent không bao giờ chạm trần của nhiệm vụ (trần theo cây ở G7 chặn phía này) | Bỏ phần đặt lại trong `retaskRequest` |
+| 20 | **Trần thời gian là thời gian làm việc**: cộng dồn từng bước giữa hai lần xét, mỗi bước tối đa 5 phút; lúc chờ chủ trả lời không tính | Máy ngủ một đêm hay tropero tắt không được tính là agent đã làm tám tiếng | `activeStepMaxMs` (sẽ thành khoá cấu hình ở G7) |
+| 21 | **Làn so không phân biệt hoa thường**; dấu ngoặc `[]`, `{}` là tên thật, chỉ `*` và `?` bị coi là mẫu | Hệ file mặc định của macOS và Windows không phân biệt hoa thường; `app/[id]` là tên thư mục thật ở nhiều dự án | `covers` và `normalizeLane` trong `lanes.ts` |
 
 ## Nhật ký mốc
 
@@ -177,3 +204,5 @@ Các quyết định tôi đã tự chọn mà chủ có thể muốn đảo. Vi
 | 2026-12-03 | Push lần đầu lên repo private. Bản sao sạch chạy `npm run check` đạt; sửa một phụ thuộc khai thiếu ở gói `cli` |
 | 2026-12-03 | Review độc lập G5: sửa 10 lỗi (dọn phiên bị một phiên hỏng chặn, đổi việc mất khi host chập chờn, lệnh dừng cũ huỷ thế hệ mới, daemon chết vì `GET //`, vượt trần khi giao song song, sổ cái hỏng sau COMMIT lỗi, và bốn lỗi nhỏ). 184 ca host giả |
 | 2026-12-03 | Bảy bản nghiên cứu và bản tổng hợp; D22–D29; G6 được viết lại trong ROADMAP |
+| 2026-12-03 | G6 xong mã: lời giao có tiêu chí, báo cáo theo tiêu chí, lời của người nguyên văn, uỷ quyền lồng nhau, làn ghi, ngân sách và cảnh báo sức khoẻ, gửi lại lời giao sau khi nén. 220 ca host giả; sổ cái bản 7 |
+| 2026-12-03 | G6 đóng: hai lượt review độc lập (logic 17 phát hiện, câu chữ 25), D42 và D43, sổ cái bản 8; 235 ca host giả, 49 ca Paseo thật chạy lại sau khi sửa. G7 đã có thiết kế D30–D41 và hạng mục 1 |
