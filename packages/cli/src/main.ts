@@ -4,8 +4,6 @@ import { isTroperoError } from "@tropero/core";
 import { TrustStore, loadRoster, locateProject, resolveRosterDirs, troperoHome, type AgentDefinition } from "@tropero/definitions";
 import { Rooms, loginCommand } from "@tropero/rooms";
 
-const DEFAULT_PASEO_URL = "ws://127.0.0.1:6767/ws";
-
 const USAGE = `Usage: tropero <command> [options]
 
 Commands:
@@ -13,6 +11,9 @@ Commands:
                                        Run the tropero daemon in the foreground; it restarts itself after a crash
   lead --provider <provider/model> [--cwd <dir>] [--title <text>] [prompt...]
                                        Open a Lead session that can delegate work
+  config [--json]                      Show every setting, its value and where the value comes from
+  config set <setting> <value>         Change a setting in config.json (applies when the daemon next starts)
+  config unset <setting>               Remove a setting from config.json, back to its default
   status [--json]                      Show the daemon and its sessions
   questions [--json]                   List the questions agents are waiting on
   answer <agent> <text...>             Answer an agent's question yourself, in place of its owner
@@ -23,13 +24,9 @@ Commands:
   untrust [<dir>]                      Stop trusting a project
 
 Environment:
-  TROPERO_HOME        Data directory (default ~/.tropero)
-  TROPERO_PASEO_URL   Paseo daemon to connect to (default ${DEFAULT_PASEO_URL})
-  TROPERO_PORT        Port for agent tools and the control API (default 6810)
-  TROPERO_NOTIFY_COMMAND  Shell command to run when a question needs you (details in TROPERO_AGENT, TROPERO_QUESTION, ...)
-  TROPERO_MAX_RSS_MB  Memory limit; above it the daemon stops cleanly and is restarted (default 1536)
-  TROPERO_QUESTION_REMIND_SECONDS    Waits before each reminder of an unanswered question (default "300,600")
-  TROPERO_QUESTION_ESCALATE_SECONDS  Wait before an unanswered question moves one level up (default 1800; 0 turns it off)
+  TROPERO_HOME            Data directory (default ~/.tropero); settings live in its config.json
+  TROPERO_PASEO_PASSWORD  Password of the Paseo daemon, when it has one
+  Settings can also come from the environment; "tropero config" names the variable for each one that can.
 `;
 
 export interface CliIo {
@@ -146,32 +143,21 @@ async function supervise(argv: string[], io: CliIo): Promise<number> {
   }
 }
 
-/** `"300,600"` → `[300_000, 600_000]`. Trả về `null` khi biến không được đặt. */
-function secondsList(name: string): number[] | null {
-  const raw = process.env[name];
-  if (raw === undefined || raw.trim() === "") return null;
-  const values = raw.split(",").map((part) => Number(part.trim()));
-  if (values.some((value) => !Number.isFinite(value) || value < 0)) throw new Error(`${name} must be a comma-separated list of seconds, for example "300,600"; got "${raw}"`);
-  return values.map((value) => value * 1000);
-}
-
 /** Chạy daemon ở tiền cảnh tới khi nhận SIGINT hoặc SIGTERM. */
 async function serve(args: Parsed, io: CliIo, argv: string[]): Promise<number> {
   if (!args.flags.has("no-supervise")) return supervise(argv.filter((arg, index) => !(arg === "serve" && index === argv.indexOf("serve"))), io);
-  const { startDaemon, DEFAULT_PORT } = await import("./daemon.ts");
+  const { startDaemon } = await import("./daemon.ts");
+  const { loadConfig } = await import("./config.ts");
   const { PaseoHost } = await import("@tropero/host-paseo");
-  const url = String(args.flags.get("paseo") ?? process.env.TROPERO_PASEO_URL ?? DEFAULT_PASEO_URL);
-  const port = Number(args.flags.get("port") ?? process.env.TROPERO_PORT ?? DEFAULT_PORT);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`invalid port "${String(args.flags.get("port") ?? process.env.TROPERO_PORT)}"`);
-  const maxRssMb = Number(process.env.TROPERO_MAX_RSS_MB ?? 0);
-  const notify = args.flags.get("notify") ?? process.env.TROPERO_NOTIFY_COMMAND;
-  const remind = secondsList("TROPERO_QUESTION_REMIND_SECONDS");
-  const escalate = secondsList("TROPERO_QUESTION_ESCALATE_SECONDS");
-  if (escalate && escalate.length !== 1) throw new Error("TROPERO_QUESTION_ESCALATE_SECONDS takes one number of seconds");
-  const limits = {
-    ...(remind ? { questionRemindAfterMs: remind } : {}),
-    ...(escalate ? { questionEscalateAfterMs: escalate[0] as number, humanRepeatMs: Math.max(escalate[0] as number, 60_000) } : {}),
-  };
+  const text = (flag: string) => (typeof args.flags.get(flag) === "string" ? { text: args.flags.get(flag) as string, flag } : null);
+  const config = loadConfig(troperoHome(), process.env, {
+    ...(text("paseo") ? { paseoUrl: text("paseo") } : {}),
+    ...(text("port") ? { port: text("port") } : {}),
+    ...(text("notify") ? { notifyCommand: text("notify") } : {}),
+    ...(args.flags.has("strict") ? { strict: { text: "true", flag: "strict" } } : {}),
+    ...(args.flags.has("no-rooms") ? { rooms: { text: "false", flag: "no-rooms" } } : {}),
+  } as Record<string, { text: string; flag: string }>);
+  const notify = config.get<string>("notifyCommand");
 
   let exitCode = 0;
   let finish: () => void = () => {};
@@ -192,20 +178,24 @@ async function serve(args: Parsed, io: CliIo, argv: string[]): Promise<number> {
   process.once("SIGINT", finish);
   process.once("SIGTERM", finish);
 
-  const host = new PaseoHost({ url, ...(process.env.TROPERO_PASEO_PASSWORD ? { password: process.env.TROPERO_PASEO_PASSWORD } : {}) });
+  const host = new PaseoHost({ url: config.get<string>("paseoUrl"), ...(process.env.TROPERO_PASEO_PASSWORD ? { password: process.env.TROPERO_PASEO_PASSWORD } : {}) });
   await host.connect();
   let daemon;
   try {
     daemon = await startDaemon({
       home: troperoHome(),
       host,
-      port,
+      port: config.get<number>("port"),
       log: (line) => io.err(`[tropero] ${line}`),
-      orchestrator: { onUnsupported: args.flags.has("strict") ? "fail" : "drop", limits },
+      orchestrator: {
+        onUnsupported: config.get<boolean>("strict") ? "fail" : "drop",
+        limits: config.limits(),
+        healthEveryMs: config.get<number>("limits.healthEverySeconds") * 1000,
+      },
       onFatal: fatal,
-      ...(typeof notify === "string" && notify !== "" ? { notifyCommand: notify } : {}),
-      ...(Number.isFinite(maxRssMb) && maxRssMb > 0 ? { maxRssMb } : {}),
-      ...(args.flags.has("no-rooms") ? { rooms: false as const } : {}),
+      maxRssMb: config.get<number>("maxRssMb"),
+      ...(notify !== "" ? { notifyCommand: notify } : {}),
+      ...(config.get<boolean>("rooms") ? {} : { rooms: false as const }),
     });
   } catch (error) {
     await host.close();
@@ -219,7 +209,8 @@ async function serve(args: Parsed, io: CliIo, argv: string[]): Promise<number> {
 
 async function lead(args: Parsed, io: CliIo): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
-  const provider = args.flags.get("provider") ?? process.env.TROPERO_LEAD_PROVIDER;
+  const { loadConfig } = await import("./config.ts");
+  const provider = args.flags.get("provider") ?? loadConfig(troperoHome()).get<string>("lead.provider");
   if (typeof provider !== "string" || !provider.includes("/")) {
     throw new Error('lead needs --provider <provider/model>, for example "--provider claude/claude-sonnet-5-5"');
   }
@@ -344,6 +335,40 @@ async function room(args: Parsed, io: CliIo): Promise<number> {
   return 0;
 }
 
+/** Giá trị như người đọc thấy: `[300, 600]` → `300,600`, chuỗi rỗng → `-`. */
+const shown = (value: unknown) => (Array.isArray(value) ? value.join(",") : value === "" ? "-" : String(value));
+
+/** `tropero config`: mọi khoá, giá trị hiệu lực và nguồn. `config set limits.taskMaxTurns 80`, `config unset port`. */
+async function config(args: Parsed, io: CliIo): Promise<number> {
+  const { loadConfig, writeSetting } = await import("./config.ts");
+  const home = troperoHome();
+  const action = args.positional[1];
+  if (action === "set" || action === "unset") {
+    const key = args.positional[2];
+    const value = args.positional.slice(3).join(" ");
+    if (!key || (action === "set" && args.positional.length < 4)) {
+      throw new Error(action === "set" ? "config set needs a setting and a value, for example: tropero config set limits.taskMaxTurns 80" : "config unset needs a setting, for example: tropero config unset limits.taskMaxTurns");
+    }
+    const written = writeSetting(home, key, action === "set" ? value : null);
+    const entry = loadConfig(home).entries.find((candidate) => candidate.key === key);
+    io.out(action === "set" ? `${key} = ${shown(written.value)} in ${written.file}` : `${key} removed from ${written.file}; the default is ${shown(written.value)}`);
+    if (entry && entry.source !== "config.json" && entry.source !== "default") io.out(`Note: ${entry.source} is set and overrides the file; the value in effect is ${shown(entry.value)}.`);
+    io.out('The daemon reads the file when it starts: restart "tropero serve" to apply this.');
+    return 0;
+  }
+  if (action !== undefined) throw new Error(`unknown config command "${action}"; use "tropero config", "tropero config set <setting> <value>" or "tropero config unset <setting>"`);
+
+  const loaded = loadConfig(home);
+  if (args.flags.has("json")) {
+    io.out(JSON.stringify({ file: loaded.file, settings: loaded.entries.map(({ key, value, source, env, describe }) => ({ key, value, source, env: env ?? null, describe })) }, null, 2));
+    return 0;
+  }
+  io.out(table([["SETTING", "VALUE", "FROM", "WHAT IT DOES"], ...loaded.entries.map((entry) => [entry.key, shown(entry.value), entry.source, entry.env ? `${entry.describe} (${entry.env})` : entry.describe])]));
+  io.out(`\nFile: ${loaded.file}`);
+  io.out("Times are in seconds. A running daemon keeps the values it started with.");
+  return 0;
+}
+
 export function run(argv: string[], io: CliIo): number | Promise<number> {
   const fail = (error: unknown): number => {
     const next = isTroperoError(error) && error.nextAction ? `\n${error.nextAction}` : "";
@@ -363,6 +388,8 @@ export function run(argv: string[], io: CliIo): number | Promise<number> {
         return lead(args, io).catch(fail);
       case "status":
         return status(args, io).catch(fail);
+      case "config":
+        return config(args, io).catch(fail);
       case "definitions":
         return definitions(args, io);
       case "room":

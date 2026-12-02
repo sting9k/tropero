@@ -1,0 +1,265 @@
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { TroperoError } from "@tropero/core";
+import { DEFAULT_HEALTH_EVERY_MS, DEFAULT_LIMITS, type OrchestratorLimits } from "@tropero/orchestrator";
+
+export const DEFAULT_PASEO_URL = "ws://127.0.0.1:6767/ws";
+export const DEFAULT_PORT = 6810;
+export const DEFAULT_MAX_RSS_MB = 1536;
+
+/**
+ * Kiểu của một khoá cấu hình.
+ * - `seconds`: file ghi giây, mã dùng mili giây. Ví dụ `1800` → `1_800_000`.
+ * - `secondsList`: ví dụ `[300, 600]`, hoặc `"300,600"` từ biến môi trường.
+ */
+type Kind = "string" | "boolean" | "integer" | "ratio" | "seconds" | "secondsList";
+
+export interface Setting {
+  /** Tên trong file, có chấm cho khoá lồng nhau. Ví dụ `limits.taskMaxTurns` là `{"limits": {"taskMaxTurns": …}}`. */
+  key: string;
+  kind: Kind;
+  /** Giá trị mặc định, theo đơn vị của file. */
+  fallback: unknown;
+  describe: string;
+  /** Biến môi trường ghi đè lên file. */
+  env?: string;
+  /** Giá trị nhỏ nhất và lớn nhất cho phép. */
+  min?: number;
+  max?: number;
+}
+
+type LimitRow = [name: string, limit: keyof OrchestratorLimits, kind: Kind, describe: string, env?: string | null, min?: number];
+
+/** Mỗi trần của bộ điều phối có đúng một khoá `limits.*`. Tên khoá có đuôi `Seconds` thì trần tương ứng có đuôi `Ms`. */
+const LIMITS: LimitRow[] = [
+  ["maxActiveAgents", "maxActiveAgents", "integer", "Agents one owner may run at the same time"],
+  ["maxAgentDepth", "maxAgentDepth", "integer", "Levels below a Lead: 2 is Lead, agent, agent's agent"],
+  ["maxTreeAgents", "maxTreeAgents", "integer", "Agents open at once under one Lead"],
+  ["maxDelegationsPerTask", "maxDelegationsPerTask", "integer", "Delegations an agent may make within one task"],
+  ["maxResumes", "maxResumes", "integer", "Times one agent session may be continued"],
+  ["taskMaxTurns", "taskMaxTurns", "integer", "Turns one task may take; 0 turns the limit off"],
+  ["taskMaxTokens", "taskMaxTokens", "integer", "Input plus output tokens one task may use; 0 turns the limit off"],
+  ["taskMaxWallSeconds", "taskMaxWallMs", "seconds", "Time one task may take, not counting waits for its owner; 0 turns the limit off"],
+  ["budgetWarnRatio", "budgetWarnRatio", "ratio", "Share of a limit at which the owner is warned"],
+  ["stalledAfterSeconds", "stalledAfterMs", "seconds", "A running agent with no new step for this long is reported; 0 turns it off"],
+  ["repeatNoteAt", "repeatNoteAt", "integer", "Identical tool calls in a row before the agent is told"],
+  ["repeatAlertAt", "repeatAlertAt", "integer", "Identical tool calls in a row before the owner is told"],
+  ["maxReportNudges", "maxReportNudges", "integer", "Reminders to report before a task is recorded as failed"],
+  ["maxQuestionsPerTask", "maxQuestionsPerTask", "integer", "Questions an agent may ask its owner within one task"],
+  ["maxNotesPerTask", "maxNotesPerTask", "integer", "Notes an agent may send its owner within one task"],
+  ["questionRemindAfterSeconds", "questionRemindAfterMs", "secondsList", "Waits before each reminder of an unanswered question", "TROPERO_QUESTION_REMIND_SECONDS"],
+  ["questionEscalateAfterSeconds", "questionEscalateAfterMs", "seconds", "Wait before an unanswered question moves one level up; 0 turns it off", "TROPERO_QUESTION_ESCALATE_SECONDS"],
+  ["humanRepeatSeconds", "humanRepeatMs", "seconds", "Wait before you are told again about something still waiting for you"],
+  ["intentMaxChars", "intentMaxChars", "integer", "Characters of your own words copied into each assignment; 0 stops copying them"],
+  ["intentStoreChars", "intentStoreChars", "integer", "Characters of your own words kept for agents to read back"],
+  ["resultMaxChars", "resultMaxChars", "integer", "Characters of one result shown to its owner; the full text stays readable by ref"],
+  ["batchMaxResults", "batchMaxResults", "integer", "Results delivered in one message"],
+  ["evidenceMaxChars", "evidenceMaxChars", "integer", "Characters of evidence shown per acceptance criterion"],
+  ["noticeMaxChars", "noticeMaxChars", "integer", "Characters of one question or note"],
+  ["entryMaxChars", "entryMaxChars", "integer", "Characters of one transcript entry when an agent's work is read"],
+  ["transcriptMaxChars", "transcriptMaxChars", "integer", "Characters of one transcript read"],
+  ["maxAttachments", "maxAttachments", "integer", "Attachments on one assignment"],
+  ["attachmentMaxBytes", "attachmentMaxBytes", "integer", "Size of one attached file"],
+  ["attachmentInlineChars", "attachmentInlineChars", "integer", "Characters of an attached result copied into the assignment"],
+  ["largeContextTokens", "largeContextTokens", "integer", "Context size at which the owner is advised to start a fresh agent"],
+  ["retireContextTokens", "retireContextTokens", "integer", "Context size above which a session cannot be continued"],
+  ["compactionMinTokens", "compactionMinTokens", "integer", "Smallest context whose halving counts as a compaction"],
+  // Dưới một phút thì bước cộng dồn có thể ngắn hơn chu kỳ quét, và trần thời gian sẽ đếm thiếu.
+  ["activeStepMaxSeconds", "activeStepMaxMs", "seconds", "Longest gap between two checks of an agent that counts as work; a longer one (the machine asleep) counts as this much", null, 60],
+];
+
+const toFile = (kind: Kind, value: unknown): unknown =>
+  kind === "seconds" ? (value as number) / 1000 : kind === "secondsList" ? (value as number[]).map((ms) => ms / 1000) : value;
+const fromFile = (kind: Kind, value: unknown): unknown =>
+  kind === "seconds" ? (value as number) * 1000 : kind === "secondsList" ? (value as number[]).map((seconds) => seconds * 1000) : value;
+
+export const SETTINGS: Setting[] = [
+  { key: "paseoUrl", kind: "string", fallback: DEFAULT_PASEO_URL, env: "TROPERO_PASEO_URL", describe: "Paseo daemon to connect to" },
+  { key: "port", kind: "integer", fallback: DEFAULT_PORT, env: "TROPERO_PORT", min: 1, max: 65535, describe: "Port for agent tools and the control API" },
+  { key: "notifyCommand", kind: "string", fallback: "", env: "TROPERO_NOTIFY_COMMAND", describe: "Shell command to run when something needs you" },
+  { key: "maxRssMb", kind: "integer", fallback: DEFAULT_MAX_RSS_MB, env: "TROPERO_MAX_RSS_MB", min: 1, describe: "Memory limit; above it the daemon stops cleanly and is restarted" },
+  { key: "strict", kind: "boolean", fallback: false, describe: "Refuse a delegation when the provider cannot apply part of the agent definition" },
+  { key: "rooms", kind: "boolean", fallback: true, describe: "Run agents with tropero's own agent configuration instead of this machine's" },
+  { key: "lead.provider", kind: "string", fallback: "", env: "TROPERO_LEAD_PROVIDER", describe: 'Provider and model for "tropero lead" when --provider is not given' },
+  { key: "limits.healthEverySeconds", kind: "seconds", fallback: DEFAULT_HEALTH_EVERY_MS / 1000, min: 1, describe: "How often agents are checked for stalls, compaction and strangers" },
+  ...LIMITS.map(
+    ([name, limit, kind, describe, env, min]): Setting => ({ key: `limits.${name}`, kind, fallback: toFile(kind, DEFAULT_LIMITS[limit]), describe, ...(env ? { env } : {}), ...(min !== undefined ? { min } : {}) }),
+  ),
+];
+
+const BY_KEY = new Map(SETTINGS.map((setting) => [setting.key, setting]));
+
+export type Source = "default" | "config.json" | `env ${string}` | `--${string}`;
+
+export interface Config {
+  /** Đường dẫn file, dù có hay chưa. */
+  file: string;
+  /** Mọi khoá theo thứ tự khai báo, kèm giá trị hiệu lực (đơn vị của file) và nơi nó đến. */
+  entries: Array<Setting & { value: unknown; source: Source }>;
+  get<T = unknown>(key: string): T;
+  /** Các trần của bộ điều phối, đã đổi về mili giây. */
+  limits(): Partial<OrchestratorLimits>;
+}
+
+export const configFile = (home: string) => path.join(home, "config.json");
+
+function invalid(message: string, nextAction?: string): TroperoError {
+  return new TroperoError({ category: "invalid_request", operation: "config", message, ...(nextAction ? { nextAction } : {}) });
+}
+
+/** Ví dụ `limits.taskMaxTurn` → gợi ý các khoá `limits.*`; `prot` → gợi ý các khoá gốc. */
+function unknownKey(key: string, where: string | null): TroperoError {
+  const section = key.includes(".") ? `${key.slice(0, key.indexOf("."))}.` : "";
+  const siblings = SETTINGS.map((setting) => setting.key).filter((name) => (section ? name.startsWith(section) : !name.includes(".")));
+  const valid = siblings.length > 0 ? siblings : SETTINGS.map((setting) => setting.key);
+  return invalid(`Unknown setting "${key}"${where ? ` in ${where}` : ""}.`, `Valid settings here: ${valid.join(", ")}. Run "tropero config" to see every setting and what it does.`);
+}
+
+/** Kiểm một giá trị đã ở dạng của file. Trả về giá trị, hoặc ném lỗi nêu khoá và dạng mong đợi. */
+function check(setting: Setting, value: unknown, where: string | null, written: string = JSON.stringify(value)): unknown {
+  const bad = (expected: string) => invalid(`Setting "${setting.key}"${where ? ` in ${where}` : ""} must be ${expected}; got ${written}.`);
+  const number = (candidate: unknown, whole: boolean) => typeof candidate === "number" && Number.isFinite(candidate) && candidate >= 0 && (!whole || Number.isInteger(candidate));
+  switch (setting.kind) {
+    case "string":
+      if (typeof value !== "string") throw bad("a string");
+      break;
+    case "boolean":
+      if (typeof value !== "boolean") throw bad("true or false");
+      break;
+    case "integer":
+      if (!number(value, true)) throw bad("a whole number, 0 or more");
+      break;
+    case "seconds":
+      if (!number(value, false)) throw bad("a number of seconds, 0 or more");
+      break;
+    case "ratio":
+      if (!number(value, false) || (value as number) > 1) throw bad("a number from 0 to 1");
+      break;
+    case "secondsList":
+      if (!Array.isArray(value) || !value.every((item) => number(item, false))) throw bad("a list of seconds, for example [300, 600]");
+      break;
+  }
+  if (typeof value === "number" && ((setting.min !== undefined && value < setting.min) || (setting.max !== undefined && value > setting.max))) {
+    throw bad(setting.max !== undefined ? `from ${setting.min ?? 0} to ${setting.max}` : `${setting.min} or more`);
+  }
+  return value;
+}
+
+/** Đổi chữ (biến môi trường, đối số dòng lệnh) thành giá trị theo kiểu của khoá. Ví dụ `"300,600"` → `[300, 600]`. */
+export function parseText(setting: Setting, text: string, where: string | null): unknown {
+  const raw = text.trim();
+  const value =
+    setting.kind === "string"
+      ? text
+      : setting.kind === "boolean"
+        ? raw === "true" || (raw === "false" ? false : raw)
+        : setting.kind === "secondsList"
+          ? raw.split(",").map((part) => (part.trim() === "" ? Number.NaN : Number(part.trim())))
+          : raw === ""
+            ? raw
+            : Number(raw);
+  return check(setting, value, where, JSON.stringify(text));
+}
+
+/** `{"limits": {"taskMaxTurns": 80}}` → `[["limits.taskMaxTurns", 80]]`. Mảng là giá trị, không phải nhánh. */
+function flatten(node: Record<string, unknown>, prefix = ""): Array<[string, unknown]> {
+  return Object.entries(node).flatMap(([name, value]): Array<[string, unknown]> =>
+    value !== null && typeof value === "object" && !Array.isArray(value) && !BY_KEY.has(prefix + name)
+      ? flatten(value as Record<string, unknown>, `${prefix}${name}.`)
+      : [[prefix + name, value]],
+  );
+}
+
+function readFile(file: string): Record<string, unknown> {
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw invalid(`Could not read ${file}: ${(error as Error).message}`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    throw invalid(`${file} is not valid JSON: ${(error as Error).message}`, "Fix the file, or remove it to go back to the defaults.");
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw invalid(`${file} must hold one JSON object, for example {"port": 6810}.`);
+  return parsed as Record<string, unknown>;
+}
+
+/**
+ * Giá trị hiệu lực của mọi khoá: mặc định, rồi `config.json`, rồi biến môi trường, rồi `flags` (cờ dòng lệnh).
+ * Khoá lạ hoặc giá trị sai kiểu là lỗi: một trần gõ sai tên không được lặng lẽ thành mặc định.
+ */
+export function loadConfig(home: string, env: NodeJS.ProcessEnv = process.env, flags: Record<string, { text: string; flag: string }> = {}): Config {
+  const file = configFile(home);
+  const stored = new Map<string, unknown>();
+  for (const [key, value] of flatten(readFile(file))) {
+    const setting = BY_KEY.get(key);
+    if (!setting) throw unknownKey(key, file);
+    stored.set(key, check(setting, value, file));
+  }
+  const entries = SETTINGS.map((setting) => {
+    const flag = flags[setting.key];
+    if (flag) return { ...setting, value: parseText(setting, flag.text, `--${flag.flag}`), source: `--${flag.flag}` as const };
+    const fromEnv = setting.env ? env[setting.env] : undefined;
+    if (setting.env && fromEnv !== undefined && fromEnv.trim() !== "") {
+      return { ...setting, value: parseText(setting, fromEnv, `the environment variable ${setting.env}`), source: `env ${setting.env}` as const };
+    }
+    return stored.has(setting.key) ? { ...setting, value: stored.get(setting.key), source: "config.json" as const } : { ...setting, value: setting.fallback, source: "default" as const };
+  });
+  const values = new Map(entries.map((entry) => [entry.key, entry]));
+  const get = <T>(key: string): T => {
+    const entry = values.get(key);
+    if (!entry) throw new Error(`no such setting: ${key}`);
+    return entry.value as T;
+  };
+  return {
+    file,
+    entries,
+    get,
+    limits: () => {
+      const limits = Object.fromEntries(LIMITS.map(([name, limit, kind]) => [limit, fromFile(kind, get(`limits.${name}`))])) as Partial<OrchestratorLimits>;
+      // Chỉ đặt quãng leo thang (cách cũ, qua biến môi trường): quãng báo lại cho người đi theo nó.
+      if (values.get("limits.questionEscalateAfterSeconds")?.source !== "default" && values.get("limits.humanRepeatSeconds")?.source === "default") {
+        limits.humanRepeatMs = Math.max(limits.questionEscalateAfterMs as number, 60_000);
+      }
+      return limits;
+    },
+  };
+}
+
+/**
+ * Sửa một khoá trong `config.json`, giữ nguyên các khoá khác. `text === null`: bỏ khoá, về lại mặc định.
+ * File được kiểm trọn trước khi ghi, và ghi qua file tạm để không bao giờ để lại một file dở.
+ */
+export function writeSetting(home: string, key: string, text: string | null): { file: string; value: unknown } {
+  const setting = BY_KEY.get(key);
+  if (!setting) throw unknownKey(key, null);
+  const file = configFile(home);
+  const root = readFile(file);
+  const parts = key.split(".");
+  const leaf = parts.pop() as string;
+  let node = root;
+  for (const part of parts) {
+    const next = node[part];
+    if (next === undefined && text === null) return { file, value: setting.fallback };
+    if (next === undefined) node[part] = {};
+    else if (next === null || typeof next !== "object" || Array.isArray(next)) throw invalid(`"${part}" in ${file} must be an object.`);
+    node = node[part] as Record<string, unknown>;
+  }
+  if (text === null) delete node[leaf];
+  else node[leaf] = parseText(setting, text, null);
+  for (const [name, value] of Object.entries(root)) if (value !== null && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 0) delete root[name];
+  for (const [name, value] of flatten(root)) {
+    const known = BY_KEY.get(name);
+    if (!known) throw unknownKey(name, file);
+    check(known, value, file);
+  }
+  mkdirSync(home, { recursive: true });
+  const temporary = `${file}.${process.pid}.tmp`;
+  writeFileSync(temporary, `${JSON.stringify(root, null, 2)}\n`);
+  renameSync(temporary, file);
+  return { file, value: text === null ? setting.fallback : node[leaf] };
+}

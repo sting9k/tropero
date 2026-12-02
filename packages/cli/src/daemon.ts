@@ -13,13 +13,13 @@ import { Orchestrator, type OrchestratorOptions, type QuestionView } from "@trop
 import { Rooms } from "@tropero/rooms";
 import { Runtime } from "@tropero/runtime";
 
-export const DEFAULT_PORT = 6810;
+import { DEFAULT_MAX_RSS_MB, DEFAULT_PORT } from "./config.ts";
+
 const LEASE_KEY = "daemon";
 const LEASE_TTL_MS = 30_000;
 /** Thân của một lời gọi điều khiển không bao giờ cần lớn hơn chừng này. */
 const CONTROL_BODY_MAX = 1024 * 1024;
 const WATCHDOG_MS = 60_000;
-const DEFAULT_MAX_RSS_MB = 1536;
 
 export interface DaemonOptions {
   /** Thư mục dữ liệu: sổ cái `ledger.db` và `daemon.json`. */
@@ -28,7 +28,7 @@ export interface DaemonOptions {
   /** Cổng của MCP và API điều khiển. `0`: để hệ điều hành chọn (chỉ dùng cho kiểm thử). */
   port?: number;
   log?: (line: string) => void;
-  orchestrator?: Pick<OrchestratorOptions, "onUnsupported" | "limits" | "coalesceMs" | "sweepMs" | "debounceMs" | "retentionMs">;
+  orchestrator?: Pick<OrchestratorOptions, "onUnsupported" | "limits" | "coalesceMs" | "sweepMs" | "debounceMs" | "retentionMs" | "healthEveryMs">;
   outbox?: { deliverTimeoutMs?: number; resendGraceMs?: number; confirmGraceMs?: number };
   /** `false`: agent chạy với cấu hình của máy thay vì trong room. Mặc định: room ở `<home>/rooms`. */
   rooms?: Rooms | false;

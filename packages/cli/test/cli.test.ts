@@ -133,8 +133,46 @@ describe("tropero CLI", () => {
     try {
       const result = s.cli("serve", "--port", "99999");
       assert.equal(result.code, 1);
-      assert.equal(result.err.match(/invalid port "99999"/g)?.length, 1);
+      assert.equal(result.err.match(/Setting "port" in --port must be from 1 to 65535; got "99999"/g)?.length, 1);
       assert.doesNotMatch(result.err, /restarting/);
+    } finally {
+      s.cleanup();
+    }
+  });
+
+  it("refuses to start the daemon on a config file with an unknown setting, and names it", () => {
+    const s = sandbox();
+    try {
+      mkdirSync(s.home, { recursive: true });
+      writeFileSync(path.join(s.home, "config.json"), JSON.stringify({ limits: { taskMaxTurn: 80 } }));
+      const result = s.cli("serve");
+      assert.equal(result.code, 1);
+      assert.equal(result.err.match(/Unknown setting "limits\.taskMaxTurn"/g)?.length, 1);
+      assert.match(result.err, /limits\.taskMaxTurns/);
+    } finally {
+      s.cleanup();
+    }
+  });
+
+  it("changes a setting from the command line and shows where each value in effect comes from", () => {
+    const s = sandbox();
+    try {
+      const set = s.cli("config", "set", "limits.taskMaxTurns", "80");
+      assert.equal(set.code, 0, set.err);
+      assert.match(set.out, /^limits\.taskMaxTurns = 80 in .*config\.json\n.*restart "tropero serve"/);
+
+      const shown = s.cli("config").out;
+      assert.match(shown, /^limits\.taskMaxTurns\s+80\s+config\.json\s/m);
+      assert.match(shown, /^limits\.taskMaxTokens\s+2000000\s+default\s/m);
+      assert.match(shown, /^limits\.questionRemindAfterSeconds\s+300,600\s+default\s.*\(TROPERO_QUESTION_REMIND_SECONDS\)$/m);
+
+      const json = JSON.parse(s.cli("config", "--json").out) as { file: string; settings: Array<{ key: string; value: unknown; source: string }> };
+      assert.equal(json.file, path.join(s.home, "config.json"));
+      assert.deepEqual(json.settings.find((entry) => entry.key === "limits.taskMaxTurns"), { key: "limits.taskMaxTurns", value: 80, source: "config.json", env: null, describe: "Turns one task may take; 0 turns the limit off" });
+
+      const unset = s.cli("config", "unset", "limits.taskMaxTurns");
+      assert.match(unset.out, /^limits\.taskMaxTurns removed from .*; the default is 50/);
+      assert.equal(s.cli("config", "set", "limits.taskMaxTurns").code, 1);
     } finally {
       s.cleanup();
     }

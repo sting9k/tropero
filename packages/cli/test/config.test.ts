@@ -1,0 +1,96 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, it, type TestContext } from "node:test";
+import { DEFAULT_LIMITS } from "@tropero/orchestrator";
+import { configFile, loadConfig, writeSetting } from "../src/config.ts";
+
+function home(t: TestContext, file?: unknown): string {
+  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "tropero-config-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  if (file !== undefined) writeFileSync(configFile(dir), typeof file === "string" ? file : JSON.stringify(file));
+  return dir;
+}
+
+const sourceOf = (config: ReturnType<typeof loadConfig>, key: string) => config.entries.find((entry) => entry.key === key)?.source;
+
+describe("settings", () => {
+  it("with no file and no environment, gives the orchestrator exactly its built-in limits", (t) => {
+    // Mọi trần phải có một khoá, và đơn vị của file (giây) phải đổi về đúng mili giây.
+    assert.deepEqual(loadConfig(home(t), {}).limits(), DEFAULT_LIMITS);
+  });
+
+  it("takes a value from the file, lets the environment replace it, and lets a flag replace both", (t) => {
+    const dir = home(t, { port: 7001, limits: { taskMaxWallSeconds: 60, questionRemindAfterSeconds: [20, 40] } });
+
+    const fromFile = loadConfig(dir, {});
+    assert.equal(fromFile.get("port"), 7001);
+    assert.equal(sourceOf(fromFile, "port"), "config.json");
+    assert.equal(sourceOf(fromFile, "maxRssMb"), "default");
+    assert.equal(fromFile.limits().taskMaxWallMs, 60_000);
+    assert.deepEqual(fromFile.limits().questionRemindAfterMs, [20_000, 40_000]);
+
+    const fromEnv = loadConfig(dir, { TROPERO_PORT: "7002", TROPERO_QUESTION_REMIND_SECONDS: "5, 10" });
+    assert.equal(fromEnv.get("port"), 7002);
+    assert.equal(sourceOf(fromEnv, "port"), "env TROPERO_PORT");
+    assert.deepEqual(fromEnv.limits().questionRemindAfterMs, [5_000, 10_000]);
+
+    const fromFlag = loadConfig(dir, { TROPERO_PORT: "7002" }, { port: { text: "7003", flag: "port" } });
+    assert.equal(fromFlag.get("port"), 7003);
+    assert.equal(sourceOf(fromFlag, "port"), "--port");
+  });
+
+  it("refuses a file with a setting it does not know, naming the setting and the ones that exist beside it", (t) => {
+    const dir = home(t, { limits: { taskMaxTurn: 80 } });
+    assert.throws(
+      () => loadConfig(dir, {}),
+      (error: Error & { nextAction?: string }) => {
+        assert.match(error.message, /Unknown setting "limits\.taskMaxTurn" in .*config\.json/);
+        assert.match(error.nextAction ?? "", /limits\.taskMaxTurns/);
+        assert.doesNotMatch(error.nextAction ?? "", /paseoUrl/);
+        return true;
+      },
+    );
+  });
+
+  it("refuses a value of the wrong shape, from the file or from the environment, and says what shape it wants", (t) => {
+    assert.throws(() => loadConfig(home(t, { limits: { taskMaxTurns: "many" } }), {}), /Setting "limits\.taskMaxTurns" in .*config\.json must be a whole number, 0 or more; got "many"/);
+    assert.throws(() => loadConfig(home(t, { limits: { budgetWarnRatio: 80 } }), {}), /must be a number from 0 to 1; got 80/);
+    assert.throws(() => loadConfig(home(t, { rooms: "no" }), {}), /Setting "rooms" .* must be true or false; got "no"/);
+    assert.throws(() => loadConfig(home(t, { port: 0 }), {}), /Setting "port" .* must be from 1 to 65535; got 0/);
+    assert.throws(() => loadConfig(home(t, { limits: { activeStepMaxSeconds: 10 } }), {}), /Setting "limits\.activeStepMaxSeconds" .* must be 60 or more; got 10/);
+    assert.throws(() => loadConfig(home(t), { TROPERO_QUESTION_REMIND_SECONDS: "5,,x" }), /in the environment variable TROPERO_QUESTION_REMIND_SECONDS must be a list of seconds/);
+    assert.throws(() => loadConfig(home(t, "{ port: 1 "), {}), /config\.json is not valid JSON/);
+    assert.throws(() => loadConfig(home(t, "[1]"), {}), /must hold one JSON object/);
+  });
+
+  it("keeps the older rule for the escalation variable: the repeat to the human follows it unless set on its own", (t) => {
+    assert.equal(loadConfig(home(t), { TROPERO_QUESTION_ESCALATE_SECONDS: "50" }).limits().humanRepeatMs, 60_000);
+    assert.equal(loadConfig(home(t), { TROPERO_QUESTION_ESCALATE_SECONDS: "600" }).limits().humanRepeatMs, 600_000);
+    assert.equal(loadConfig(home(t, { limits: { questionEscalateAfterSeconds: 600, humanRepeatSeconds: 90 } }), {}).limits().humanRepeatMs, 90_000);
+  });
+
+  it("writes one setting into the file without touching the others, and removes it again", (t) => {
+    const dir = home(t, { port: 7001 });
+    assert.equal(writeSetting(dir, "limits.taskMaxTurns", "80").value, 80);
+    writeSetting(dir, "limits.questionRemindAfterSeconds", "20,40");
+    writeSetting(dir, "rooms", "false");
+    assert.deepEqual(JSON.parse(readFileSync(configFile(dir), "utf8")), { port: 7001, rooms: false, limits: { taskMaxTurns: 80, questionRemindAfterSeconds: [20, 40] } });
+
+    writeSetting(dir, "limits.taskMaxTurns", null);
+    writeSetting(dir, "limits.questionRemindAfterSeconds", null);
+    writeSetting(dir, "limits.maxResumes", null);
+    assert.deepEqual(JSON.parse(readFileSync(configFile(dir), "utf8")), { port: 7001, rooms: false });
+    assert.equal(loadConfig(dir, {}).limits().taskMaxTurns, DEFAULT_LIMITS.taskMaxTurns);
+  });
+
+  it("writes nothing when the new value or the setting's name is wrong", (t) => {
+    const dir = home(t, { port: 7001 });
+    const before = readFileSync(configFile(dir), "utf8");
+    assert.throws(() => writeSetting(dir, "port", "abc"), /Setting "port" must be a whole number, 0 or more; got "abc"/);
+    assert.throws(() => writeSetting(dir, "limits.taskMaxTurn", "80"), /Unknown setting "limits\.taskMaxTurn"\./);
+    assert.throws(() => writeSetting(dir, "strict", "yes"), /must be true or false; got "yes"/);
+    assert.equal(readFileSync(configFile(dir), "utf8"), before);
+  });
+});
