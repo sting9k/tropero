@@ -22,7 +22,7 @@ npm run tropero -- lead --provider claude/claude-sonnet-5-5 --cwd /path/to/proje
 
 Talk to the Lead in the Paseo app. Results, questions and notes from its agents come back to it as messages that start with `[tropero]`.
 
-Other commands: `status` shows the daemon and its sessions, `questions` lists the questions agents are waiting on, `answer` answers one yourself, `definitions` lists the agents a Lead can delegate to, `trust` lets a project add its own, `room` shows the rooms.
+Other commands: `status` shows the daemon and its sessions, `inbox` lists what is waiting for you, `answer` answers an agent's question yourself, `budget` shows or raises the token limit of a tree, `definitions` lists the agents a Lead can delegate to, `trust` lets a project add its own, `room` shows the rooms.
 
 Every agent tropero starts runs unattended: it never asks for permission, it gets only the tool groups its definition allows, and on Claude Code it loads no MCP servers other than tropero's own.
 
@@ -40,7 +40,7 @@ An agent that asks its owner a question is paused until it gets an answer. trope
 | --- | --- |
 | 5 and 15 minutes | The question is delivered to the owner again, as a reminder. |
 | Every 30 minutes | It moves one level up: the owner's owner is told, and is asked to push its own agent. It cannot answer in the owner's place. |
-| No level left | It is yours. `tropero questions` lists it, `tropero status` counts it, the daemon log has a `needs you:` line, and the notify command runs. It is repeated every 30 minutes until answered. |
+| No level left | It is yours. `tropero inbox` lists it with the command to deal with it, `tropero status` counts it, the daemon log has a `needs you:` line, and the notify command runs. It is repeated every 30 minutes until answered. |
 
 You can answer any open question at any time, without waiting for it to reach you:
 
@@ -50,18 +50,37 @@ npm run tropero -- answer scout-1 "Compare against main."
 
 The agent continues its task, and its owner is told that you answered.
 
-To be notified, give `serve` a shell command. It runs each time a question needs you, with the details in `TROPERO_AGENT`, `TROPERO_OWNER`, `TROPERO_TITLE`, `TROPERO_QUESTION` and `TROPERO_WAITING_SECONDS`:
+`tropero inbox` is the one list of what waits for you: questions and alerts that reached you, and trees at their token limit. Each entry says what is to be decided, what tropero already did, and the command to type next. `tropero inbox --all` adds the questions and alerts that are still with the agents' owners.
+
+To be notified, give `serve` a shell command. It runs each time something enters that list, with the details in `TROPERO_EVENT` (`question`, `alert` or `budget`), `TROPERO_SESSION`, `TROPERO_TREE`, `TROPERO_OWNER`, `TROPERO_TITLE`, `TROPERO_WHAT`, `TROPERO_TEXT`, `TROPERO_NEXT` and `TROPERO_WAITING_SECONDS`:
 
 ```bash
-npm run tropero -- serve --notify "osascript -e 'display notification (system attribute \"TROPERO_QUESTION\") with title (system attribute \"TROPERO_AGENT\")'"
+npm run tropero -- serve --notify "osascript -e 'display notification (system attribute \"TROPERO_TEXT\") with title (system attribute \"TROPERO_WHAT\")'"
 ```
+
+### The token limit of a tree
+
+A Lead and every agent working for it, at any depth, form one tree. The tree has a token limit (`limits.treeMaxTokens`, 20 million input plus output tokens by default; `0` turns it off), counted over everything its sessions ever used.
+
+| At | What happens |
+| --- | --- |
+| 80% | The Lead is told once, and so are you: an entry in `tropero inbox`, a `needs you:` line, the notify command. Nothing is stopped. |
+| The limit | Every agent in the tree is stopped, with the cause `tree_budget_exceeded` on its result. The Lead keeps running, since it is the session you talk to, but cannot start or continue agents. |
+
+Raise the limit of one tree with `budget`, naming any session in it:
+
+```bash
+npm run tropero -- budget lead-1 --add 5M
+```
+
+The Lead is told, and can start agents again. The agents that were stopped stay stopped, with their work kept: the Lead continues one with `resume_agent` and the reference of its result.
 
 ### Passing results on
 
 Every result has a reference, such as `result:scout-1#4`, shown on the result message. The report behind it stays readable after its agent is gone.
 
 - `files` on `delegate_agent`, `interrupt_agent` and `resume_agent` takes file paths and result references. An attached report is copied into the new agent's assignment (long ones are shortened, and the agent reads the rest with `read_evidence`). If any entry cannot be used, nothing is started and every problem is listed.
-- `resume_agent` brings a finished agent back in its old session for a follow-up task, so it keeps what it learned. Only the owner that delegated it can do that, and only if it ended cleanly: completed, or stopped by that owner.
+- `resume_agent` brings a finished agent back in its old session for a follow-up task, so it keeps what it learned. Only the owner that delegated it can do that, and only if it ended cleanly: by its own report, stopped by that owner or by you, or stopped because its tree reached the token limit.
 - When an agent finishes with a large context (80,000 tokens or more, as reported by the host), the result message says so: for follow-up work, a fresh agent given the reference is usually cheaper than `resume_agent`.
 - An agent can pass results it holds up to its owner with `attach_handoff`.
 

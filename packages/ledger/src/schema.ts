@@ -385,7 +385,7 @@ export const MIGRATIONS: readonly string[] = [
     cache_tokens  INTEGER NOT NULL DEFAULT 0,
     -- Token người cho thêm; trần của cây là trần trong cấu hình cộng số này.
     tokens_added  INTEGER NOT NULL DEFAULT 0,
-    -- Lúc báo cây gần chạm trần, và lúc cây bị dừng vì chạm trần. Người nới trần thì cả hai về NULL.
+    -- Lúc báo cây gần chạm trần, và lúc cây bị dừng vì chạm trần. Trần được nới quá mức dùng thì mốc tương ứng về NULL.
     warned_at     INTEGER,
     stopped_at    INTEGER,
     -- Bộ đếm hành vi: lần nhắc báo cáo, báo cáo bị từ chối, cảnh báo, lần dừng vì trần, lần gửi lại lời giao.

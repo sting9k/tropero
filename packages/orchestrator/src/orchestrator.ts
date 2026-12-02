@@ -36,6 +36,7 @@ import {
   type SessionRole,
   type SessionRow,
   type TreeCounter,
+  type TreeRow,
 } from "@tropero/ledger";
 import { OPERATION_LABEL, createTrackedSession, type Outbox } from "@tropero/runtime";
 import { describeLane, laneOutside, lanesOverlap, normalizeLane, WHOLE_DIRECTORY } from "./lanes.ts";
@@ -43,6 +44,8 @@ import {
   LEAD_PROMPT,
   SYSTEM_PREFIX,
   answerMessage,
+  budgetRaisedMessage,
+  budgetWarningMessage,
   childBrief,
   criterionId,
   describeAge,
@@ -86,6 +89,8 @@ const INPUT_KINDS = ["answer", "steer", "interrupt", "nudge", "resume", "reancho
 const ADVISORY_KINDS = ["steer", "reanchor"];
 /** Ý định dừng một cây agent, ghi trước khi chạm vào host. */
 export const STOP_AGENT = "stop_agent";
+/** Loại tin trong hộp thư đi: tropero báo phiên gốc về trần token của cây. */
+export const BUDGET_KIND = "budget";
 /** Quá chừng này mà vẫn không dừng xong một cây sau khi khởi động lại thì thôi thử. */
 const STOP_RECOVERY_WINDOW_MS = 10 * 60_000;
 /** Các tool agent dùng để nói về nhiệm vụ đang làm của chính nó. */
@@ -139,7 +144,8 @@ const WRITES_MAX = 20;
 /**
  * Vì sao hệ thống tự ghi một kết quả. Tập đóng: chủ dựa vào mã này để quyết giao lại hay không.
  * - `quota`, `auth`: provider từ chối; giao lại cho cùng provider sẽ hỏng y như cũ.
- * - `budget_exceeded`: tropero dừng agent ở một trần cứng.
+ * - `budget_exceeded`: tropero dừng agent ở một trần cứng của nhiệm vụ.
+ * - `tree_budget_exceeded`: cả cây chạm trần token; agent không làm gì sai, và tiếp tục được khi người nới trần.
  * - `owner_ended`: bị dừng vì chủ của nó kết thúc mà không báo cáo.
  * - `stopped`: bị chính chủ dừng bằng `stop_agent`.
  * - `turn_canceled`: lượt bị huỷ ngay trên host (ví dụ người bấm dừng trong giao diện của host), không qua tropero.
@@ -155,6 +161,7 @@ export type EndReason =
   | "quota"
   | "auth"
   | "budget_exceeded"
+  | "tree_budget_exceeded"
   | "owner_gone"
   | "owner_ended"
   | "stopped"
@@ -220,6 +227,11 @@ export interface OrchestratorLimits {
   taskMaxWallMs: number;
   /** Tới phần này của một trần thì chủ được cảnh báo. */
   budgetWarnRatio: number;
+  /**
+   * Trần của một cây: tổng token (vào cộng ra) của phiên gốc và mọi agent từng làm cho nó. Chạm trần thì mọi agent trong cây
+   * bị dừng và không giao thêm được, tới khi người nới bằng `tropero budget`. `0`: không trần.
+   */
+  treeMaxTokens: number;
   /** Agent đang chạy mà chừng này không có bước mới nào thì chủ được cảnh báo. `0`: không dò. */
   stalledAfterMs: number;
   /** Cùng một lời gọi tool, cùng một kết quả, liên tiếp: tới lần này thì nhắc agent, và tới lần sau thì báo chủ. */
@@ -237,21 +249,46 @@ export interface OrchestratorLimits {
   activeStepMaxMs: number;
 }
 
-/** Một câu hỏi hoặc một cảnh báo đang mở, nhìn từ phía người vận hành. */
-export interface QuestionView {
-  /** `alert`: cảnh báo do tropero viết; không trả lời được, chỉ xem và xử lý. */
-  kind: "question" | "alert";
+/**
+ * Một thứ đang chờ được xử lý, nhìn từ phía người (D39): một câu hỏi hay một cảnh báo trên thang, hoặc trần token của một cây.
+ * Ví dụ: `{ kind: "question", session: "scout-1", tree: "lead-1", what: "scout-1 is waiting for an answer from lead-1", … }`.
+ */
+export interface InboxItem {
+  /** `budget`: cây gần chạm trần token (`subject` là `warned`) hoặc đã chạm và bị dừng (`stopped`). */
+  kind: "question" | "alert" | "budget";
   /** Cảnh báo: mã của điều được báo, ví dụ `stalled`. */
   subject: string | null;
-  agent: string;
+  /** Phiên mà mục này nói về: agent đã hỏi hoặc bị cảnh báo; với `budget` là phiên gốc của cây. */
+  session: string;
+  /** Phiên gốc của cây chứa `session`. */
+  tree: string;
+  /** Phiên bên dưới người đang nợ việc xử lý; `null` với mục của cả cây. */
   owner: string | null;
+  /** Tên nhiệm vụ của agent; rỗng với mục của cả cây. */
   title: string;
-  question: string;
-  askedAt: number;
+  /** Điều cần quyết, một dòng. */
+  what: string;
+  /** Nguyên văn câu hỏi hoặc cảnh báo; với `budget` là mức dùng so với trần. */
+  text: string;
+  /** Việc tropero đã làm về mục này. */
+  done: string;
+  /** Lệnh gõ được ngay; lệnh đầu là lệnh thường dùng nhất. */
+  next: string[];
+  since: number;
   waitingMs: number;
-  reminders: number;
-  /** Đã leo tới người: không còn cấp nào bên dưới xử lý được. */
-  needsHuman: boolean;
+  /** `false`: còn ở một cấp bên dưới người, chưa tới lượt người. */
+  needsYou: boolean;
+}
+
+/** Trần token của một cây và mức đã dùng. */
+export interface TreeBudget {
+  /** Trần hiệu lực: trần trong cấu hình cộng phần người cho thêm. `null`: không trần. */
+  limit: number | null;
+  /** Phần người đã cho thêm bằng `tropero budget --add`. */
+  added: number;
+  used: number;
+  /** `warned`: đã qua ngưỡng cảnh báo. `stopped`: đã chạm trần, mọi agent bị dừng và không giao thêm được. */
+  state: "open" | "warned" | "stopped";
 }
 
 export interface OrchestratorOptions {
@@ -265,7 +302,7 @@ export interface OrchestratorOptions {
   /** Phần gắn thêm vào mọi phiên của một provider, ví dụ room: thư mục cấu hình riêng của agent. */
   sessionDefaults?: (provider: string) => SessionDefaults | null | Promise<SessionDefaults | null>;
   /** Một câu hỏi vừa leo tới người, hoặc vẫn chưa ai trả lời sau một quãng nữa. */
-  onNeedsHuman?: (question: QuestionView) => void;
+  onNeedsHuman?: (item: InboxItem) => void;
   /** Giữ dữ liệu đã xong trong sổ cái chừng này rồi dọn. */
   retentionMs?: number;
   clock?: Clock;
@@ -357,6 +394,7 @@ export interface TreeView {
   nodes: TreeNodeView[];
   /** Tổng của mọi phiên từng thuộc cây, kể cả phiên đã đóng không có trong `nodes`. */
   total: { turns: number; tokens: number; cacheTokens: number };
+  budget: TreeBudget;
   counters: Record<TreeCounter, number>;
 }
 
@@ -412,6 +450,7 @@ export const DEFAULT_LIMITS: OrchestratorLimits = {
   taskMaxTokens: 2_000_000,
   taskMaxWallMs: 8 * 60 * 60_000,
   budgetWarnRatio: 0.8,
+  treeMaxTokens: 20_000_000,
   stalledAfterMs: 20 * 60_000,
   repeatNoteAt: 3,
   repeatAlertAt: 5,
@@ -435,7 +474,8 @@ type Starting = Identity & { ownerId: SessionId | null; rootId: SessionId; handl
 /** Mức dùng so với một trần đang bật, ví dụ `{ what: "turns", text: "41 of 50 turns", ratio: 0.82 }`. */
 type BudgetUse = { what: "turns" | "tokens" | "time"; text: string; ratio: number };
 /** Cách một nhiệm vụ bị hệ thống kết thúc. */
-type SystemEnd = { status: "failed" | "canceled"; reason: EndReason; detail: string; inline: boolean };
+/** `whole`: mọi agent bên dưới cũng kết thúc với đúng lý do này, thay vì "bị dừng theo chủ". */
+type SystemEnd = { status: "failed" | "canceled"; reason: EndReason; detail: string; inline: boolean; whole?: boolean };
 
 type TurnHint = { outcome: TurnOutcome; turnId: string | null; contextTokens: number | null };
 
@@ -482,7 +522,11 @@ function renderIntent(messages: Said[], from = 0): string {
 }
 
 /** Agent kết thúc sạch: tự báo cáo, hoặc bị chính chủ dừng. Chỉ khi đó phiên của nó mới tiếp tục được. */
-const endedCleanly = (result: ResultRow) => AGENT_OUTCOMES.includes(result.status as AgentOutcome) || (result.status === "canceled" && result.reason === "stopped");
+/** Ví dụ `16.0M of the 20.0M tokens allowed for this tree`. */
+const spent = (budget: TreeBudget) => (budget.limit === null ? `${formatTokens(budget.used)} tokens` : `${formatTokens(budget.used)} of the ${formatTokens(budget.limit)} tokens allowed for this tree`);
+
+const endedCleanly = (result: ResultRow) =>
+  AGENT_OUTCOMES.includes(result.status as AgentOutcome) || (result.status === "canceled" && (result.reason === "stopped" || result.reason === "tree_budget_exceeded"));
 
 const isRunning = (status: string) => status === "running" || status === "initializing";
 
@@ -798,13 +842,15 @@ export class Orchestrator implements ToolSurface {
         for (const child of children.get(session.id) ?? []) visit(child, depth + 1);
       };
       visit(root, 0);
-      const { turns, tokens, cacheTokens, nudges, rejections, alerts: alerted, budgetStops, reanchors } = this.ledger.getTree(root.id);
+      const tree = this.ledger.getTree(root.id);
+      const { turns, tokens, cacheTokens, nudges, rejections, alerts: alerted, budgetStops, reanchors } = tree;
       return {
         root: root.handle ?? root.id,
         mode: root.mode,
         cwd: root.cwd,
         nodes,
         total: { turns, tokens, cacheTokens },
+        budget: this.budgetView(tree),
         counters: { nudges, rejections, alerts: alerted, budgetStops, reanchors },
       };
     });
@@ -1193,9 +1239,173 @@ export class Orchestrator implements ToolSurface {
     return session;
   }
 
-  /** Mọi câu hỏi và cảnh báo đang mở, cũ trước. */
-  openQuestions(): QuestionView[] {
-    return this.ledger.openLadder().map((item) => this.viewOfQuestion(item));
+  /**
+   * Hàng chờ của người (D39): mọi câu hỏi và cảnh báo đang mở, và các cây gần chạm hoặc đã chạm trần token.
+   * Mục cần người (`needsYou`) đứng trước, cũ trước; mục còn nằm ở chủ của agent đứng sau.
+   */
+  inbox(): InboxItem[] {
+    const items: InboxItem[] = [];
+    for (const tree of this.ledger.flaggedTrees()) {
+      const root = this.ledger.getSession(tree.id);
+      // Phiên gốc đã đóng thì không còn ai để giao thêm: trần của cây đó không còn là việc phải quyết.
+      if (root && root.closedAt === null) items.push(this.budgetItem(root, tree));
+    }
+    for (const item of this.ledger.openLadder()) items.push(this.ladderItem(item));
+    return items.sort((a, b) => Number(b.needsYou) - Number(a.needsYou) || a.since - b.since);
+  }
+
+  // --- Trần token của cây (D35) ---
+
+  /** Mức dùng và trần của cây chứa `handle`. */
+  budgetOfTree(handle: string): { root: string; budget: TreeBudget } {
+    const root = this.requireRoot(handle, "orchestrator.budgetOfTree");
+    return { root: root.handle ?? root.id, budget: this.budgetView(this.ledger.getTree(root.id)) };
+  }
+
+  /**
+   * Người cho cây chứa `session` thêm token. Cây đang bị dừng mà trần mới cao hơn mức đã dùng thì giao được tiếp;
+   * các agent đã bị dừng không tự chạy lại: phiên gốc quyết tiếp tục agent nào bằng `resume_agent`.
+   */
+  addBudget(input: { session: string; tokens: number }): { root: string; budget: TreeBudget } {
+    const operation = "orchestrator.addBudget";
+    if (!Number.isSafeInteger(input.tokens) || input.tokens <= 0) {
+      throw new TroperoError({ category: "invalid_request", operation, message: "The number of tokens to add must be a whole number above 0.", nextAction: 'For example: tropero budget lead-1 --add 5000000' });
+    }
+    const root = this.requireRoot(input.session, operation);
+    const handle = root.handle ?? root.id;
+    if (this.limits.treeMaxTokens <= 0) {
+      throw new TroperoError({ category: "invalid_request", operation, message: "Trees have no token limit (limits.treeMaxTokens is 0), so there is nothing to add to.", nextAction: 'Set one with "tropero config set limits.treeMaxTokens <tokens>" and restart the daemon.' });
+    }
+    const before = this.budgetView(this.ledger.getTree(root.id));
+    this.ledger.addTreeTokens(root.id, input.tokens);
+    const budget = this.budgetView(this.syncTree(root.id, { quiet: true }));
+    // Phiên gốc chỉ biết tới trần khi đã được báo gần chạm hoặc đã bị từ chối: chưa từng thì việc nới không liên quan tới nó.
+    if (root.closedAt === null && before.state !== "open") {
+      this.tellRoot(root, budgetRaisedMessage({ added: formatTokens(input.tokens), spent: spent(budget), was: before.state, now: budget.state }));
+    }
+    return { root: handle, budget };
+  }
+
+  private budgetView(tree: TreeRow): TreeBudget {
+    const limit = this.limits.treeMaxTokens > 0 ? this.limits.treeMaxTokens + tree.tokensAdded : null;
+    return { limit, added: tree.tokensAdded, used: tree.tokens, state: limit === null ? "open" : tree.stoppedAt !== null ? "stopped" : tree.warnedAt !== null ? "warned" : "open" };
+  }
+
+  /**
+   * Đưa các mốc của một cây về đúng với mức dùng và trần hiện tại, và báo khi một mốc đổi. Gọi sau mỗi lần cộng usage,
+   * sau khi người nới trần, và ở mỗi vòng quét cho cây đang mang mốc (trần trong cấu hình có thể đã đổi qua một lần khởi động lại).
+   * `quiet`: người gọi tự báo cho phiên gốc.
+   */
+  private syncTree(treeId: SessionId, options: { quiet?: boolean } = {}): TreeRow {
+    const tree = this.ledger.getTree(treeId);
+    const cap = this.limits.treeMaxTokens;
+    const allowed = cap + tree.tokensAdded;
+    const over = cap > 0 && tree.tokens >= allowed;
+    const near = cap > 0 && tree.tokens >= allowed * this.limits.budgetWarnRatio;
+    if (over === (tree.stoppedAt !== null) && near === (tree.warnedAt !== null)) return tree;
+
+    const root = this.ledger.getSession(treeId);
+    const live = root !== null && root.closedAt === null ? root : null;
+    if (over && tree.stoppedAt === null) {
+      // Cây nhảy thẳng qua ngưỡng cảnh báo thì mốc `warned` vẫn được ghi: nới trần xong không báo "gần chạm" cho một cây vừa được nới.
+      this.ledger.transaction(() => {
+        this.ledger.markTree(treeId, "warned");
+        this.ledger.markTree(treeId, "stopped");
+      });
+      // Việc dừng agent chạm host nên thuộc về vòng xử lý: `holdTrees` ở vòng đầy đủ kế tiếp.
+      this.schedule(this.debounceMs, true);
+    } else if (!over && tree.stoppedAt !== null) {
+      this.ledger.unmarkTree(treeId, "stopped");
+      if (!near) this.ledger.unmarkTree(treeId, "warned");
+      const now = this.ledger.getTree(treeId);
+      if (live && !options.quiet) this.tellRoot(live, budgetRaisedMessage({ added: null, spent: spent(this.budgetView(now)), was: "stopped", now: "open" }));
+      return now;
+    } else if (near && tree.warnedAt === null) {
+      this.ledger.markTree(treeId, "warned");
+      if (live) this.tellRoot(live, budgetWarningMessage({ root: live.handle ?? live.id, spent: spent(this.budgetView(this.ledger.getTree(treeId))) }));
+    } else if (!near && tree.warnedAt !== null) {
+      this.ledger.unmarkTree(treeId, "warned");
+      return this.ledger.getTree(treeId);
+    }
+    const now = this.ledger.getTree(treeId);
+    if (live) this.options.onNeedsHuman?.(this.budgetItem(live, now));
+    return now;
+  }
+
+  /**
+   * Giữ các cây đã chạm trần ở trạng thái dừng: mọi agent còn mở trong cây bị dừng với mã `tree_budget_exceeded`.
+   * Chạy ở mỗi vòng đầy đủ chứ không chỉ lúc chạm trần: tiến trình chết giữa chừng, một agent không dừng được trên host,
+   * hay một agent được tạo xong đúng lúc cây dừng, đều được xử lý ở vòng sau.
+   */
+  private async holdTrees(): Promise<void> {
+    for (const flagged of this.ledger.flaggedTrees()) {
+      const tree = this.syncTree(flagged.id);
+      if (tree.stoppedAt === null) continue;
+      const detail = `Stopped by tropero: ${this.ledger.getSession(tree.id)?.handle ?? tree.id} and its agents have used ${spent(this.budgetView(tree))}.`;
+      for (const child of this.ledger.childrenOf(tree.id)) {
+        if (!this.ledger.openRequestOf(child)) continue;
+        await this.guarded(async () => {
+          const report = await this.stopTree(child, { status: "canceled", reason: "tree_budget_exceeded", detail, inline: false, whole: true });
+          if (report.stopped.length > 0) this.ledger.countTree(tree.id, "budgetStops", report.stopped.length);
+        });
+      }
+    }
+  }
+
+  /** Cây đã chạm trần thì không ai trong cây khởi động hay tiếp tục được agent nào. */
+  private requireOpenTree(caller: SessionRow, operation: string): void {
+    if (this.limits.treeMaxTokens <= 0) return;
+    const tree = this.ledger.getTree(caller.treeId);
+    if (tree.stoppedAt === null) return;
+    const root = this.ledger.getSession(caller.treeId)?.handle ?? caller.treeId;
+    throw new TroperoError({
+      category: "agent_busy",
+      operation,
+      message: `${root} and its agents have used ${spent(this.budgetView(tree))}, so no agent can be started or continued.`,
+      nextAction:
+        caller.role === "agent"
+          ? "tropero is stopping every agent in this tree, yours included. End your turn."
+          : `Only the user can raise the limit, with "tropero budget ${root} --add <tokens>". Tell the user what is left to do; until then, do what you can yourself.`,
+    });
+  }
+
+  /** Một tin của tropero gửi thẳng cho phiên gốc, ngoài tin gom kết quả. Vòng xử lý kế tiếp gửi nó đi. */
+  private tellRoot(root: SessionRow, body: string): void {
+    this.ledger.enqueueMessage({ recipientId: root.id, kind: BUDGET_KIND, body, behavior: "queue", refId: null });
+    this.touch(root.id);
+  }
+
+  private budgetItem(root: SessionRow, tree: TreeRow): InboxItem {
+    const handle = root.handle ?? root.id;
+    const stopped = tree.stoppedAt !== null;
+    const since = tree.stoppedAt ?? tree.warnedAt ?? this.clock.now();
+    return {
+      kind: "budget",
+      subject: stopped ? "stopped" : "warned",
+      session: handle,
+      tree: handle,
+      owner: null,
+      title: "",
+      what: stopped ? `The tree of ${handle} has reached its token limit` : `The tree of ${handle} is close to its token limit`,
+      text: `${handle} and its agents have used ${spent(this.budgetView(tree))}.`,
+      done: stopped
+        ? `tropero stops every agent in the tree. ${handle} itself keeps running, but cannot start or continue agents until you raise the limit.`
+        : `Told ${handle}. Nothing is stopped yet; at the limit every agent in the tree is stopped.`,
+      next: [`tropero budget ${handle} --add <tokens>`, `tropero stats ${handle}`],
+      since,
+      waitingMs: this.clock.now() - since,
+      needsYou: true,
+    };
+  }
+
+  /** Phiên gốc của cây chứa phiên mang tên `handle`. */
+  private requireRoot(handle: string, operation: string): SessionRow {
+    const named = this.ledger.findSessionByHandle(handle);
+    const root = named && this.ledger.getSession(named.treeId);
+    if (!root) {
+      throw new TroperoError({ category: "target_not_found", operation, message: `No session is called "${handle}".`, nextAction: 'Run "tropero status" to see the sessions.' });
+    }
+    return root;
   }
 
   private async deliverAnswer(
@@ -1389,7 +1599,8 @@ export class Orchestrator implements ToolSurface {
         }
       }
       const owner = this.ledger.getSession(this.ledger.ownerOf(id) ?? id);
-      const how: SystemEnd = id === rootId ? end : { status: "canceled", reason: "owner_ended", detail: `Stopped together with its owner ${owner?.handle ?? "(unknown)"}.`, inline: true };
+      const how: SystemEnd =
+        id === rootId ? end : end.whole ? { ...end, inline: true } : { status: "canceled", reason: "owner_ended", detail: `Stopped together with its owner ${owner?.handle ?? "(unknown)"}.`, inline: true };
       this.ledger.transaction(() => {
         const request = this.ledger.openRequestOf(id);
         // Agent đã kịp báo cáo trước khi bị dừng thì giữ báo cáo đó, vẫn với trạng thái của lần dừng.
@@ -1829,6 +2040,7 @@ export class Orchestrator implements ToolSurface {
     this.dirty.clear();
 
     if (full) await this.recoverStops();
+    if (full) await this.guarded(() => this.holdTrees());
     for (const request of this.ledger.openRequests()) {
       if (!full && !targets.has(request.targetId)) continue;
       await this.guarded(() => this.settle(request));
@@ -1942,6 +2154,7 @@ export class Orchestrator implements ToolSurface {
         turns: 1,
         ...(perTurn ? { tokens: (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0), cacheTokens: usage.cachedInputTokens ?? 0 } : {}),
       });
+      if (perTurn) this.syncTree(row.treeId);
       if (request && usage?.contextWindowUsedTokens !== undefined) this.observeContext(row.id, usage.contextWindowUsedTokens);
     }
     this.touch(row.id);
@@ -2186,6 +2399,7 @@ export class Orchestrator implements ToolSurface {
       this.ledger.addUsage(row.id, requestId, { tokens: since(tokens, row.usageMark), cacheTokens: since(cacheTokens, row.cacheMark) });
       this.ledger.setUsageMark(row.id, { tokens, cacheTokens });
     });
+    this.syncTree(row.treeId);
   }
 
   /** Mức dùng của một nhiệm vụ so với từng trần đang bật. Thời gian là thời gian hoạt động đã cộng dồn (`addActive`). */
@@ -2373,7 +2587,7 @@ export class Orchestrator implements ToolSurface {
       if (item.humanAt !== null) {
         if (now - (item.escalatedAt ?? item.humanAt) < this.limits.humanRepeatMs) continue;
         this.ledger.escalateQuestion(item.id, true);
-        this.options.onNeedsHuman?.(this.viewOfQuestion(this.ledger.getNotice(item.id) as NoticeRow));
+        this.options.onNeedsHuman?.(this.ladderItem(this.ledger.getNotice(item.id) as NoticeRow));
         continue;
       }
       // Tính từ lần leo trước, không từ lúc mở: sau một quãng tropero tắt, mỗi cấp vẫn có đủ một quãng để xử lý.
@@ -2391,7 +2605,7 @@ export class Orchestrator implements ToolSurface {
         continue;
       }
       this.ledger.escalateQuestion(item.id, true);
-      this.options.onNeedsHuman?.(this.viewOfQuestion(this.ledger.getNotice(item.id) as NoticeRow));
+      this.options.onNeedsHuman?.(this.ladderItem(this.ledger.getNotice(item.id) as NoticeRow));
     }
   }
 
@@ -2647,6 +2861,7 @@ export class Orchestrator implements ToolSurface {
    * Agent chỉ giao việc trong lúc đang làm nhiệm vụ của chính nó: agent con luôn thuộc về một nhiệm vụ còn mở.
    */
   private requireDelegator(caller: SessionRow, operation: string): RequestRow | null {
+    this.requireOpenTree(caller, operation);
     if (caller.role !== "agent") return null;
     const own = this.ledger.openRequestOf(caller.id);
     const refuse = (message: string, nextAction: string) => new TroperoError({ category: "invalid_request", operation, message, nextAction });
@@ -2953,18 +3168,32 @@ export class Orchestrator implements ToolSurface {
     return `Used so far: ${uses.length > 0 ? uses.map((use) => use.text).join("; ") : `${request.turns} turns`}.${metered ? cache : " Tokens are not metered for this provider."}`;
   }
 
-  private viewOfQuestion(item: NoticeRow): QuestionView {
+  /** Một câu hỏi hoặc một cảnh báo đang mở, dưới dạng một mục của hàng chờ. */
+  private ladderItem(item: NoticeRow): InboxItem {
+    const session = this.ledger.getSession(item.sessionId);
+    const handle = session?.handle ?? item.sessionId;
+    const owner = this.ledger.getSession(item.ownerId)?.handle ?? null;
+    const asked = item.kind !== "alert";
+    const needsYou = item.humanAt !== null;
+    const told = `Delivered to ${owner ?? "its owner"}${item.reminders > 0 ? ` and repeated ${plural(item.reminders, "time", "times")}` : ""}`;
+    const stop = `tropero stop ${handle}`;
     return {
-      kind: item.kind === "alert" ? "alert" : "question",
+      kind: asked ? "question" : "alert",
       subject: item.subject,
-      agent: this.ledger.getSession(item.sessionId)?.handle ?? item.sessionId,
-      owner: this.ledger.getSession(item.ownerId)?.handle ?? null,
+      session: handle,
+      tree: (session && this.ledger.getSession(session.treeId)?.handle) ?? handle,
+      owner,
       title: this.ledger.getRequest(item.requestId)?.title ?? "",
-      question: item.body,
-      askedAt: item.createdAt,
+      what: asked ? `${handle} is waiting for an answer${owner ? ` from ${owner}` : ""}` : `An alert about ${handle} (${item.subject ?? "alert"}) is open`,
+      text: item.body,
+      done: needsYou
+        ? `${told}; nobody ${asked ? "answered" : "acted on it"}, and no level is left below you.`
+        : `${told}${item.escalations > 0 ? ", then raised above it" : ""}. It reaches you only if nobody below deals with it.`,
+      // Cảnh báo do tropero viết: không trả lời được, chỉ xem agent rồi xử lý.
+      next: asked ? [`tropero answer ${handle} "<your answer>"`, stop] : [...(owner ? [`tropero call ${owner} inspect_agent '{"agent":"${handle}"}'`] : []), stop],
+      since: item.createdAt,
       waitingMs: this.clock.now() - item.createdAt,
-      reminders: item.reminders,
-      needsHuman: item.humanAt !== null,
+      needsYou,
     };
   }
 

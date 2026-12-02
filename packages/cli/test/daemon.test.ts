@@ -168,7 +168,7 @@ describe("tropero daemon", () => {
 
       const status = (await s.cli("status")).out.split("\n");
       const at = status.findIndex((line) => line.startsWith("lead-1 in "));
-      assert.match(status[at] ?? "", /^lead-1 in \S+: 1 turn, 1\.5k tokens so far$/);
+      assert.match(status[at] ?? "", /^lead-1 in \S+: 1 turn, 1\.5k tokens so far, limit 20\.0M$/);
       assert.match(status[at + 1] ?? "", /^SESSION\s+STATE\s+FOR\s+TASK\s+USED\s+MAY CHANGE\s+MODEL\s+NOTE$/);
       assert.match(status[at + 2] ?? "", /^lead-1\s+idle\s+-\s+-\s+1 turn, 1\.5k tokens\s+-\s+fake\/model\s+-$/);
       assert.match(status[at + 3] ?? "", /^ {2}generalist-1\s+working\s+\d+s\s+Rename the module\s+0 turns, 0 tokens\s+src\/core\s+fake\/model\s+-$/);
@@ -186,7 +186,7 @@ describe("tropero daemon", () => {
       const stats = (await s.cli("stats", "lead-1")).out;
       assert.match(stats, /^lead-1 in \S+\nSESSION\s+STATE\s+TURNS\s+TOKENS\s+CACHE READ\s+TOOLS\/TURN\s+MODEL\s+DEFINITION\n/);
       assert.match(stats, /\n {2}generalist-1\s+closed\s+1\s+1\.5k\s+0\s+-\s+fake\/model\s+generalist@[0-9a-f]{12}\n/, "a finished agent is still counted");
-      assert.match(stats, /\ntotal\s+[23]\s+3\.0k\s+0\nReminders to report: 0\. Reports refused: 0\. Alerts: 0\. Tasks stopped at a limit: 0\. Assignments sent again after a context compaction: 0\.\n/);
+      assert.match(stats, /\ntotal\s+[23]\s+3\.0k\s+0\nToken limit of the tree: 3\.0k of 20\.0M used\.\nReminders to report: 0\. Reports refused: 0\. Alerts: 0\. Tasks stopped at a limit: 0\. Assignments sent again after a context compaction: 0\.\n/);
 
       const unknown = await s.cli("stats", "nobody-9");
       assert.deepEqual([unknown.code, unknown.err], [1, 'error: No session is called "nobody-9".\nRun "tropero status" to see the sessions.']);
@@ -227,6 +227,65 @@ describe("tropero daemon", () => {
     }
   });
 
+  it("stops a tree at its token limit, puts it in the user's inbox, and lets the user raise the limit from the CLI", async () => {
+    const s = await sandbox();
+    try {
+      // Lời của người không được chép xuống, để chỉ thị `[[tokens:…]]` gửi cho Lead không lọt vào lời giao của agent.
+      await s.start(0, { orchestrator: { ...TUNING.orchestrator, limits: { treeMaxTokens: 20_000, intentMaxChars: 0 } } });
+      await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
+      assert.equal((await s.cli("budget", "lead-1")).out, "lead-1 and its agents have used 0 of 20k tokens.");
+      const lead = await s.mcpFor("fake_1");
+      const task = { agent_type: "scout", acceptance: ["The task is done."], title: "Long look", task: "[[sleep:5000]] Look." };
+      await lead.callTool({ name: "delegate_agent", arguments: task });
+
+      await s.host.deliver(asHostSessionId("fake_1"), { messageId: "user-1", text: "[[tokens:21000]] Reply with exactly OK and nothing else.", behavior: "queue" });
+      await until(async () => (await controlRequest<StatusReport>(s.home, "GET", "status")).openRequests === 0, "the agent is stopped at the limit");
+      assert.ok(
+        s.log.includes("needs you: The tree of lead-1 has reached its token limit: lead-1 and its agents have used 21k of the 20k tokens allowed for this tree. (next: tropero budget lead-1 --add <tokens>)"),
+        s.log.join("\n"),
+      );
+      const status = (await s.cli("status")).out;
+      assert.match(status, /\n1 item\(s\) need you \(lead-1\): run "tropero inbox"\n/);
+      assert.match(status, /\nlead-1 in \S+: \d turns?, 21k tokens so far, limit 20k \(reached: its agents are stopped; raise it with "tropero budget lead-1 --add <tokens>"\)\n/);
+      assert.equal(
+        (await s.cli("inbox")).out,
+        [
+          "1. The tree of lead-1 has reached its token limit (budget: stopped)",
+          "   lead-1 and its agents have used 21k of the 20k tokens allowed for this tree.",
+          "   So far: tropero stops every agent in the tree. lead-1 itself keeps running, but cannot start or continue agents until you raise the limit.",
+          "   Next:   tropero budget lead-1 --add <tokens>",
+          "      or:  tropero stats lead-1",
+          "",
+        ].join("\n"),
+      );
+      assert.equal(
+        (await s.cli("budget", "scout-1")).out,
+        "lead-1 and its agents have used 21k of 20k tokens.\nThe tree is stopped at the limit: its agents were stopped and lead-1 cannot start new ones. Raise it with: tropero budget lead-1 --add <tokens>",
+      );
+      assert.match(textOf(await lead.callTool({ name: "delegate_agent", arguments: task })), /^lead-1 and its agents have used 21k of the 20k tokens allowed for this tree, so no agent can be started or continued\./);
+
+      assert.match((await s.cli("budget", "lead-1", "--add", "lots")).err, /^error: "lots" is not a number of tokens; write for example 5000000, 500k or 5M$/);
+      const small = await s.cli("budget", "lead-1", "--add", "1000");
+      assert.deepEqual(
+        [small.code, small.out, small.err],
+        [1, "Limit raised. lead-1 and its agents have used 21k of 21k tokens.", "That is still at the limit, so lead-1 cannot start agents yet. Add more with: tropero budget lead-1 --add <tokens>"],
+      );
+      const raised = await s.cli("budget", "lead-1", "--add", "5k");
+      assert.deepEqual(
+        [raised.code, raised.out],
+        [0, "Limit raised. lead-1 and its agents have used 21k of 26k tokens.\nlead-1 can start and continue agents. Agents that were stopped at the limit stay stopped until lead-1 continues them.\nThe tree is still close to the new limit."],
+      );
+      assert.match((await s.cli("inbox")).out, /^1\. The tree of lead-1 is close to its token limit \(budget: warned\)\n/);
+      assert.match(textOf(await lead.callTool({ name: "delegate_agent", arguments: { ...task, title: "Look again" } })), /^Accepted: scout-2 /);
+      assert.match((await s.cli("stats", "lead-1")).out, /\nToken limit of the tree: 21k of 26k used, 6\.0k of the limit added by you\. The tree is close to the limit\.\nReminders to report: 0\. Reports refused: 0\. Alerts: 0\. Tasks stopped at a limit: 1\./);
+      assert.match((await s.cli("budget")).err, /^error: budget needs a session, for example: tropero budget lead-1, or tropero budget lead-1 --add 5M$/);
+      await s.cli("stop", "lead-1");
+      assert.deepEqual(s.log.filter((line) => line.startsWith("error")), []);
+    } finally {
+      await s.cleanup();
+    }
+  });
+
   it("raises a question nobody answers to the user, who answers it from the CLI in the owner's place", async () => {
     const s = await sandbox();
     try {
@@ -234,9 +293,9 @@ describe("tropero daemon", () => {
       // Quãng leo thang rút xuống vài chục mili giây: ca này không chờ 30 phút thật.
       await s.start(0, {
         orchestrator: { ...TUNING.orchestrator, sweepMs: 25, limits: { questionRemindAfterMs: [], questionEscalateAfterMs: 40, humanRepeatMs: 3_600_000 } },
-        notifyCommand: `printf '%s|%s|%s|%s' "$TROPERO_EVENT" "$TROPERO_AGENT" "$TROPERO_OWNER" "$TROPERO_QUESTION" > '${notified}'`,
+        notifyCommand: `printf '%s|%s|%s|%s|%s|%s' "$TROPERO_EVENT" "$TROPERO_SESSION" "$TROPERO_TREE" "$TROPERO_OWNER" "$TROPERO_TEXT" "$TROPERO_NEXT" > '${notified}'`,
       });
-      assert.equal((await s.cli("questions")).out, "No agent is waiting for an answer, and no alert is open.");
+      assert.equal((await s.cli("inbox")).out, "Nothing is waiting for you, and no question or alert is open.");
 
       await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
       const lead = await s.mcpFor("fake_1");
@@ -247,12 +306,24 @@ describe("tropero daemon", () => {
       await until(() => s.log.some((line) => line.startsWith("needs you: ")), "the question is raised to the user");
       assert.match(
         s.log.find((line) => line.startsWith("needs you: ")) ?? "",
-        /^needs you: scout-1 has waited \d+s for an answer from lead-1: Tabs or spaces\? \(answer with: tropero answer scout-1 "<your answer>"\)$/,
+        /^needs you: scout-1 is waiting for an answer from lead-1, for \d+s: Tabs or spaces\? \(next: tropero answer scout-1 "<your answer>"\)$/,
       );
       await until(() => existsSync(notified) && readFileSync(notified, "utf8") !== "", "the notify command runs");
-      assert.equal(readFileSync(notified, "utf8"), "question|scout-1|lead-1|Tabs or spaces?");
-      assert.match((await s.cli("questions")).out, /^scout-1 "Needs a decision": NEEDS YOU, \d+s, reminded 0x\n {2}Tabs or spaces\?\n\nAnswer a question yourself with: tropero answer <agent> "<your answer>"$/);
-      assert.match((await s.cli("status")).out, /\n1 question\(s\) waiting for an answer; 1 need you \(scout-1\): run "tropero questions"\n/);
+      assert.equal(readFileSync(notified, "utf8"), 'question|scout-1|lead-1|lead-1|Tabs or spaces?|tropero answer scout-1 "<your answer>"');
+      assert.match(
+        (await s.cli("inbox")).out,
+        new RegExp(
+          [
+            "^1\\. scout-1 is waiting for an answer from lead-1 \\(question, \\d+s, tree lead-1\\)",
+            '   Task: "Needs a decision"',
+            "   Tabs or spaces\\?",
+            "   So far: Delivered to lead-1; nobody answered, and no level is left below you\\.",
+            '   Next:   tropero answer scout-1 "<your answer>"',
+            "      or:  tropero stop scout-1\n$",
+          ].join("\n"),
+        ),
+      );
+      assert.match((await s.cli("status")).out, /\n1 item\(s\) need you \(scout-1\): run "tropero inbox"\n/);
 
       const stranger = await s.cli("answer", "ghost-9", "hello");
       assert.equal(stranger.code, 1);
@@ -263,7 +334,7 @@ describe("tropero daemon", () => {
       assert.equal(answered.code, 0, answered.err);
       assert.equal(answered.out, "Answer sent. scout-1 continues its task; lead-1 is told that you answered.");
       await until(async () => (await s.received("fake_2")).some((text) => text.startsWith("[tropero] The user answered your question directly, in place of `lead-1`.")), "the answer reaches the agent");
-      assert.equal((await s.cli("questions")).out, "No agent is waiting for an answer, and no alert is open.");
+      assert.equal((await s.cli("inbox")).out, "Nothing is waiting for you, and no question or alert is open.");
       assert.equal(textOf(await lead.callTool({ name: "reply_agent", arguments: { agent: "scout-1", answer: "Tabs." } })).split("\n")[0], "scout-1 has no question waiting for an answer.");
 
       await s.report(agent, "fake_2", "Reformatted with spaces.");
@@ -381,7 +452,7 @@ describe("tropero daemon", () => {
       const report = await controlRequest<StatusReport>(s.home, "GET", "status");
       assert.deepEqual(report.host, { name: "fake", version: "0.0.0", connected: true });
       assert.equal(report.pid, daemon.info.pid);
-      assert.deepEqual(report.questions, []);
+      assert.deepEqual(report.inbox, []);
       assert.ok(report.memory.rssMb > 0 && report.uptimeMs >= 0);
       assert.equal(report.counters["ledger.openSessions"], 0);
       assert.match((await s.cli("status")).out, /\nup \d+s, memory \d+ MB\n0 task\(s\) in progress/);

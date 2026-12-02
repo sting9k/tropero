@@ -837,9 +837,11 @@ export class Ledger {
     return this.all(`SELECT ${SESSION_COLUMNS} FROM sessions WHERE tree_id = ? ORDER BY created_at, rowid`, id).map(toSession);
   }
 
-  /** Các cây đang bị dừng vì chạm trần token, cũ trước. */
-  stoppedTrees(): TreeRow[] {
-    return this.all(`SELECT ${TREE_COLUMNS} FROM trees WHERE stopped_at IS NOT NULL ORDER BY stopped_at, rowid`).map((row) => toTree(asSessionId(row.id as string), row));
+  /** Các cây đang mang mốc gần chạm trần hoặc đã chạm trần token, cũ trước. */
+  flaggedTrees(): TreeRow[] {
+    return this.all(`SELECT ${TREE_COLUMNS} FROM trees WHERE warned_at IS NOT NULL OR stopped_at IS NOT NULL ORDER BY COALESCE(stopped_at, warned_at), rowid`).map((row) =>
+      toTree(asSessionId(row.id as string), row),
+    );
   }
 
   countTree(id: SessionId, counter: TreeCounter, by = 1): void {
@@ -860,13 +862,15 @@ export class Ledger {
     return this.run(`UPDATE trees SET ${column} = ? WHERE id = ? AND ${column} IS NULL`, this.clock.now(), id) === 1;
   }
 
-  /** Người cho cây thêm token: trần nới ra, và cây lại được báo, được dừng ở mức mới. */
+  /** Gỡ một mốc của cây: mức dùng đã lùi xuống dưới ngưỡng của mốc đó vì trần được nới. `false`: mốc không có. */
+  unmarkTree(id: SessionId, what: "warned" | "stopped"): boolean {
+    const column = what === "warned" ? "warned_at" : "stopped_at";
+    return this.run(`UPDATE trees SET ${column} = NULL WHERE id = ? AND ${column} IS NOT NULL`, id) === 1;
+  }
+
+  /** Người cho cây thêm token vào trần. Các mốc `warned`, `stopped` không tự gỡ: người gọi xét lại theo trần mới. */
   addTreeTokens(id: SessionId, tokens: number): TreeRow {
-    this.run(
-      "INSERT INTO trees (id, tokens_added) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET tokens_added = tokens_added + excluded.tokens_added, warned_at = NULL, stopped_at = NULL",
-      id,
-      tokens,
-    );
+    this.run("INSERT INTO trees (id, tokens_added) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET tokens_added = tokens_added + excluded.tokens_added", id, tokens);
     return this.getTree(id);
   }
 

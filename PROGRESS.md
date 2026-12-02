@@ -8,8 +8,8 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 
 ## Đang đứng ở đâu
 
-- **Đang làm:** G7. Xong mã và ca kiểm host giả cho hạng mục 1 (file cấu hình), 2 (usage theo phiên và theo cây, `tropero stats`, sổ cái bản 9), 3 (`tropero status` dạng cây, `tropero intent`), 4 (`tropero call`, `tropero stop`, lời gõ ở CLI vào bản ghi lời). Hạng mục 7 và 11 xong một nửa: đã có ca kiểm giữ trần bề mặt tool và năm playbook cùng hàm cài; còn thiếu việc cài vào room lúc daemon khởi động và phần của ghi đè model. 260 ca host giả xanh.
-- **Bước kế tiếp:** hạng mục 5 (`tropero inbox`, thay `tropero questions`) → 6 (trần token theo cây, `tropero budget`) → 8 (chế độ Lead, nhóm tool `skills`) cùng phần còn lại của 11 (cài playbook vào room) → 9 (phiên kế nhiệm) → 10 (D40) → 12 (ghi đè model) → 13 (đo sandbox) → 14 (nợ trên Paseo thật, bộ kiểm thật dùng `tropero call`) → ca chạy dài giả lập → hai lượt review độc lập → khối trạng thái.
+- **Đang làm:** G7. Xong mã và ca kiểm host giả cho hạng mục 1 (file cấu hình), 2 (usage theo phiên và theo cây, `tropero stats`, sổ cái bản 9), 3 (`tropero status` dạng cây, `tropero intent`), 4 (`tropero call`, `tropero stop`, lời gõ ở CLI vào bản ghi lời), 5 (`tropero inbox`, bỏ `tropero questions`), 6 (trần token theo cây, `tropero budget`). Hạng mục 7 và 11 xong một nửa: đã có ca kiểm giữ trần bề mặt tool và năm playbook cùng hàm cài; còn thiếu việc cài vào room lúc daemon khởi động và phần của ghi đè model. 267 ca host giả xanh.
+- **Bước kế tiếp:** hạng mục 8 (chế độ Lead, nhóm tool `skills`) cùng phần còn lại của 11 (cài playbook vào room) → 9 (phiên kế nhiệm; thêm loại mục `renew` vào `InboxItem`) → 10 (D40) → 12 (ghi đè model) → 13 (đo sandbox) → 14 (nợ trên Paseo thật, bộ kiểm thật dùng `tropero call`; thêm ca cây chạm trần trên Paseo thật) → làm lại README cho trọn các lệnh của G7 → ca chạy dài giả lập → hai lượt review độc lập → khối trạng thái.
 - **G6 đã đóng**: khối trạng thái kèm số đo nằm ở mục G6 của ROADMAP.
 - **Daemon Paseo thử** (`.g0/home`, cổng 6790): bật khi chạy các bộ kiểm thật (`scratchpad/real/run.sh` trong phiên làm việc, hoặc lệnh ở mục 5 của ROADMAP); tắt khi không dùng.
 - **Chạy bộ kiểm thật trên đúng một commit**: dùng một `git worktree` riêng trỏ vào commit đó, để cây làm việc chính vẫn sửa được trong lúc bộ kiểm chạy.
@@ -20,7 +20,7 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 | --- | --- | --- | --- |
 | G5 | Bằng chứng và tiếp tục | Xong | 184 ca host giả, 40 ca Paseo thật (chạy lại sau khi sửa lỗi review). Review độc lập: 10 lỗi đã sửa, phần còn lại ghi ở mục 8 của ROADMAP |
 | G6 | Uỷ quyền lồng nhau và sức khoẻ | Xong | 235 ca host giả, 49 ca Paseo thật (chạy lại sau khi sửa lỗi review). Thiết kế: D22–D29, D42, D43. Hai lượt review độc lập: 17 phát hiện về logic, 25 về câu chữ |
-| G7 | Chế độ Lead và giao diện người dùng | Đang làm | Thiết kế: D30–D41, D44–D46 |
+| G7 | Chế độ Lead và giao diện người dùng | Đang làm | Thiết kế: D30–D41, D44–D48 |
 | G8 | Sổ đăng ký, giám sát, peer cục bộ | Chờ | |
 | G9 | Manager | Chờ | |
 | G10 | Chief | Chờ | |
@@ -89,8 +89,8 @@ Số hạng mục khớp với mục G7 của ROADMAP.
 | 2 | Usage theo phiên, `tropero stats` (D34); sổ cái bản 9 | Xong |
 | 3 | `tropero status` là một cây; `tropero intent <lead>` | Xong |
 | 4 | `tropero call`, `tropero stop` (D33); lời người nói qua CLI vào bản ghi lời (B16) | Xong |
-| 5 | `tropero inbox` (D39) | Chờ |
-| 6 | Trần token theo cây, `tropero budget` (D35) | Chờ |
+| 5 | `tropero inbox` (D39, D48) | Xong |
+| 6 | Trần token theo cây, `tropero budget` (D35, D47) | Xong |
 | 7 | Trần bề mặt tool theo vai, có ca kiểm giữ (D36) | Đang làm |
 | 8 | Chế độ Lead `flexible` / `orchestrate`, nhóm tool `skills` (D31) | Chờ |
 | 9 | Phiên kế nhiệm `tropero lead renew` (D32) | Chờ |
@@ -195,6 +195,11 @@ Các quyết định tôi đã tự chọn mà chủ có thể muốn đảo. Vi
 | 19 | **Đổi việc (`interrupt_agent`) đặt lại trần của nhiệm vụ**: lượt, token, thời gian và số lần giao tính lại từ 0 | Nhiệm vụ mới là một việc khác; không đặt lại thì một agent sống lâu bị dừng vì việc cũ. Mặt trái: chủ đổi việc liên tục thì một agent không bao giờ chạm trần của nhiệm vụ (trần theo cây ở G7 chặn phía này) | Bỏ phần đặt lại trong `retaskRequest` |
 | 20 | **Trần thời gian là thời gian làm việc**: cộng dồn từng bước giữa hai lần xét, mỗi bước tối đa 5 phút; lúc chờ chủ trả lời không tính | Máy ngủ một đêm hay tropero tắt không được tính là agent đã làm tám tiếng | `activeStepMaxMs` (sẽ thành khoá cấu hình ở G7) |
 | 21 | **Làn so không phân biệt hoa thường**; dấu ngoặc `[]`, `{}` là tên thật, chỉ `*` và `?` bị coi là mẫu | Hệ file mặc định của macOS và Windows không phân biệt hoa thường; `app/[id]` là tên thư mục thật ở nhiều dự án | `covers` và `normalizeLane` trong `lanes.ts` |
+| 22 | **D47, trần mặc định của một cây là 20 triệu token** (vào cộng ra, không tính cache đọc; mười lần trần của một nhiệm vụ); báo ở 80% | Chặn một Lead giao mãi không dừng, mà không chặn một ngày làm việc thật. Chưa có số đo của một phiên dài thật để chỉnh | `tropero config set limits.treeMaxTokens <số>`; 0 là tắt. Nới cho một cây: `tropero budget <lead> --add 5M` |
+| 23 | **D47**: agent bị dừng vì cây chạm trần kết thúc là `canceled` và **tiếp tục được** bằng `resume_agent` sau khi nới trần, khác với agent chạm trần của chính nhiệm vụ (mục 13) | Agent đó không làm gì sai; bắt giao lại từ đầu là đốt thêm token | Bỏ `tree_budget_exceeded` khỏi `endedCleanly` |
+| 24 | **D47**: lúc cây chạm trần, Lead không nhận tin riêng; nó biết qua kết quả của các agent bị dừng và qua lời từ chối khi giao thêm. Lúc gần chạm và lúc được nới thì có tin riêng | Mỗi tin thêm là một lượt của Lead, đúng lúc cây hết token | Gọi `tellRoot` ở nhánh chạm trần của `syncTree` |
+| 25 | **D48**: bỏ lệnh `tropero questions`, thay bằng `tropero inbox` (`--all` cho thứ chưa tới lượt người); biến môi trường của lệnh thông báo đổi tên: `TROPERO_AGENT` → `TROPERO_SESSION`, `TROPERO_QUESTION` → `TROPERO_TEXT`, thêm `TROPERO_TREE`, `TROPERO_WHAT`, `TROPERO_NEXT` | Một nơi xem cho mọi thứ cần người; chưa có người dùng nào nên đổi tên bây giờ là rẻ nhất | Thêm lại lệnh `questions` như một tên khác của `inbox --all` |
+| 26 | **D44–D46** (từ đợt trước): cây là cây của một Lead; `tropero call` chỉ gọi thay tool của chủ; lời gõ ở dòng lệnh vào bản ghi lời của cây kèm nhãn | Xem bảng quyết định trong ROADMAP | Từng quyết định ghi cách đảo ở cột lý do |
 
 ## Nhật ký mốc
 

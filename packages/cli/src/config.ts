@@ -40,6 +40,7 @@ const LIMITS: LimitRow[] = [
   ["taskMaxTurns", "taskMaxTurns", "integer", "Turns one task may take; 0 turns the limit off"],
   ["taskMaxTokens", "taskMaxTokens", "integer", "Input plus output tokens one task may use; 0 turns the limit off"],
   ["taskMaxWallSeconds", "taskMaxWallMs", "seconds", "Time one task may take, not counting waits for its owner; 0 turns the limit off"],
+  ["treeMaxTokens", "treeMaxTokens", "integer", "Input plus output tokens a Lead and all of its agents may use together; 0 turns the limit off"],
   ["budgetWarnRatio", "budgetWarnRatio", "ratio", "Share of a limit at which the owner is warned"],
   ["stalledAfterSeconds", "stalledAfterMs", "seconds", "A running agent with no new step for this long is reported; 0 turns it off"],
   ["repeatNoteAt", "repeatNoteAt", "integer", "Identical tool calls in a row before the agent is told"],

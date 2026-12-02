@@ -19,8 +19,9 @@ Commands:
   intent <session>                     Print the user's words as the agents in that session's tree receive them
   call <session> <tool> [json]         Call one of a session's tools in its place, for example to delegate or steer; the session is told
   stop <session> [reason...]           Stop an agent and every agent it started; with a Lead's name, stop all of its agents
-  questions [--json]                   List the questions agents are waiting on
+  inbox [--all] [--json]               List what is waiting for you, each with the command to deal with it; --all adds what is still with the agents' owners
   answer <agent> <text...>             Answer an agent's question yourself, in place of its owner
+  budget <session> [--add <tokens>]    Show the token limit of a session's tree, or raise it (for example --add 5M)
   room [--json]                        Show the rooms: the agent configuration tropero's agents run with
   room login <claude|pi> [args...]     Give a room its own login, using the agent's own login command
   definitions [--cwd <dir>] [--json]   Show the effective agent definitions
@@ -243,18 +244,13 @@ async function status(args: Parsed, io: CliIo): Promise<number> {
   io.out(`daemon pid ${report.pid}; host ${report.host.name} ${report.host.version ?? "unknown"} (${report.host.connected ? "connected" : "disconnected"})`);
   io.out(`up ${age(report.uptimeMs)}, memory ${report.memory.rssMb} MB`);
   io.out(`${report.openRequests} task(s) in progress, ${report.unconfirmedMessages} message(s) awaiting receipt`);
-  const waiting = report.questions.filter((question) => question.needsHuman);
-  const asked = report.questions.filter((question) => question.kind === "question").length;
-  const alerts = report.questions.length - asked;
-  if (report.questions.length > 0) {
-    io.out(
-      [asked > 0 ? `${asked} question(s) waiting for an answer` : "", alerts > 0 ? `${alerts} open alert(s)` : ""].filter(Boolean).join(", ") +
-        (waiting.length > 0 ? `; ${waiting.length} need you (${waiting.map((question) => question.agent).join(", ")}): run "tropero questions"` : ""),
-    );
-  }
+  const yours = report.inbox.filter((item) => item.needsYou);
+  const others = report.inbox.length - yours.length;
+  if (yours.length > 0) io.out(`${yours.length} item(s) need you (${[...new Set(yours.map((item) => item.session))].join(", ")}): run "tropero inbox"`);
+  if (others > 0) io.out(`${others} open question(s) or alert(s) are with the agents' owners${yours.length > 0 ? "" : ': "tropero inbox --all" shows them'}`);
   for (const tree of report.trees) {
     io.out("");
-    io.out(`${tree.root}${tree.mode ? ` (${tree.mode})` : ""} in ${tree.cwd}: ${used(tree.total)} so far`);
+    io.out(`${tree.root}${tree.mode ? ` (${tree.mode})` : ""} in ${tree.cwd}: ${used(tree.total)} so far${limitNote(tree.root, tree.budget)}`);
     io.out(
       table([
         ["SESSION", "STATE", "FOR", "TASK", "USED", "MAY CHANGE", "MODEL", "NOTE"],
@@ -281,6 +277,51 @@ function tokens(count: number): string {
 }
 
 const used = (row: { turns: number; tokens: number }) => `${row.turns} turn${row.turns === 1 ? "" : "s"}, ${tokens(row.tokens)} tokens`;
+
+type TreeBudget = import("@tropero/orchestrator").TreeBudget;
+
+/** Phần nối vào dòng đầu của một cây trong `status`. Ví dụ `, limit 20.0M (close)`. */
+function limitNote(root: string, budget: TreeBudget): string {
+  if (budget.limit === null) return "";
+  const state = budget.state === "stopped" ? ` (reached: its agents are stopped; raise it with "tropero budget ${root} --add <tokens>")` : budget.state === "warned" ? " (close)" : "";
+  return `, limit ${tokens(budget.limit)}${state}`;
+}
+
+/** `5M` → 5 000 000, `500k` → 500 000, `1200000` → 1 200 000. */
+function parseTokens(text: string): number {
+  const match = /^(\d+(?:\.\d+)?)([kKmM]?)$/.exec(text.trim());
+  const count = match ? Math.round(Number(match[1]) * (match[2] === "" ? 1 : match[2]?.toLowerCase() === "k" ? 1_000 : 1_000_000)) : Number.NaN;
+  if (!Number.isSafeInteger(count) || count <= 0) throw new Error(`"${text}" is not a number of tokens; write for example 5000000, 500k or 5M`);
+  return count;
+}
+
+/** `tropero budget lead-1`: trần token của cây và mức đã dùng. `--add 5M`: người nới trần. */
+async function budget(args: Parsed, io: CliIo): Promise<number> {
+  const { controlRequest } = await import("./daemon.ts");
+  const session = args.positional[1];
+  if (!session) throw new Error("budget needs a session, for example: tropero budget lead-1, or tropero budget lead-1 --add 5M");
+  const add = args.flags.get("add");
+  if (add === undefined) {
+    const { root, budget: now } = await controlRequest<{ root: string; budget: TreeBudget }>(troperoHome(), "GET", `budget?session=${encodeURIComponent(session)}`);
+    if (now.limit === null) {
+      io.out(`${root} and its agents have used ${tokens(now.used)} tokens. Trees have no token limit (limits.treeMaxTokens is 0).`);
+      return 0;
+    }
+    io.out(`${root} and its agents have used ${tokens(now.used)} of ${tokens(now.limit)} tokens${now.added > 0 ? ` (${tokens(now.added)} of that limit added by you)` : ""}.`);
+    if (now.state === "stopped") io.out(`The tree is stopped at the limit: its agents were stopped and ${root} cannot start new ones. Raise it with: tropero budget ${root} --add <tokens>`);
+    else if (now.state === "warned") io.out(`The tree is close to the limit; at the limit its agents are stopped. Raise it with: tropero budget ${root} --add <tokens>`);
+    return 0;
+  }
+  const { root, budget: now } = await controlRequest<{ root: string; budget: TreeBudget }>(troperoHome(), "POST", "budget", { session, add: parseTokens(String(add)) });
+  io.out(`Limit raised. ${root} and its agents have used ${tokens(now.used)} of ${tokens(now.limit ?? 0)} tokens.`);
+  if (now.state === "stopped") {
+    io.err(`That is still at the limit, so ${root} cannot start agents yet. Add more with: tropero budget ${root} --add <tokens>`);
+    return 1;
+  }
+  io.out(`${root} can start and continue agents. Agents that were stopped at the limit stay stopped until ${root} continues them.`);
+  if (now.state === "warned") io.out("The tree is still close to the new limit.");
+  return 0;
+}
 
 /** `tropero stats [lead-1]`: mức dùng của từng cây, kể cả agent đã xong; và các bộ đếm hành vi của cây. */
 async function stats(args: Parsed, io: CliIo): Promise<number> {
@@ -311,6 +352,10 @@ async function stats(args: Parsed, io: CliIo): Promise<number> {
         ["total", "", String(tree.total.turns), tokens(tree.total.tokens), tokens(tree.total.cacheTokens), "", "", ""],
       ]),
     );
+    if (tree.budget.limit !== null) {
+      const state = tree.budget.state === "stopped" ? " The tree is stopped at the limit." : tree.budget.state === "warned" ? " The tree is close to the limit." : "";
+      io.out(`Token limit of the tree: ${tokens(tree.budget.used)} of ${tokens(tree.budget.limit)} used${tree.budget.added > 0 ? `, ${tokens(tree.budget.added)} of the limit added by you` : ""}.${state}`);
+    }
     const counted = tree.counters;
     io.out(
       `Reminders to report: ${counted.nudges}. Reports refused: ${counted.rejections}. Alerts: ${counted.alerts}. Tasks stopped at a limit: ${counted.budgetStops}. Assignments sent again after a context compaction: ${counted.reanchors}.`,
@@ -351,29 +396,34 @@ function age(ms: number): string {
   return minutes < 90 ? `${minutes}m` : `${Math.round(minutes / 60)}h`;
 }
 
-/** `tropero questions`: các câu hỏi agent đang chờ và các cảnh báo còn mở, cái cần người đứng trước. */
-async function questions(args: Parsed, io: CliIo): Promise<number> {
+/** `tropero inbox`: mọi thứ đang chờ người, mỗi mục kèm việc tropero đã làm và lệnh kế tiếp. `--all`: thêm mục còn nằm ở chủ của agent. */
+async function inbox(args: Parsed, io: CliIo): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
-  const report = await controlRequest<import("./daemon.ts").StatusReport>(troperoHome(), "GET", "status");
+  const { inbox: items } = await controlRequest<{ inbox: import("@tropero/orchestrator").InboxItem[] }>(troperoHome(), "GET", "inbox");
+  const all = args.flags.has("all");
+  const shown = items.filter((item) => all || item.needsYou);
+  const hidden = items.length - shown.length;
   if (args.flags.has("json")) {
-    io.out(JSON.stringify(report.questions, null, 2));
+    io.out(JSON.stringify(shown, null, 2));
     return 0;
   }
-  if (report.questions.length === 0) {
-    io.out("No agent is waiting for an answer, and no alert is open.");
+  const more = hidden > 0 ? `${hidden} open question(s) or alert(s) are with the agents' owners, not yours yet: "tropero inbox --all" shows them.` : "";
+  if (shown.length === 0) {
+    io.out(more === "" ? "Nothing is waiting for you, and no question or alert is open." : `Nothing is waiting for you. ${more}`);
     return 0;
   }
-  const ordered = [...report.questions].sort((a, b) => Number(b.needsHuman) - Number(a.needsHuman) || a.askedAt - b.askedAt);
-  for (const question of ordered) {
-    const who = question.needsHuman ? "NEEDS YOU" : `waiting on ${question.owner ?? "its owner"}`;
-    // Cảnh báo do tropero viết: không trả lời được, chỉ xem rồi xử lý agent.
-    const what = question.kind === "alert" ? ` alert (${question.subject ?? "alert"})` : "";
-    io.out(`${question.agent} "${question.title}"${what}: ${who}, ${age(question.waitingMs)}, reminded ${question.reminders}x`);
-    for (const line of question.question.trim().split("\n")) io.out(`  ${line}`);
+  for (const [index, item] of shown.entries()) {
+    const about = [item.kind === "alert" || item.kind === "budget" ? `${item.kind}: ${item.subject ?? item.kind}` : item.kind, item.kind === "budget" ? "" : age(item.waitingMs), item.session === item.tree ? "" : `tree ${item.tree}`]
+      .filter(Boolean)
+      .join(", ");
+    io.out(`${index + 1}. ${item.needsYou ? "" : "(not yours yet) "}${item.what} (${about})`);
+    if (item.title !== "") io.out(`   Task: "${item.title}"`);
+    for (const line of item.text.trim().split("\n")) io.out(`   ${line}`);
+    io.out(`   So far: ${item.done}`);
+    for (const [position, command] of item.next.entries()) io.out(`   ${position === 0 ? "Next:  " : "   or: "} ${command}`);
     io.out("");
   }
-  if (report.questions.some((question) => question.kind === "question")) io.out('Answer a question yourself with: tropero answer <agent> "<your answer>"');
-  if (report.questions.some((question) => question.kind === "alert")) io.out("An alert closes when what it reports stops being true, or when the agent finishes or is stopped.");
+  if (more !== "") io.out(more);
   return 0;
 }
 
@@ -497,12 +547,14 @@ export function run(argv: string[], io: CliIo): number | Promise<number> {
     return 1;
   };
   try {
-    const args = parseArgs(argv, ["cwd", "paseo", "port", "provider", "title", "notify"]);
+    const args = parseArgs(argv, ["cwd", "paseo", "port", "provider", "title", "notify", "add"]);
     switch (args.positional[0]) {
       case "serve":
         return serve(args, io, argv).catch(fail);
-      case "questions":
-        return questions(args, io).catch(fail);
+      case "inbox":
+        return inbox(args, io).catch(fail);
+      case "budget":
+        return budget(args, io).catch(fail);
       case "answer":
         return answer(args, io).catch(fail);
       case "lead":

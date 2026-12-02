@@ -9,7 +9,7 @@ import { loadRoster, resolveRosterDirs } from "@tropero/definitions";
 import type { HostAdapter } from "@tropero/host";
 import { Ledger } from "@tropero/ledger";
 import { createMcpHandler } from "@tropero/mcp";
-import { Orchestrator, type OrchestratorOptions, type QuestionView, type TreeView } from "@tropero/orchestrator";
+import { Orchestrator, type InboxItem, type OrchestratorOptions, type TreeView } from "@tropero/orchestrator";
 import { Rooms } from "@tropero/rooms";
 import { Runtime } from "@tropero/runtime";
 
@@ -33,8 +33,9 @@ export interface DaemonOptions {
   /** `false`: agent chạy với cấu hình của máy thay vì trong room. Mặc định: room ở `<home>/rooms`. */
   rooms?: Rooms | false;
   /**
-   * Lệnh shell chạy mỗi khi một câu hỏi cần người trả lời, ví dụ để bắn thông báo ra màn hình.
-   * Chi tiết nằm trong biến môi trường `TROPERO_AGENT`, `TROPERO_OWNER`, `TROPERO_TITLE`, `TROPERO_QUESTION`, `TROPERO_WAITING_SECONDS`.
+   * Lệnh shell chạy mỗi khi một mục vào hàng chờ của người (hoặc vẫn nằm đó sau một quãng nữa), ví dụ để bắn thông báo ra màn hình.
+   * Chi tiết nằm trong biến môi trường: `TROPERO_EVENT` (`question`, `alert`, `budget`), `TROPERO_SUBJECT`, `TROPERO_SESSION`, `TROPERO_TREE`,
+   * `TROPERO_OWNER`, `TROPERO_TITLE`, `TROPERO_WHAT`, `TROPERO_TEXT`, `TROPERO_NEXT`, `TROPERO_WAITING_SECONDS`.
    */
   notifyCommand?: string | null;
   /** Bộ nhớ thường trú vượt mức này thì tiến trình tự dừng có trật tự, để bộ giám sát khởi động lại thay vì bị hệ điều hành giết. */
@@ -69,8 +70,8 @@ export interface StatusReport {
   unconfirmedMessages: number;
   uptimeMs: number;
   memory: { rssMb: number; heapUsedMb: number };
-  /** Câu hỏi đang mở, cũ trước. `needsHuman`: đã leo tới người. */
-  questions: QuestionView[];
+  /** Mọi câu hỏi và cảnh báo đang mở, cùng các cây gần chạm hoặc đã chạm trần token; mục cần người đứng trước. */
+  inbox: InboxItem[];
   /** Số đo nội bộ: kích thước các bảng trong bộ nhớ, số dòng sổ cái, thời gian một vòng xử lý. */
   counters: Record<string, number>;
 }
@@ -183,19 +184,16 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       mcpUrl: `http://127.0.0.1:${port}/mcp`,
       ...(rooms ? { sessionDefaults: (provider: string) => rooms.launchFor(provider) } : {}),
       onError,
-      onNeedsHuman: (question) => needsHuman(question),
+      onNeedsHuman: (item) => needsHuman(item),
       ...options.orchestrator,
     });
 
-    /** Một câu hỏi hoặc một cảnh báo không còn cấp nào bên dưới xử lý: ghi ra log và chạy lệnh thông báo của người dùng, nếu có. */
-    const needsHuman = (question: QuestionView): void => {
-      const text = question.question.replaceAll(/\s+/g, " ").slice(0, 200);
-      log(
-        question.kind === "alert"
-          ? `needs you: an alert about ${question.agent} (${question.subject ?? "alert"}) has been open for ${describeWait(question.waitingMs)} and nobody acted on it: ${text} (see: tropero questions)`
-          : `needs you: ${question.agent} has waited ${describeWait(question.waitingMs)} for an answer${question.owner ? ` from ${question.owner}` : ""}: ${text} ` +
-              `(answer with: tropero answer ${question.agent} "<your answer>")`,
-      );
+    /** Một mục không còn cấp nào bên dưới xử lý được: ghi ra log và chạy lệnh thông báo của người dùng, nếu có. */
+    const needsHuman = (item: InboxItem): void => {
+      const text = item.text.replaceAll(/\s+/g, " ").slice(0, 200);
+      // Mục của cả cây vừa xảy ra: không có quãng chờ nào đáng nêu.
+      const waited = item.kind === "budget" ? "" : `, for ${describeWait(item.waitingMs)}`;
+      log(`needs you: ${item.what}${waited}: ${text} (next: ${item.next[0] ?? "tropero inbox"})`);
       if (!options.notifyCommand) return;
       try {
         const child = spawn("sh", ["-c", options.notifyCommand], {
@@ -203,13 +201,16 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           timeout: 30_000,
           env: {
             ...process.env,
-            TROPERO_EVENT: question.kind,
-            TROPERO_SUBJECT: question.subject ?? "",
-            TROPERO_AGENT: question.agent,
-            TROPERO_OWNER: question.owner ?? "",
-            TROPERO_TITLE: envText(question.title),
-            TROPERO_QUESTION: envText(question.question),
-            TROPERO_WAITING_SECONDS: String(Math.round(question.waitingMs / 1000)),
+            TROPERO_EVENT: item.kind,
+            TROPERO_SUBJECT: item.subject ?? "",
+            TROPERO_SESSION: item.session,
+            TROPERO_TREE: item.tree,
+            TROPERO_OWNER: item.owner ?? "",
+            TROPERO_TITLE: envText(item.title),
+            TROPERO_WHAT: envText(item.what),
+            TROPERO_TEXT: envText(item.text),
+            TROPERO_NEXT: envText(item.next[0] ?? ""),
+            TROPERO_WAITING_SECONDS: String(Math.round(item.waitingMs / 1000)),
           },
         });
         child.on("error", (error) => log(`warning: the notify command could not run: ${error.message}`));
@@ -234,7 +235,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         unconfirmedMessages: ledger.unconfirmedMessages().length,
         uptimeMs: Date.now() - startedAt,
         memory: { rssMb: megabytes(process.memoryUsage.rss()), heapUsedMb: megabytes(process.memoryUsage().heapUsed) },
-        questions: orchestrator.openQuestions(),
+        inbox: orchestrator.inbox(),
         counters: {
           ...orchestrator.stats(),
           ...Object.fromEntries(Object.entries(options.host.diagnostics?.() ?? {}).map(([key, value]) => [`host.${key}`, value])),
@@ -255,6 +256,17 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           return send(200, { trees: orchestrator.trees({ closed: query.has("closed"), ...(root ? { root } : {}) }) });
         }
         if (req.method === "GET" && route === "intent") return send(200, { intent: await orchestrator.intentOf(query.get("session") ?? "") });
+        if (req.method === "GET" && route === "inbox") return send(200, { inbox: orchestrator.inbox() });
+        if (req.method === "GET" && route === "budget") return send(200, orchestrator.budgetOfTree(query.get("session") ?? ""));
+        if (req.method === "POST" && route === "budget") {
+          const body = (await readBody(req)) as { session?: unknown; add?: unknown };
+          if (typeof body.session !== "string" || typeof body.add !== "number") {
+            throw new TroperoError({ category: "invalid_request", operation: "control.budget", message: '"session" and a number of tokens in "add" are required.' });
+          }
+          const raised = orchestrator.addBudget({ session: body.session, tokens: body.add });
+          log(`the user added ${body.add} tokens to the limit of ${raised.root}'s tree (now ${raised.budget.used} of ${raised.budget.limit} used)`);
+          return send(200, raised);
+        }
         if (req.method === "POST" && route === "lead") {
           const body = (await readBody(req)) as { provider?: unknown; cwd?: unknown; prompt?: unknown; title?: unknown };
           if (typeof body.provider !== "string" || typeof body.cwd !== "string") {

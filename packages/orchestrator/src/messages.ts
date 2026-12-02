@@ -239,6 +239,26 @@ Your turn ended without a report, so your owner has received nothing from you: p
 (c) You are blocked on a decision that belongs to your owner: call \`await_owner\` with your question.${last}`;
 }
 
+/**
+ * Tin báo phiên gốc: cây của nó đã qua ngưỡng cảnh báo của trần token (D35). Gửi đúng một lần cho mỗi mức trần.
+ * `spent` ví dụ: `16.0M of the 20.0M tokens allowed for this tree`.
+ */
+export function budgetWarningMessage(input: { root: string; spent: string }): string {
+  return `${SYSTEM_PREFIX} Automated system notice. You and the agents working for you have used ${input.spent}. At the limit tropero stops every agent in the tree and starts no new ones until the user raises the limit; you yourself keep running. Put what is left into what matters most. If the work needs more, tell the user now: they raise the limit with \`tropero budget ${input.root} --add <tokens>\`.`;
+}
+
+/**
+ * Tin báo phiên gốc: trần token của cây vừa được nới. `added`: số token người cho thêm, đã định dạng; `null` khi trần đổi
+ * trong cấu hình. `was`, `now`: trạng thái của cây trước và sau khi nới.
+ */
+export function budgetRaisedMessage(input: { added: string | null; spent: string; was: "warned" | "stopped"; now: "open" | "warned" | "stopped" }): string {
+  const how = input.added === null ? "The token limit of this tree was raised" : `The user added ${input.added} tokens to the limit of this tree`;
+  const head = `${SYSTEM_PREFIX} Automated system notice. ${how}: you and the agents working for you have now used ${input.spent}.`;
+  if (input.now === "stopped") return `${head} That is still at the limit, so no agent can be started or continued yet. Tell the user how much more the work needs.`;
+  if (input.was !== "stopped") return head;
+  return `${head} You can start and continue agents again. The agents tropero stopped at the limit stay stopped: each one's result says what it had done, and \`resume_agent\` with that result's ref continues it.`;
+}
+
 /** Tin tiếp tục một agent đã xong với nhiệm vụ mới, trong đúng phiên cũ. */
 export function resumeBrief(input: RetaskInput & { previous: string }): string {
   const attachments = input.attachments ? `\n\n${input.attachments}` : "";
@@ -387,6 +407,8 @@ const CAUSE_ADVICE: Record<string, (tell: string) => string> = {
   quota: (tell) => `A result with cause "quota" means the agent's provider refused more usage. Any agent on that provider, of any type, will fail the same way until the limit resets: ${tell}.`,
   auth: (tell) => `A result with cause "auth" means the agent's provider rejected its login. Starting it again will fail the same way: ${tell}.`,
   budget_exceeded: () => 'A result with cause "budget_exceeded" means tropero stopped the agent at a hard limit. Giving the same task again will hit the same limit: make the task smaller.',
+  tree_budget_exceeded: (tell) =>
+    `A result with cause "tree_budget_exceeded" means the whole tree reached the token limit the user set, not that the agent did anything wrong. No agent can be started or continued until the user raises the limit: ${tell} what is left to do. After that, resume_agent with the result's ref continues the agent where it stopped.`,
 };
 
 /**

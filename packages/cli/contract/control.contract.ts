@@ -191,11 +191,11 @@ describe("an unanswered question on a real Paseo daemon", { skip, timeout: 900_0
 
     // Leo thang: phía trên Lead không còn ai, nên câu hỏi tới người.
     const waiting = await until(async () => {
-      const open = (await h.status()).questions;
-      return open.length === providers.length && open.every((question) => question.needsHuman) ? open : null;
+      const open = (await h.status()).inbox;
+      return open.length === providers.length && open.every((item) => item.kind === "question" && item.needsYou) ? open : null;
     }, "the questions are raised to the user", 120_000);
-    assert.deepEqual(waiting.map((question) => question.owner), providers.map(() => lead.handle));
-    assert.match(readFileSync(path.join(h.home, "daemon.log"), "utf8"), /needs you: \S+ has waited \d+[sm] for an answer from lead-\d+: Which word should I report\?/);
+    assert.deepEqual(waiting.map((item) => item.owner), providers.map(() => lead.handle));
+    assert.match(readFileSync(path.join(h.home, "daemon.log"), "utf8"), /needs you: \S+ is waiting for an answer from lead-\d+, for \d+[sm]: Which word should I report\?/);
     assert.deepEqual((await h.agentsOf(lead.handle)).map((agent) => agent.state), providers.map(() => "blocked"), "no question was dropped and no agent was stopped");
 
     for (const [i, agent] of agents.entries()) {
@@ -207,6 +207,6 @@ describe("an unanswered question on a real Paseo daemon", { skip, timeout: 900_0
       assert.match(block, new RegExp(`status="completed" ref="[^"]+">[\\s\\S]*${answers[i]}`), "the agent continued its task with the user's answer");
     }
     assert.ok((await h.inbox(lead.id)).some((entry) => entry.text.includes("<user-answered agent=")), "the lead is told that the user answered");
-    assert.deepEqual((await h.status()).questions, []);
+    assert.deepEqual((await h.status()).inbox, []);
   });
 });

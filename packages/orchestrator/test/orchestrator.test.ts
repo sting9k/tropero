@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { TroperoError, isTroperoError, requestMarker, sleep, type SessionId } from "@tropero/core";
 import type { SessionRow } from "@tropero/ledger";
-import { MCP_SERVER_NAME, STOP_AGENT, UPDATES_KIND, type QuestionView } from "@tropero/orchestrator";
+import { MCP_SERVER_NAME, STOP_AGENT, UPDATES_KIND, type InboxItem } from "@tropero/orchestrator";
 import { DONE, MINUTE, NO_INTENT, TOOLS, busy, nest, quiesce, reply, until, world } from "./world.ts";
 
 describe("delegation", () => {
@@ -955,7 +955,7 @@ describe("reporting a result", () => {
 
 describe("questions nobody answers", () => {
   it("gives each level its full time after tropero was down, instead of racing up the ladder", async () => {
-    const humans: QuestionView[] = [];
+    const humans: InboxItem[] = [];
     const w = await world({}, { onNeedsHuman: (question) => humans.push(question) });
     const mid = await w.delegate("implementer", "Build", busy("X", 60_000));
     const leaf = await nest(w, mid, "leaf", busy("X", 30));
@@ -976,7 +976,7 @@ describe("questions nobody answers", () => {
   });
 
   it("still raises a question to the user while the host is unreachable", async () => {
-    const humans: QuestionView[] = [];
+    const humans: InboxItem[] = [];
     const w = await world({}, { ...TOOLS, onNeedsHuman: (question) => humans.push(question) });
     const scout = await w.delegate("scout", "Pick", busy("X", 50));
     await w.ok(scout, "await_owner", { question: "Tabs or spaces?" });
@@ -984,7 +984,7 @@ describe("questions nobody answers", () => {
     w.host.simulateDisconnect();
     w.advance(31 * MINUTE);
     await w.orchestrator.pump();
-    assert.deepEqual(humans.map((question) => [question.agent, question.needsHuman]), [["scout-1", true]]);
+    assert.deepEqual(humans.map((question) => [question.session, question.needsYou]), [["scout-1", true]]);
     assert.equal(w.ledger.openQuestions()[0]?.reminders, 0, "reminders that cannot reach the owner are not used up");
   });
 
@@ -1040,7 +1040,7 @@ describe("questions nobody answers", () => {
   });
 
   it("raises a question its owner ignores to the owner's owner, then to the user, and repeats it there", async () => {
-    const humans: QuestionView[] = [];
+    const humans: InboxItem[] = [];
     const w = await world({}, { onNeedsHuman: (question) => humans.push(question), limits: { stalledAfterMs: 0 } });
     const top = await w.delegate("implementer", "Build it", busy("TOP", 60_000));
     const leaf = await nest(w, top, "leaf-1", busy("WAITING", 30));
@@ -1067,7 +1067,7 @@ describe("questions nobody answers", () => {
     w.advance(30 * MINUTE);
     await quiesce(w);
     assert.equal(humans.length, 1);
-    assert.deepEqual([humans[0]?.agent, humans[0]?.owner, humans[0]?.question, humans[0]?.needsHuman], ["leaf-1", "implementer-1", "Which schema?", true]);
+    assert.deepEqual([humans[0]?.session, humans[0]?.owner, humans[0]?.text, humans[0]?.needsYou], ["leaf-1", "implementer-1", "Which schema?", true]);
     assert.ok((humans[0]?.waitingMs ?? 0) >= 60 * MINUTE);
     w.advance(29 * MINUTE);
     await quiesce(w);
@@ -1077,19 +1077,19 @@ describe("questions nobody answers", () => {
     assert.equal(humans.length, 2, "an open question keeps coming back to the user; it never goes silent");
     assert.equal(w.ledger.resultsOf(leaf.id).length, 0);
     assert.equal(w.ledger.getSession(leaf.id)?.closedAt, null, "the waiting agent is neither canceled nor stopped");
-    assert.deepEqual(w.orchestrator.openQuestions().map((question) => [question.agent, question.needsHuman]), [["leaf-1", true]]);
+    assert.deepEqual(w.orchestrator.inbox().map((question) => [question.session, question.needsYou]), [["leaf-1", true]]);
 
     assert.deepEqual(await w.orchestrator.answerAsUser({ agent: "leaf-1", answer: `Use v2. ${reply("MIGRATED")}` }), { handle: "leaf-1", owner: "implementer-1" });
     await until(() => w.ledger.resultsOf(leaf.id).length === 1, "the agent finishes with the user's answer");
     assert.equal(w.ledger.resultsOf(leaf.id)[0]?.body, "MIGRATED");
     assert.match((await w.inboxOf(leaf))[0] ?? "", /^\[tropero\] The user answered your question directly, in place of `implementer-1`\./);
-    assert.deepEqual(w.orchestrator.openQuestions(), []);
+    assert.deepEqual(w.orchestrator.inbox(), []);
     await w.ok(w.lead, "stop_agent", { agent: "implementer-1" });
     assert.deepEqual(w.errors.filter((error) => !isTroperoError(error)), []);
   });
 
   it("tells the owner when the user answered in its place, so it does not answer again", async () => {
-    const humans: QuestionView[] = [];
+    const humans: InboxItem[] = [];
     const w = await world({}, { onNeedsHuman: (question) => humans.push(question) });
     const scout = await w.delegate("scout", "Pick a branch", busy("WAITING", 30));
     await w.ok(scout, "await_owner", { question: "Main or release?" });
@@ -1097,7 +1097,7 @@ describe("questions nobody answers", () => {
     await quiesce(w);
     w.advance(30 * MINUTE);
     await quiesce(w);
-    assert.deepEqual(humans.map((question) => [question.agent, question.owner, question.title]), [["scout-1", "lead-1", "Pick a branch"]]);
+    assert.deepEqual(humans.map((question) => [question.session, question.owner, question.title]), [["scout-1", "lead-1", "Pick a branch"]]);
 
     await assert.rejects(w.orchestrator.answerAsUser({ agent: "ghost-9", answer: "x" }), /There is no agent named "ghost-9"\./);
     assert.deepEqual(await w.orchestrator.answerAsUser({ agent: "scout-1", answer: `Main. ${reply("ON-MAIN")}` }), { handle: "scout-1", owner: "lead-1" });

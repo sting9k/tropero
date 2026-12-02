@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { TroperoError, isTroperoError } from "@tropero/core";
 import type { SessionRow } from "@tropero/ledger";
-import { classifyFailure, type OrchestratorLimits, type QuestionView } from "@tropero/orchestrator";
+import { classifyFailure, type OrchestratorLimits, type InboxItem } from "@tropero/orchestrator";
 import { DONE, MINUTE, TOOLS, busy, definition, quiesce, reply, rosterOf, until, world, type Tuning, type World } from "./world.ts";
 
 /** Cây ba tầng: `builder` và `fixer` sửa file và được giao tiếp, `scout` chỉ đọc. */
@@ -768,7 +768,7 @@ describe("budgets", () => {
 
 describe("health alerts", () => {
   it("tells the owner about a running agent that shows no new step, repeats it, raises it to the user, and withdraws it when the agent moves", async () => {
-    const humans: QuestionView[] = [];
+    const humans: InboxItem[] = [];
     const w = await tree({ stalledAfterMs: 20 * MINUTE }, { healthEveryMs: 0, onNeedsHuman: (question) => humans.push(question) });
     await w.delegate("scout", "Look", busy("X", 5_000));
     await quiesce(w);
@@ -795,7 +795,7 @@ describe("health alerts", () => {
     w.advance(25 * MINUTE);
     await quiesce(w);
     assert.deepEqual(
-      humans.map((item) => [item.kind, item.subject, item.agent, item.owner, item.needsHuman]),
+      humans.map((item) => [item.kind, item.subject, item.session, item.owner, item.needsYou]),
       [["alert", "stalled", "scout-1", "lead-1", true]],
     );
 
@@ -803,7 +803,7 @@ describe("health alerts", () => {
     await w.ok(w.lead, "steer_agent", { agent: "scout-1", message: "Also append the word MOVING" });
     await until(async () => (await w.inboxOf(w.ledger.findSessionByHandle("scout-1") as SessionRow)).length === 1, "the guidance reaches the agent");
     await quiesce(w);
-    assert.deepEqual(w.orchestrator.openQuestions(), []);
+    assert.deepEqual(w.orchestrator.inbox(), []);
     w.advance(30 * MINUTE - 1);
     await quiesce(w);
     assert.equal(humans.length, 1);
@@ -828,10 +828,10 @@ describe("health alerts", () => {
     const text = await inboxText(w);
     assert.equal(text.match(/<tropero-alert /g)?.length, 1, "one alert, however long the loop goes on");
     assert.match(text, /about="repeating">\nscout-1 has called read_evidence 5 times in a row with the same input and got the same answer each time\. It may be stuck in a loop\.\n<\/tropero-alert>/);
-    assert.equal(w.orchestrator.openQuestions().length, 1);
+    assert.equal(w.orchestrator.inbox().length, 1);
 
     assert.doesNotMatch((await w.tool(scout, "read_evidence", { ref: "result:nobody-2#1" })).text, /Note from tropero/);
-    assert.deepEqual(w.orchestrator.openQuestions(), []);
+    assert.deepEqual(w.orchestrator.inbox(), []);
   });
 
   it("counts a poll as the same answer when only the ages it shows have changed", async () => {
@@ -850,7 +850,7 @@ describe("health alerts", () => {
   it("withdraws the alert about a loop when the agent's turn ends, and when a restart has lost count of the loop", async () => {
     const loop = async (w: World, agent: SessionRow) => {
       for (let call = 0; call < 5; call++) await w.tool(agent, "read_evidence", { ref: "result:nobody-1#1" });
-      assert.equal(w.orchestrator.openQuestions().length, 1);
+      assert.equal(w.orchestrator.inbox().length, 1);
     };
 
     // Lượt kết thúc trong lúc chờ agent con: agent không còn gọi gì nữa, nên không có lời gọi khác nào để đóng cảnh báo.
@@ -859,7 +859,7 @@ describe("health alerts", () => {
     await ended.delegate("scout", "Look", busy("Y", 5_000), {}, builder);
     await loop(ended, builder);
     await ended.host.waitForTurn(builder.hostSessionId, 2_000);
-    await until(async () => (await ended.orchestrator.pump(), ended.orchestrator.openQuestions().length === 0), "the alert is withdrawn once the agent is no longer running");
+    await until(async () => (await ended.orchestrator.pump(), ended.orchestrator.inbox().length === 0), "the alert is withdrawn once the agent is no longer running");
     assert.notEqual(ended.ledger.openRequestOf(builder.id), null, "its task is still open: it waits for its own agent");
 
     const restarted = await tree();
@@ -868,7 +868,7 @@ describe("health alerts", () => {
     restarted.crash();
     await restarted.boot();
     await restarted.tool(scout, "read_evidence", { ref: "result:nobody-2#1" });
-    assert.deepEqual(restarted.orchestrator.openQuestions(), [], "a different call ends the loop, though the count of it was lost");
+    assert.deepEqual(restarted.orchestrator.inbox(), [], "a different call ends the loop, though the count of it was lost");
   });
 
   it("tells the owner once about an agent that one of its agents started outside tropero, and leaves that agent alone", async () => {
@@ -1116,7 +1116,7 @@ describe("a long run of a three-level tree", () => {
       assert.deepEqual(blocks.map((block) => /status="(\w+)"/.exec(block)?.[1]), status === null ? [] : [status], `${handle} ends exactly once`);
     }
     assert.deepEqual((await w.host.listSessions()).map((session) => session.id), [w.lead.hostSessionId], "only the lead is left on the host");
-    assert.deepEqual(w.orchestrator.openQuestions(), [], "no alert outlives the agent it was about");
+    assert.deepEqual(w.orchestrator.inbox(), [], "no alert outlives the agent it was about");
     const stats = w.orchestrator.stats();
     assert.deepEqual(
       { starting: stats.starting, hints: stats.hints, dirty: stats.dirty, watchedStatuses: stats.watchedStatuses, watched: stats.watched, compacted: stats.compacted },
