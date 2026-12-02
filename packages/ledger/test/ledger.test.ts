@@ -250,6 +250,46 @@ describe("ledger", () => {
     }
   });
 
+  it("upgrades a ledger from before acceptance criteria: a report already filed, a stop by the owner and a failure keep their meaning", () => {
+    const db = tempDb();
+    try {
+      // Sổ cái ở phiên bản 6 (bản dựng G5): một agent đã gọi report_result với "failed" và chưa hết lượt, một agent bị chủ dừng, một agent hỏng.
+      const old = new DatabaseSync(db.file);
+      for (const migration of MIGRATIONS.slice(0, 6)) old.exec(migration);
+      old.exec("PRAGMA user_version = 6");
+      old.exec(`
+        INSERT INTO sessions (id, host, host_session_id, provider, role, cwd, created_at, handle) VALUES
+          ('ses_lead', 'fake', 'h1', 'fake/model', 'lead', '/tmp', 1, 'lead-1'),
+          ('ses_a', 'fake', 'h2', 'fake/model', 'agent', '/tmp', 2, 'scout-1'),
+          ('ses_b', 'fake', 'h3', 'fake/model', 'agent', '/tmp', 2, 'scout-2'),
+          ('ses_c', 'fake', 'h4', 'fake/model', 'agent', '/tmp', 2, 'scout-3');
+        INSERT INTO requests (id, kind, owner_id, target_id, body, state, created_at, title, report_mode, ticket, report_status, report_body, report_at, nudges) VALUES
+          ('req_a', 'task', 'ses_lead', 'ses_a', 'Look around', 'accepted', 3, 'Look', 'tool', 'tk-aaaaaa', 'failed', 'The premise is wrong.', 5, 1),
+          ('req_b', 'task', 'ses_lead', 'ses_b', 'Look more', 'settled', 3, 'More', 'tool', 'tk-bbbbbb', NULL, NULL, NULL, 0),
+          ('req_c', 'task', 'ses_lead', 'ses_c', 'Look again', 'settled', 3, 'Again', 'tool', 'tk-cccccc', NULL, NULL, NULL, 0);
+        INSERT INTO results (id, request_id, session_id, result_index, status, body, detail, inline, created_at) VALUES
+          ('res_b', 'req_b', 'ses_b', 1, 'canceled', '', 'Stopped by lead-1.', 1, 6),
+          ('res_c', 'req_c', 'ses_c', 2, 'failed', 'half an answer', 'agent process exited', 0, 7);
+      `);
+      old.close();
+
+      const ledger = Ledger.open(db.file);
+      assert.equal(ledger.schemaVersion(), MIGRATIONS.length);
+      const open = ledger.openRequestOf(asSessionId("ses_a"));
+      // "failed" là lời của agent ở bản cũ; từ bản này trạng thái đó chỉ hệ thống ghi, còn agent nói "not_done".
+      assert.deepEqual(open?.report, { status: "not_done", body: "The premise is wrong.", criteria: [], gaps: "", at: 5 });
+      assert.deepEqual([open?.ticket, open?.nudges, open?.brief, open?.intentId, open?.turns, open?.tokens], ["tk-aaaaaa", 1, null, null, 0, 0]);
+      assert.deepEqual(
+        [asSessionId("ses_b"), asSessionId("ses_c")].map((id) => ledger.resultsOf(id).map((result) => [result.status, result.reason, result.body, result.claims])),
+        [[["canceled", "stopped", "", null]], [["failed", null, "half an answer", null]]],
+      );
+      assert.deepEqual(ledger.check(), []);
+      ledger.close();
+    } finally {
+      db.cleanup();
+    }
+  });
+
   it("tokens: resolve to their session until the session closes", () => {
     const ledger = Ledger.open(":memory:");
     const session = ledger.insertSession(lead(1));

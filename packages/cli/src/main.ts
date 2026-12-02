@@ -249,9 +249,11 @@ async function status(args: Parsed, io: CliIo): Promise<number> {
   io.out(`up ${age(report.uptimeMs)}, memory ${report.memory.rssMb} MB`);
   io.out(`${report.openRequests} task(s) in progress, ${report.unconfirmedMessages} message(s) awaiting receipt`);
   const waiting = report.questions.filter((question) => question.needsHuman);
+  const asked = report.questions.filter((question) => question.kind === "question").length;
+  const alerts = report.questions.length - asked;
   if (report.questions.length > 0) {
     io.out(
-      `${report.questions.length} question(s) waiting for an answer` +
+      [asked > 0 ? `${asked} question(s) waiting for an answer` : "", alerts > 0 ? `${alerts} open alert(s)` : ""].filter(Boolean).join(", ") +
         (waiting.length > 0 ? `; ${waiting.length} need you (${waiting.map((question) => question.agent).join(", ")}): run "tropero questions"` : ""),
     );
   }
@@ -275,7 +277,7 @@ function age(ms: number): string {
   return minutes < 90 ? `${minutes}m` : `${Math.round(minutes / 60)}h`;
 }
 
-/** `tropero questions`: các câu hỏi agent đang chờ, cái cần người đứng trước. */
+/** `tropero questions`: các câu hỏi agent đang chờ và các cảnh báo còn mở, cái cần người đứng trước. */
 async function questions(args: Parsed, io: CliIo): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
   const report = await controlRequest<import("./daemon.ts").StatusReport>(troperoHome(), "GET", "status");
@@ -284,17 +286,20 @@ async function questions(args: Parsed, io: CliIo): Promise<number> {
     return 0;
   }
   if (report.questions.length === 0) {
-    io.out("No agent is waiting for an answer.");
+    io.out("No agent is waiting for an answer, and no alert is open.");
     return 0;
   }
   const ordered = [...report.questions].sort((a, b) => Number(b.needsHuman) - Number(a.needsHuman) || a.askedAt - b.askedAt);
   for (const question of ordered) {
     const who = question.needsHuman ? "NEEDS YOU" : `waiting on ${question.owner ?? "its owner"}`;
-    io.out(`${question.agent} "${question.title}": ${who}, ${age(question.waitingMs)}, reminded ${question.reminders}x`);
+    // Cảnh báo do tropero viết: không trả lời được, chỉ xem rồi xử lý agent.
+    const what = question.kind === "alert" ? ` alert (${question.subject ?? "alert"})` : "";
+    io.out(`${question.agent} "${question.title}"${what}: ${who}, ${age(question.waitingMs)}, reminded ${question.reminders}x`);
     for (const line of question.question.trim().split("\n")) io.out(`  ${line}`);
     io.out("");
   }
-  io.out('Answer one yourself with: tropero answer <agent> "<your answer>"');
+  if (report.questions.some((question) => question.kind === "question")) io.out('Answer a question yourself with: tropero answer <agent> "<your answer>"');
+  if (report.questions.some((question) => question.kind === "alert")) io.out("An alert closes when what it reports stops being true, or when the agent finishes or is stopped.");
   return 0;
 }
 

@@ -29,6 +29,8 @@ export const MINIMUM_PASEO_VERSION = "0.18.2";
 
 const PARENT_LABEL = "paseo.parent-agent-id";
 const STATUSES: readonly HostSessionStatus[] = ["initializing", "idle", "running", "error", "closed"];
+/** Lỗi của Paseo khi gửi tin cho một agent mà tiến trình đã thoát, ví dụ `Pi process exited. Reload agent before sending another message.` */
+const RUNTIME_EXITED = /process exited\. Reload agent/i;
 
 export interface PaseoHostOptions {
   /** Ví dụ `ws://127.0.0.1:6767/ws`. */
@@ -46,9 +48,9 @@ export interface PaseoHostOptions {
 
 /** Chỉ gồm provider đã đo trên daemon thật. Provider khác rơi vào `UNKNOWN_PROVIDER` và không chạy không người trực được. */
 const CAPABILITIES: Record<string, ProviderCapabilities> = {
-  claude: { mcpServers: true, preapproveMcpTools: true, permissionRequests: true, restrictCapabilities: true, replaceSystemPrompt: false, unattended: true },
+  claude: { mcpServers: true, preapproveMcpTools: true, permissionRequests: true, restrictCapabilities: true, replaceSystemPrompt: false, unattended: true, usage: "turn" },
   // Pi không có hệ thống hỏi quyền và chỉ có 4 tool gốc; Paseo không giới hạn được tool của Pi theo từng agent.
-  pi: { mcpServers: true, preapproveMcpTools: false, permissionRequests: false, restrictCapabilities: false, replaceSystemPrompt: false, unattended: true },
+  pi: { mcpServers: true, preapproveMcpTools: false, permissionRequests: false, restrictCapabilities: false, replaceSystemPrompt: false, unattended: true, usage: "session" },
 };
 const UNKNOWN_PROVIDER: ProviderCapabilities = {
   mcpServers: true,
@@ -57,6 +59,7 @@ const UNKNOWN_PROVIDER: ProviderCapabilities = {
   restrictCapabilities: false,
   replaceSystemPrompt: false,
   unattended: false,
+  usage: "none",
 };
 
 /** Tool gốc của Claude Code theo từng nhóm. */
@@ -155,6 +158,7 @@ function toSession(agent: PaseoAgent): HostSession {
     labels: { ...labels },
     archived: Boolean(record.archivedAt),
     lastError: lastError == null ? null : typeof lastError === "string" ? lastError : JSON.stringify(lastError),
+    usage: toUsage(record.lastUsage),
   };
 }
 
@@ -185,6 +189,7 @@ export class PaseoHost implements HostAdapter {
   private readonly callTimeoutMs: number;
   private readonly createTimeoutMs: number;
   private timedOut = 0;
+  private reloads = 0;
 
   constructor(options: PaseoHostOptions) {
     this.options = options;
@@ -258,7 +263,7 @@ export class PaseoHost implements HostAdapter {
   }
 
   diagnostics(): Record<string, number> {
-    return { trackedTimelines: this.tracked.size, listeners: this.listeners.size, timedOutCalls: this.timedOut };
+    return { trackedTimelines: this.tracked.size, listeners: this.listeners.size, timedOutCalls: this.timedOut, reloads: this.reloads };
   }
 
   subscribe(listener: (event: HostEvent) => void): () => void {
@@ -363,7 +368,7 @@ export class PaseoHost implements HostAdapter {
     const sessions: HostSession[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < 50; page++) {
-      const result = await this.guard(operation, () => client.agents.list({ page: { limit: 200, ...(cursor ? { cursor } : {}) } } as never));
+      const result = await this.guard(operation, () => client.agents.list({ includeBackground: true, page: { limit: 200, ...(cursor ? { cursor } : {}) } } as never));
       for (const entry of result.entries) {
         const agent = (entry as unknown as { agent?: PaseoAgent }).agent ?? (entry as unknown as PaseoAgent);
         const session = toSession(agent);
@@ -382,20 +387,33 @@ export class PaseoHost implements HostAdapter {
     const agent = client.agents.ref(id);
     this.track(agent);
     const timeoutMs = options.timeoutMs ?? this.options.deliverTimeoutMs ?? 10_000;
-    // `send` với messageId đã dùng treo tới khi tin gốc được giao, nên luôn chạy đua với hạn chờ.
-    const sending = agent.send(delivery.text, { activeTurnBehavior: delivery.behavior, messageId: delivery.messageId });
-    sending.catch(() => {});
-    let timer: NodeJS.Timeout | undefined;
-    const timeout = new Promise<"timeout">((resolve) => {
-      timer = setTimeout(() => resolve("timeout"), timeoutMs);
-    });
+    const send = async (): Promise<DeliveryAck> => {
+      // `send` với messageId đã dùng treo tới khi tin gốc được giao, nên luôn chạy đua với hạn chờ.
+      const sending = agent.send(delivery.text, { activeTurnBehavior: delivery.behavior, messageId: delivery.messageId });
+      sending.catch(() => {});
+      let timer: NodeJS.Timeout | undefined;
+      const timeout = new Promise<"timeout">((resolve) => {
+        timer = setTimeout(() => resolve("timeout"), timeoutMs);
+      });
+      try {
+        const outcome = await Promise.race([sending.then(() => "accepted" as const), timeout]);
+        return { accepted: outcome === "accepted" ? true : "unknown" };
+      } finally {
+        clearTimeout(timer);
+      }
+    };
     try {
-      const outcome = await Promise.race([sending.then(() => "accepted" as const), timeout]);
-      return { accepted: outcome === "accepted" ? true : "unknown" };
+      return await send();
+    } catch (error) {
+      // Tiến trình Pi chết lúc rảnh không phát sự kiện nào; nó chỉ lộ ra ở lần gửi kế tiếp. Mở lại phiên rồi gửi lại một lần.
+      if (!RUNTIME_EXITED.test(error instanceof Error ? error.message : String(error))) throw this.translate(operation, error, { hostSessionId: id });
+    }
+    try {
+      await this.withTimeout(operation, agent.reload(), this.createTimeoutMs);
+      this.reloads++;
+      return await send();
     } catch (error) {
       throw this.translate(operation, error, { hostSessionId: id });
-    } finally {
-      clearTimeout(timer);
     }
   }
 
@@ -436,6 +454,18 @@ export class PaseoHost implements HostAdapter {
 
   async readLastTurn(id: HostSessionId): Promise<TranscriptEntry[]> {
     return this.readTimeline("host.readLastTurn", id, { direction: "tail", limit: 1, wholeTurns: true });
+  }
+
+  /** Ví dụ `"e3f1:42"`: epoch của timeline và số thứ tự kế tiếp. Epoch đổi khi timeline bị thay (ví dụ sau khi nén). */
+  async progressMark(id: HostSessionId): Promise<string | null> {
+    const operation = "host.progressMark";
+    const client = this.requireClient(operation);
+    const page = (await this.guard(operation, () => client.agents.ref(id).timeline.refetch({ direction: "tail", limit: 1 } as never), { hostSessionId: id })) as unknown as {
+      epoch?: string;
+      window?: { nextSeq?: number };
+    };
+    const next = page.window?.nextSeq ?? 0;
+    return next === 0 ? null : `${page.epoch ?? ""}:${next}`;
   }
 
   async createWorktree(spec: WorktreeSpec): Promise<HostWorkspace> {
@@ -557,7 +587,7 @@ export class PaseoHost implements HostAdapter {
       if (type === "tool_call") {
         // Tin từ agent khác (kể cả prompt đầu của phiên tạo kèm `parent`) được Paseo ghi thành tool_call `agent_message`.
         const fromAgent = raw.item?.name === "agent_message" ? raw.item.agentMessage?.text : undefined;
-        if (typeof fromAgent === "string") entries.push({ role: "user", text: fromAgent, turnId: raw.turnId ?? null });
+        if (typeof fromAgent === "string") entries.push({ role: "user", text: fromAgent, turnId: raw.turnId ?? null, viaAgent: true });
         else entries.push({ role: "tool", text: typeof raw.item?.name === "string" ? raw.item.name : "", turnId: raw.turnId ?? null });
         continue;
       }

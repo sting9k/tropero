@@ -127,4 +127,16 @@ describe("tropero CLI", () => {
       s.cleanup();
     }
   });
+
+  it("does not restart a daemon whose first start fails: a wrong setting is shown once, not retried", () => {
+    const s = sandbox();
+    try {
+      const result = s.cli("serve", "--port", "99999");
+      assert.equal(result.code, 1);
+      assert.equal(result.err.match(/invalid port "99999"/g)?.length, 1);
+      assert.doesNotMatch(result.err, /restarting/);
+    } finally {
+      s.cleanup();
+    }
+  });
 });

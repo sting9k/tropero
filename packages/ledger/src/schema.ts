@@ -230,4 +230,118 @@ export const MIGRATIONS: readonly string[] = [
   DROP INDEX ownership_by_owner;
   CREATE INDEX ownership_by_owner ON ownership_edges(owner_id, created_at) WHERE closed_at IS NULL;
   `,
+  // 7: lời giao có tiêu chí, báo cáo theo tiêu chí, ý định gốc, cảnh báo, ngân sách (G6).
+  // Ba bảng được dựng lại vì SQLite không sửa được ràng buộc CHECK tại chỗ; `migrate` tắt khoá ngoại trong lúc chạy.
+  `
+  -- Lời của người gửi cho phiên gốc của một cây, chép nguyên văn. Không bao giờ sửa.
+  CREATE TABLE intents (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    body       TEXT NOT NULL,
+    hash       TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX intents_by_session ON intents(session_id, id);
+
+  CREATE TABLE requests_v2 (
+    id          TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL CHECK (kind IN ('task', 'steer', 'interrupt', 'reply')),
+    owner_id    TEXT NOT NULL REFERENCES sessions(id),
+    target_id   TEXT NOT NULL REFERENCES sessions(id),
+    title       TEXT,
+    body        TEXT NOT NULL,
+    state       TEXT NOT NULL CHECK (state IN ('accepted', 'settled', 'abandoned')),
+    created_at  INTEGER NOT NULL,
+    settled_at  INTEGER,
+    report_mode TEXT NOT NULL DEFAULT 'message' CHECK (report_mode IN ('message', 'tool')),
+    ticket      TEXT,
+    -- JSON: báo cáo agent đã gửi, chờ lượt kết thúc. Ví dụ {"status":"partial","body":"…","criteria":[…],"gaps":"…"}.
+    report      TEXT,
+    report_at   INTEGER,
+    nudges      INTEGER NOT NULL DEFAULT 0,
+    -- JSON: {"acceptance":[…],"constraints":[…],"writes":[…]|null}.
+    brief       TEXT,
+    intent_id   INTEGER REFERENCES intents(id),
+    -- Số lượt đã kết thúc và số token (vào cộng ra, không tính cache đọc) của nhiệm vụ này.
+    turns       INTEGER NOT NULL DEFAULT 0,
+    tokens      INTEGER NOT NULL DEFAULT 0,
+    -- Token đọc từ cache, ghi riêng: không tính vào trần nhưng là phần lớn chi phí thật.
+    cache_tokens INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
+  INSERT INTO requests_v2 (id, kind, owner_id, target_id, title, body, state, created_at, settled_at, report_mode, ticket, report, report_at, nudges)
+    SELECT id, kind, owner_id, target_id, title, body, state, created_at, settled_at, report_mode, ticket,
+      CASE WHEN report_status IS NULL THEN NULL ELSE json_object(
+        'status', CASE report_status WHEN 'failed' THEN 'not_done' ELSE report_status END,
+        'body', COALESCE(report_body, ''), 'criteria', json('[]'), 'gaps', '') END,
+      report_at, nudges FROM requests;
+  DROP TABLE requests;
+  ALTER TABLE requests_v2 RENAME TO requests;
+  CREATE INDEX requests_open ON requests(target_id) WHERE state = 'accepted';
+  CREATE INDEX requests_by_target ON requests(target_id, created_at);
+  CREATE INDEX requests_by_owner ON requests(owner_id, created_at);
+
+  CREATE TABLE results_v2 (
+    id             TEXT PRIMARY KEY,
+    request_id     TEXT NOT NULL UNIQUE REFERENCES requests(id),
+    session_id     TEXT NOT NULL REFERENCES sessions(id),
+    result_index   INTEGER NOT NULL UNIQUE,
+    -- 'completed', 'partial', 'not_done': agent tự báo. 'failed', 'canceled': hệ thống ghi.
+    status         TEXT NOT NULL CHECK (status IN ('completed', 'partial', 'not_done', 'failed', 'canceled')),
+    body           TEXT NOT NULL,
+    detail         TEXT,
+    message_id     TEXT REFERENCES outbox(id),
+    inline         INTEGER NOT NULL DEFAULT 0,
+    created_at     INTEGER NOT NULL,
+    context_tokens INTEGER,
+    -- Mã lý do của kết quả do hệ thống ghi, ví dụ 'never_started'.
+    reason         TEXT,
+    -- JSON: {"criteria":[…],"gaps":"…"} agent đã khai.
+    claims         TEXT
+  ) STRICT;
+  -- Trước bản này, "chủ tự dừng agent" được nhận ra bằng canceled cộng inline.
+  INSERT INTO results_v2 (id, request_id, session_id, result_index, status, body, detail, message_id, inline, created_at, context_tokens, reason)
+    SELECT id, request_id, session_id, result_index, status, body, detail, message_id, inline, created_at, context_tokens,
+      CASE WHEN status = 'canceled' AND inline = 1 THEN 'stopped' END FROM results;
+  DROP TABLE results;
+  ALTER TABLE results_v2 RENAME TO results;
+  CREATE INDEX results_by_session ON results(session_id, result_index);
+  CREATE INDEX results_undelivered ON results(result_index) WHERE message_id IS NULL AND inline = 0;
+
+  -- Thêm loại 'alert': cảnh báo do tropero viết về một agent. subject là mã, ref là khoá khử trùng.
+  CREATE TABLE notices_v3 (
+    id           TEXT PRIMARY KEY,
+    kind         TEXT NOT NULL CHECK (kind IN ('question', 'note', 'escalation', 'answered', 'alert')),
+    session_id   TEXT NOT NULL REFERENCES sessions(id),
+    owner_id     TEXT NOT NULL REFERENCES sessions(id),
+    request_id   TEXT NOT NULL REFERENCES requests(id),
+    body         TEXT NOT NULL,
+    state        TEXT NOT NULL CHECK (state IN ('open', 'answered', 'canceled', 'posted')),
+    answer       TEXT,
+    message_id   TEXT REFERENCES outbox(id),
+    created_at   INTEGER NOT NULL,
+    closed_at    INTEGER,
+    reminders    INTEGER NOT NULL DEFAULT 0,
+    reminded_at  INTEGER,
+    escalations  INTEGER NOT NULL DEFAULT 0,
+    escalated_at INTEGER,
+    human_at     INTEGER,
+    answered_by  TEXT CHECK (answered_by IN ('owner', 'human')),
+    subject      TEXT,
+    ref          TEXT
+  ) STRICT;
+  INSERT INTO notices_v3 (id, kind, session_id, owner_id, request_id, body, state, answer, message_id, created_at, closed_at, reminders, reminded_at, escalations, escalated_at, human_at, answered_by)
+    SELECT id, kind, session_id, owner_id, request_id, body, state, answer, message_id, created_at, closed_at, reminders, reminded_at, escalations, escalated_at, human_at, answered_by FROM notices;
+  DROP TABLE notices;
+  ALTER TABLE notices_v3 RENAME TO notices;
+  CREATE INDEX notices_undelivered ON notices(owner_id, created_at) WHERE message_id IS NULL;
+  CREATE INDEX notices_open ON notices(session_id) WHERE state = 'open';
+  CREATE INDEX notices_by_request ON notices(request_id);
+  CREATE INDEX notices_by_ref ON notices(ref) WHERE ref IS NOT NULL;
+
+  -- Tổng token (vào cộng ra, và cache đọc) gần nhất mà host báo cho cả phiên; dùng với provider chỉ báo tổng phiên.
+  ALTER TABLE sessions ADD COLUMN usage_mark INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE sessions ADD COLUMN cache_mark INTEGER NOT NULL DEFAULT 0;
+  -- Tìm các tin đã gửi cho một phiên theo loại, ví dụ mọi tin updates của một agent tầng giữa.
+  CREATE INDEX outbox_by_kind ON outbox(recipient_id, kind, created_at);
+  `,
 ];

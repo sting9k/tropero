@@ -32,6 +32,7 @@ export interface FakeHostOptions {
 
 interface FakeTurn {
   id: string;
+  tokens: number;
   timer: NodeJS.Timeout;
   replies: string[];
   appended: string[];
@@ -47,11 +48,12 @@ interface FakeSessionState {
   seen: Set<string>;
 }
 
-function parsePrompt(text: string): { sleepMs: number; reply: string; failure: string | null; usesTool: boolean } {
+function parsePrompt(text: string): { sleepMs: number; reply: string; failure: string | null; usesTool: boolean; tokens: number } {
   const sleepMs = Number(/\[\[sleep:(\d+)\]\]/.exec(text)?.[1] ?? 20);
+  const tokens = Number(/\[\[tokens:(\d+)\]\]/.exec(text)?.[1] ?? 0);
   const reply = /reply with exactly (?:the (?:single )?word )?([A-Za-z0-9_-]+)/i.exec(text)?.[1] ?? "OK";
   const failure = /\[\[fail:([^\]]+)\]\]/.exec(text)?.[1] ?? null;
-  return { sleepMs, reply, failure, usesTool: text.includes("[[tool]]") };
+  return { sleepMs, reply, failure, usesTool: text.includes("[[tool]]"), tokens };
 }
 
 function parseSteer(text: string): string | null {
@@ -64,6 +66,7 @@ function parseSteer(text: string): string | null {
  * - `[[sleep:300]]` → lượt kéo dài 300 ms (mặc định 20).
  * - `[[fail:rate limited]]` → lượt thất bại với lỗi đó, phiên chuyển sang `error`.
  * - `[[tool]]` → trước câu trả lời có một câu dẫn và một lời gọi tool.
+ * - `[[tokens:5000]]` → lượt đó dùng 5 000 token vào (mặc định 0).
  * - tin steer `append the word X` → thêm ` X` vào cuối câu trả lời.
  */
 export class FakeHost implements HostAdapter {
@@ -114,6 +117,7 @@ export class FakeHost implements HostAdapter {
       restrictCapabilities: true,
       replaceSystemPrompt: false,
       unattended: true,
+      usage: "turn",
       ...this.options.capabilities,
     };
   }
@@ -155,6 +159,7 @@ export class FakeHost implements HostAdapter {
       labels: { ...(spec.labels ?? {}) },
       archived: false,
       lastError: null,
+      usage: null,
     };
     const state: FakeSessionState = { session, queue: [], turn: null, transcript: [], seen: new Set() };
     this.sessions.set(id, state);
@@ -242,6 +247,12 @@ export class FakeHost implements HostAdapter {
   async readTranscript(id: HostSessionId, options: { limit?: number } = {}): Promise<TranscriptEntry[]> {
     this.requireConnected("host.readTranscript");
     return this.state(id, "host.readTranscript").transcript.slice(-(options.limit ?? 200)).map((entry) => ({ ...entry }));
+  }
+
+  async progressMark(id: HostSessionId): Promise<string | null> {
+    this.requireConnected("host.progressMark");
+    const steps = this.state(id, "host.progressMark").transcript.length;
+    return steps === 0 ? null : String(steps);
   }
 
   async readLastTurn(id: HostSessionId): Promise<TranscriptEntry[]> {
@@ -340,6 +351,27 @@ export class FakeHost implements HostAdapter {
     return this.specs.get(id) ?? null;
   }
 
+  /** Tiến trình của agent chết: lượt đang chạy (nếu có) thất bại và phiên chuyển sang `error`. */
+  simulateCrash(id: HostSessionId, error = "agent process exited"): void {
+    const state = this.sessions.get(id);
+    if (!state) return;
+    const turnId = state.turn ? this.eventTurnId(state.turn.id) : null;
+    if (state.turn) clearTimeout(state.turn.timer);
+    state.turn = null;
+    state.queue = [];
+    state.session = { ...state.session, lastError: error };
+    this.setStatus(state, "error");
+    this.emit({ type: "turn_ended", sessionId: id, outcome: { kind: "failed", error }, turnId, usage: null });
+  }
+
+  /** Đặt kích thước context host báo cho một phiên, ví dụ để mô phỏng một lần nén. */
+  simulateContext(id: HostSessionId, contextWindowUsedTokens: number): void {
+    const state = this.sessions.get(id);
+    if (!state) return;
+    state.session = { ...state.session, usage: { ...state.session.usage, contextWindowUsedTokens } };
+    this.emit({ type: "session", session: { ...state.session } });
+  }
+
   /** Xoá hẳn phiên khỏi host, như khi người dùng xoá agent bằng tay. */
   simulateDeletion(id: HostSessionId): void {
     const state = this.sessions.get(id);
@@ -383,15 +415,17 @@ export class FakeHost implements HostAdapter {
     const replies: string[] = [];
     let failure: string | null = null;
     let usesTool = false;
+    let tokens = 0;
     for (const text of texts) {
       const parsed = parsePrompt(text);
+      tokens += parsed.tokens;
       delay = Math.max(delay, parsed.sleepMs);
       replies.push(parsed.reply);
       failure ??= parsed.failure;
       usesTool ||= parsed.usesTool;
       state.transcript.push({ role: "user", text, turnId: id });
     }
-    const turn: FakeTurn = { id, replies, appended: [], failure, usesTool, timer: setTimeout(() => this.completeTurn(state, turn), delay) };
+    const turn: FakeTurn = { id, tokens, replies, appended: [], failure, usesTool, timer: setTimeout(() => this.completeTurn(state, turn), delay) };
     state.turn = turn;
     this.setStatus(state, "running");
   }
@@ -411,10 +445,16 @@ export class FakeHost implements HostAdapter {
     }
     const text = turn.replies.join("\n") + turn.appended.map((word) => ` ${word}`).join("");
     state.transcript.push({ role: "assistant", text, turnId: turn.id });
-    this.setStatus(state, "idle");
     // Ước lượng thô như một host thật báo: mỗi token khoảng bốn ký tự.
     const contextWindowUsedTokens = Math.ceil(state.transcript.reduce((sum, entry) => sum + entry.text.length, 0) / 4);
-    this.emit({ type: "turn_ended", sessionId: state.session.id, outcome: { kind: "completed" }, turnId: this.eventTurnId(turn.id), usage: { contextWindowUsedTokens } });
+    const perSession = this.capabilities(state.session.provider).usage === "session";
+    // Như Pi: sự kiện không mang token, còn số của phiên là tổng cộng dồn. Như Claude: sự kiện mang token của riêng lượt.
+    const usage = perSession
+      ? { inputTokens: (state.session.usage?.inputTokens ?? 0) + turn.tokens, outputTokens: 0, contextWindowUsedTokens }
+      : { inputTokens: turn.tokens, outputTokens: 0, contextWindowUsedTokens };
+    state.session = { ...state.session, usage };
+    this.setStatus(state, "idle");
+    this.emit({ type: "turn_ended", sessionId: state.session.id, outcome: { kind: "completed" }, turnId: this.eventTurnId(turn.id), usage: perSession ? null : usage });
     if (state.queue.length > 0) this.startTurn(state, state.queue.splice(0).map((queued) => queued.text));
   }
 

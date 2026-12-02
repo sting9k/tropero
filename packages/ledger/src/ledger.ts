@@ -36,7 +36,44 @@ export type DeliveryBehavior = "queue" | "steer" | "interrupt";
 export type OperationState = "started" | "committed" | "rolled_back";
 export type RequestKind = "task" | "steer" | "interrupt" | "reply";
 export type RequestState = "accepted" | "settled" | "abandoned";
-export type ResultStatus = "completed" | "failed" | "canceled";
+/** Cách agent tự báo một nhiệm vụ kết thúc. Cả ba đều là kết thúc hợp lệ. */
+export type AgentOutcome = "completed" | "partial" | "not_done";
+/** `failed` và `canceled` chỉ do hệ thống ghi. */
+export type ResultStatus = AgentOutcome | "failed" | "canceled";
+export const AGENT_OUTCOMES: readonly AgentOutcome[] = ["completed", "partial", "not_done"];
+
+/** Phần có cấu trúc của một lời giao việc. Ví dụ `{ acceptance: ["Tests pass"], constraints: [], writes: ["src/auth"] }`. */
+export interface Brief {
+  /** Tiêu chí nhận, theo thứ tự; tiêu chí thứ n mang id `A<n>`. */
+  acceptance: string[];
+  constraints: string[];
+  /** Làn ghi, tương đối với thư mục làm việc; `["."]` là cả thư mục. `null`: agent không ghi file. */
+  writes: string[] | null;
+}
+
+export type CriterionStatus = "met" | "not_met" | "not_checked";
+
+/** Lời khai của agent về một tiêu chí nhận. */
+export interface CriterionClaim {
+  id: string;
+  status: CriterionStatus;
+  evidence: string;
+}
+
+/** Phần có cấu trúc của một báo cáo: lời khai, không phải sự thật đã kiểm. */
+export interface Claims {
+  criteria: CriterionClaim[];
+  /** Phần chưa làm, chưa kiểm, hoặc làm khác lời giao. */
+  gaps: string;
+}
+
+export interface IntentRow {
+  id: number;
+  sessionId: SessionId;
+  body: string;
+  hash: string;
+  createdAt: number;
+}
 /** `message`: kết quả là tin cuối của lượt. `tool`: agent phải gọi `report_result` kèm ticket. */
 export type ReportMode = "message" | "tool";
 
@@ -61,6 +98,9 @@ export interface SessionRow {
   handle: string | null;
   /** Bắt đầu từ 1; tăng một mỗi lần phiên đã đóng được tiếp tục. */
   generation: number;
+  /** Tổng token và tổng cache đọc gần nhất host báo cho cả phiên; chỉ dùng với provider báo tổng phiên. */
+  usageMark: number;
+  cacheMark: number;
 }
 
 /** Một thứ đính kèm lần giao việc. `target`: đường dẫn tuyệt đối của file, hoặc id của kết quả. */
@@ -117,9 +157,17 @@ export interface RequestRow {
   /** Ticket của lần giao hiện tại, ví dụ `tk-3f9a2c`. Đổi việc thì ticket đổi. */
   ticket: string | null;
   /** Báo cáo agent đã gửi bằng `report_result`, chờ lượt kết thúc để thành kết quả. */
-  report: { status: "completed" | "failed"; body: string; at: number } | null;
+  report: ({ status: AgentOutcome; body: string; at: number } & Claims) | null;
   /** Số lần agent đã bị nhắc vì kết thúc lượt mà không báo cáo. */
   nudges: number;
+  brief: Brief | null;
+  /** Lời của người mà nhiệm vụ này phục vụ; thừa kế từ lần giao phía trên. */
+  intentId: number | null;
+  /** Số lượt đã kết thúc và số token (vào cộng ra, không tính cache đọc) đã dùng cho nhiệm vụ này. */
+  turns: number;
+  tokens: number;
+  /** Token đọc từ cache: không tính vào trần, ghi riêng để người thấy chi phí thật. */
+  cacheTokens: number;
 }
 
 export interface NewRequest {
@@ -131,6 +179,8 @@ export interface NewRequest {
   body: string;
   reportMode?: ReportMode;
   ticket?: string | null;
+  brief?: Brief | null;
+  intentId?: number | null;
 }
 
 export interface ResultRow {
@@ -150,6 +200,10 @@ export interface ResultRow {
   createdAt: number;
   /** Kích thước context của agent lúc xong, tính bằng token. `null`: host không cho biết. */
   contextTokens: number | null;
+  /** Mã lý do của kết quả do hệ thống ghi, ví dụ `never_started`. */
+  reason: string | null;
+  /** Lời khai theo từng tiêu chí, khi agent báo cáo bằng tool. */
+  claims: Claims | null;
 }
 
 /**
@@ -157,9 +211,10 @@ export interface ResultRow {
  * - `note`: ghi chú một chiều của agent.
  * - `escalation`: báo cho cấp trên của chủ rằng một câu hỏi chưa được trả lời.
  * - `answered`: báo cho chủ rằng người dùng đã trả lời thay.
+ * - `alert`: cảnh báo do tropero viết về một agent. `open` thì đi theo thang như câu hỏi; `posted` thì chỉ báo một lần.
  */
-export type NoticeKind = "question" | "note" | "escalation" | "answered";
-/** Câu hỏi: `open` → `answered` hoặc `canceled`. Các loại khác luôn là `posted`. */
+export type NoticeKind = "question" | "note" | "escalation" | "answered" | "alert";
+/** Câu hỏi: `open` → `answered` hoặc `canceled`. Cảnh báo: `open` → `canceled`, hoặc `posted`. Các loại khác luôn là `posted`. */
 export type NoticeState = "open" | "answered" | "canceled" | "posted";
 
 /** Tin từ một agent gửi lên chủ của nó. */
@@ -185,6 +240,10 @@ export interface NoticeRow {
   /** Thời điểm câu hỏi vào hàng chờ người. `null`: chưa tới người. */
   humanAt: number | null;
   answeredBy: "owner" | "human" | null;
+  /** Cảnh báo: mã của điều được báo, ví dụ `stalled`. */
+  subject: string | null;
+  /** Cảnh báo: khoá khử trùng, ví dụ id của tin không giao được. */
+  ref: string | null;
 }
 
 /** Số dòng của các bảng chính, để theo dõi sổ cái có phình không. */
@@ -218,11 +277,11 @@ export interface OperationRow {
 type Row = Record<string, unknown>;
 
 const SESSION_COLUMNS =
-  "id, host, host_session_id, provider, role, kind, definition, cwd, created_at, closed_at, observed_status, observed_at, turn_state, attention, attention_note, attention_at, handle, generation";
-const REQUEST_COLUMNS = "id, kind, owner_id, target_id, title, body, state, created_at, settled_at, report_mode, ticket, report_status, report_body, report_at, nudges";
-const RESULT_COLUMNS = "id, request_id, session_id, result_index, status, body, detail, message_id, inline, created_at, context_tokens";
+  "id, host, host_session_id, provider, role, kind, definition, cwd, created_at, closed_at, observed_status, observed_at, turn_state, attention, attention_note, attention_at, handle, generation, usage_mark, cache_mark";
+const REQUEST_COLUMNS = "id, kind, owner_id, target_id, title, body, state, created_at, settled_at, report_mode, ticket, report, report_at, nudges, brief, intent_id, turns, tokens, cache_tokens";
+const RESULT_COLUMNS = "id, request_id, session_id, result_index, status, body, detail, message_id, inline, created_at, context_tokens, reason, claims";
 const NOTICE_COLUMNS =
-  "id, kind, session_id, owner_id, request_id, body, state, answer, message_id, created_at, closed_at, reminders, reminded_at, escalations, escalated_at, human_at, answered_by";
+  "id, kind, session_id, owner_id, request_id, body, state, answer, message_id, created_at, closed_at, reminders, reminded_at, escalations, escalated_at, human_at, answered_by, subject, ref";
 const OUTBOX_COLUMNS = "id, recipient_id, kind, body, behavior, state, attempts, ref_id, created_at, last_attempt_at, last_error";
 
 function toSession(row: Row): SessionRow {
@@ -245,6 +304,8 @@ function toSession(row: Row): SessionRow {
     attentionAt: (row.attention_at as number | null) ?? null,
     handle: (row.handle as string | null) ?? null,
     generation: row.generation as number,
+    usageMark: row.usage_mark as number,
+    cacheMark: row.cache_mark as number,
   };
 }
 
@@ -261,10 +322,13 @@ function toRequest(row: Row): RequestRow {
     settledAt: (row.settled_at as number | null) ?? null,
     reportMode: row.report_mode as ReportMode,
     ticket: (row.ticket as string | null) ?? null,
-    report: row.report_status
-      ? { status: row.report_status as "completed" | "failed", body: (row.report_body as string | null) ?? "", at: (row.report_at as number | null) ?? 0 }
-      : null,
+    report: row.report ? { ...(JSON.parse(row.report as string) as { status: AgentOutcome; body: string } & Claims), at: (row.report_at as number | null) ?? 0 } : null,
     nudges: row.nudges as number,
+    brief: row.brief ? (JSON.parse(row.brief as string) as Brief) : null,
+    intentId: (row.intent_id as number | null) ?? null,
+    turns: row.turns as number,
+    tokens: row.tokens as number,
+    cacheTokens: row.cache_tokens as number,
   };
 }
 
@@ -281,6 +345,8 @@ function toResult(row: Row): ResultRow {
     inline: row.inline === 1,
     createdAt: row.created_at as number,
     contextTokens: (row.context_tokens as number | null) ?? null,
+    reason: (row.reason as string | null) ?? null,
+    claims: row.claims ? (JSON.parse(row.claims as string) as Claims) : null,
   };
 }
 
@@ -303,7 +369,13 @@ function toNotice(row: Row): NoticeRow {
     escalatedAt: (row.escalated_at as number | null) ?? null,
     humanAt: (row.human_at as number | null) ?? null,
     answeredBy: (row.answered_by as "owner" | "human" | null) ?? null,
+    subject: (row.subject as string | null) ?? null,
+    ref: (row.ref as string | null) ?? null,
   };
+}
+
+function toIntent(row: Row): IntentRow {
+  return { id: row.id as number, sessionId: asSessionId(row.session_id as string), body: row.body as string, hash: row.hash as string, createdAt: row.created_at as number };
 }
 
 function toOutbox(row: Row): OutboxRow {
@@ -591,6 +663,11 @@ export class Ledger {
     this.run("UPDATE outbox SET state = 'failed', last_error = ? WHERE id = ? AND state IN ('pending', 'sent')", error, id);
   }
 
+  /** Các tin một loại đã gửi cho một phiên kể từ `since`, cũ trước. */
+  messagesTo(recipientId: SessionId, kind: string, since: number): OutboxRow[] {
+    return this.all(`SELECT ${OUTBOX_COLUMNS} FROM outbox WHERE recipient_id = ? AND kind = ? AND created_at >= ? ORDER BY created_at, rowid`, recipientId, kind, since).map(toOutbox);
+  }
+
   /** Mọi tin gắn với một tham chiếu (ví dụ id của yêu cầu), cũ trước. */
   messagesByRef(refId: string): OutboxRow[] {
     return this.all(`SELECT ${OUTBOX_COLUMNS} FROM outbox WHERE ref_id = ? ORDER BY created_at, rowid`, refId).map(toOutbox);
@@ -612,7 +689,7 @@ export class Ledger {
   insertRequest(input: NewRequest): RequestRow {
     const id = input.id ?? newRequestId();
     this.run(
-      "INSERT INTO requests (id, kind, owner_id, target_id, title, body, state, created_at, report_mode, ticket) VALUES (?, ?, ?, ?, ?, ?, 'accepted', ?, ?, ?)",
+      "INSERT INTO requests (id, kind, owner_id, target_id, title, body, state, created_at, report_mode, ticket, brief, intent_id) VALUES (?, ?, ?, ?, ?, ?, 'accepted', ?, ?, ?, ?, ?)",
       id,
       input.kind,
       input.ownerId,
@@ -622,6 +699,8 @@ export class Ledger {
       this.clock.now(),
       input.reportMode ?? "message",
       input.ticket ?? null,
+      input.brief ? JSON.stringify(input.brief) : null,
+      input.intentId ?? null,
     );
     return this.getRequest(id) as RequestRow;
   }
@@ -637,6 +716,49 @@ export class Ledger {
       ? this.all(`SELECT ${REQUEST_COLUMNS} FROM requests WHERE state = 'accepted' AND target_id = ? ORDER BY created_at, rowid`, targetId)
       : this.all(`SELECT ${REQUEST_COLUMNS} FROM requests WHERE state = 'accepted' ORDER BY created_at, rowid`);
     return rows.map(toRequest);
+  }
+
+  /** Yêu cầu đang mở của một phiên. Một phiên chỉ làm một nhiệm vụ tại một thời điểm. */
+  openRequestOf(targetId: SessionId): RequestRow | null {
+    const row = this.get(`SELECT ${REQUEST_COLUMNS} FROM requests WHERE state = 'accepted' AND target_id = ? ORDER BY created_at, rowid LIMIT 1`, targetId);
+    return row ? toRequest(row) : null;
+  }
+
+  /** Số lần `ownerId` đã giao việc kể từ `since`; dùng cho trần số lần giao của một nhiệm vụ. */
+  countRequestsBy(ownerId: SessionId, since: number): number {
+    return (this.get("SELECT COUNT(*) AS n FROM requests WHERE owner_id = ? AND created_at >= ?", ownerId, since)?.n as number | undefined) ?? 0;
+  }
+
+  /** Cộng lượt và token vào một nhiệm vụ. Nhận cả nhiệm vụ đã có kết quả: có host báo usage sau khi lượt cuối đã xong. */
+  addUsage(id: RequestId, usage: { turns?: number; tokens?: number; cacheTokens?: number }): void {
+    this.run(
+      "UPDATE requests SET turns = turns + ?, tokens = tokens + ?, cache_tokens = cache_tokens + ? WHERE id = ?",
+      usage.turns ?? 0,
+      usage.tokens ?? 0,
+      usage.cacheTokens ?? 0,
+      id,
+    );
+  }
+
+  /** Ghi tổng host vừa báo cho cả phiên. */
+  setUsageMark(id: SessionId, mark: { tokens: number; cacheTokens: number }): void {
+    this.run("UPDATE sessions SET usage_mark = ?, cache_mark = ? WHERE id = ?", mark.tokens, mark.cacheTokens, id);
+  }
+
+  /** Kết quả của mọi việc `ownerId` đã giao kể từ `since`, cũ trước. Dùng khi `ownerId` không tự chuyển chúng lên được. */
+  resultsOwnedBy(ownerId: SessionId, since: number): ResultRow[] {
+    return this.all(
+      `SELECT ${RESULT_COLUMNS.split(", ").map((column) => `r.${column}`).join(", ")} FROM results r JOIN requests q ON q.id = r.request_id ` +
+        "WHERE q.owner_id = ? AND q.created_at >= ? ORDER BY r.result_index",
+      ownerId,
+      since,
+    ).map(toResult);
+  }
+
+  /** Tổng thời gian một nhiệm vụ đã đứng chờ chủ trả lời câu hỏi, tính tới `now`. */
+  blockedMs(requestId: RequestId, now: number): number {
+    const row = this.get("SELECT SUM(COALESCE(closed_at, ?) - created_at) AS ms FROM notices WHERE request_id = ? AND kind = 'question'", now, requestId);
+    return (row?.ms as number | null | undefined) ?? 0;
   }
 
   /** Yêu cầu mới nhất gửi tới một phiên. */
@@ -656,6 +778,8 @@ export class Ledger {
     detail?: string | null;
     inline?: boolean;
     contextTokens?: number | null;
+    reason?: string | null;
+    claims?: Claims | null;
   }): ResultRow | null {
     return this.transaction(() => {
       const request = this.getRequest(input.requestId);
@@ -663,7 +787,7 @@ export class Ledger {
       const now = this.clock.now();
       const id = `res_${randomBytes(12).toString("hex")}`;
       this.run(
-        "INSERT INTO results (id, request_id, session_id, result_index, status, body, detail, inline, created_at, context_tokens) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO results (id, request_id, session_id, result_index, status, body, detail, inline, created_at, context_tokens, reason, claims) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         id,
         request.id,
         request.targetId,
@@ -674,8 +798,12 @@ export class Ledger {
         input.inline ? 1 : 0,
         now,
         input.contextTokens ?? null,
+        input.reason ?? null,
+        input.claims ? JSON.stringify(input.claims) : null,
       );
       this.run("UPDATE requests SET state = 'settled', settled_at = ? WHERE id = ?", now, request.id);
+      // Nhiệm vụ đã có kết quả thì không còn câu hỏi hay cảnh báo nào về nó đáng chờ.
+      this.run("UPDATE notices SET state = 'canceled', closed_at = ? WHERE request_id = ? AND state = 'open'", now, request.id);
       return this.resultForRequest(request.id);
     });
   }
@@ -694,6 +822,42 @@ export class Ledger {
   findResultByIndex(index: number): ResultRow | null {
     const row = this.get(`SELECT ${RESULT_COLUMNS} FROM results WHERE result_index = ?`, index);
     return row ? toResult(row) : null;
+  }
+
+  // --- Ý định gốc ---
+
+  /**
+   * Ghi lời của người gửi cho phiên gốc `sessionId`. Nội dung trùng bản ghi gần nhất của phiên đó thì dùng lại bản ghi ấy:
+   * nhiều lần giao trong một lượt của Lead chung một ý định.
+   */
+  recordIntent(sessionId: SessionId, body: string): IntentRow {
+    const hash = createHash("sha256").update(body).digest("hex");
+    const latest = this.latestIntent(sessionId);
+    if (latest && latest.hash === hash) return latest;
+    const id = Number(this.statement("INSERT INTO intents (session_id, body, hash, created_at) VALUES (?, ?, ?, ?)").run(sessionId, body, hash, this.clock.now()).lastInsertRowid);
+    return this.getIntent(id) as IntentRow;
+  }
+
+  /** Bản ghi lời của người gần nhất của một phiên gốc. */
+  latestIntent(sessionId: SessionId): IntentRow | null {
+    const row = this.get("SELECT id, session_id, body, hash, created_at FROM intents WHERE session_id = ? ORDER BY id DESC LIMIT 1", sessionId);
+    return row ? toIntent(row) : null;
+  }
+
+  getIntent(id: number): IntentRow | null {
+    const row = this.get("SELECT id, session_id, body, hash, created_at FROM intents WHERE id = ?", id);
+    return row ? toIntent(row) : null;
+  }
+
+  /** Một phiên đọc được một ý định khi nó là phiên gốc đã nhận lời đó, hoặc từng được giao một việc phục vụ ý định đó. */
+  canReadIntent(sessionId: SessionId, intentId: number): boolean {
+    return (
+      this.get(
+        "SELECT 1 AS ok FROM intents i WHERE i.id = ?1 AND (i.session_id = ?2 OR EXISTS (SELECT 1 FROM requests q WHERE q.intent_id = ?1 AND q.target_id = ?2))",
+        intentId,
+        sessionId,
+      ) !== undefined
+    );
   }
 
   // --- Đính kèm và bằng chứng ---
@@ -792,29 +956,29 @@ export class Ledger {
    * Đổi nhiệm vụ của một yêu cầu đang mở (interrupt). Yêu cầu vẫn chỉ có một kết quả.
    * Ticket mới thay ticket cũ; báo cáo đã gửi cho nhiệm vụ cũ và số lần nhắc bị xoá.
    */
-  retaskRequest(id: RequestId, title: string, body: string, ticket: string | null = null): boolean {
+  retaskRequest(id: RequestId, task: { title: string; body: string; ticket?: string | null; brief?: Brief | null; intentId?: number | null }): boolean {
     return (
       this.run(
-        "UPDATE requests SET title = ?, body = ?, ticket = COALESCE(?, ticket), report_status = NULL, report_body = NULL, report_at = NULL, nudges = 0 " +
-          "WHERE id = ? AND state = 'accepted'",
-        title,
-        body,
-        ticket,
+        "UPDATE requests SET title = ?, body = ?, ticket = COALESCE(?, ticket), brief = ?, intent_id = ?, report = NULL, report_at = NULL, nudges = 0 WHERE id = ? AND state = 'accepted'",
+        task.title,
+        task.body,
+        task.ticket ?? null,
+        task.brief ? JSON.stringify(task.brief) : null,
+        task.intentId ?? null,
         id,
       ) === 1
     );
   }
 
   /** Ghi báo cáo của agent cho một yêu cầu đang mở. Gọi lại thì báo cáo sau thay báo cáo trước. */
-  setReport(id: RequestId, status: "completed" | "failed", body: string): boolean {
-    return (
-      this.run("UPDATE requests SET report_status = ?, report_body = ?, report_at = ? WHERE id = ? AND state = 'accepted'", status, body, this.clock.now(), id) === 1
-    );
+  setReport(id: RequestId, report: { status: AgentOutcome; body: string } & Claims): boolean {
+    const stored = JSON.stringify({ status: report.status, body: report.body, criteria: report.criteria, gaps: report.gaps });
+    return this.run("UPDATE requests SET report = ?, report_at = ? WHERE id = ? AND state = 'accepted'", stored, this.clock.now(), id) === 1;
   }
 
   /** Bỏ báo cáo đang chờ: agent vừa nhận thêm tin, hoặc vừa hỏi chủ, nên phải báo cáo lại. */
   clearReport(id: RequestId): void {
-    this.run("UPDATE requests SET report_status = NULL, report_body = NULL, report_at = NULL WHERE id = ? AND state = 'accepted'", id);
+    this.run("UPDATE requests SET report = NULL, report_at = NULL WHERE id = ? AND state = 'accepted'", id);
   }
 
   /** Ghi thêm một lần nhắc agent báo cáo; trả về tổng số lần đã nhắc. */
@@ -825,20 +989,56 @@ export class Ledger {
 
   // --- Câu hỏi và ghi chú gửi lên chủ ---
 
-  insertNotice(input: { kind: NoticeKind; sessionId: SessionId; ownerId: SessionId; requestId: RequestId; body: string }): NoticeRow {
+  /** `open`: mục chờ người nhận xử lý và đi theo thang nhắc, leo. Mặc định chỉ câu hỏi là `open`. */
+  insertNotice(input: {
+    kind: NoticeKind;
+    sessionId: SessionId;
+    ownerId: SessionId;
+    requestId: RequestId;
+    body: string;
+    open?: boolean;
+    subject?: string | null;
+    ref?: string | null;
+  }): NoticeRow {
     const id = `ntc_${randomBytes(12).toString("hex")}`;
     this.run(
-      "INSERT INTO notices (id, kind, session_id, owner_id, request_id, body, state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO notices (id, kind, session_id, owner_id, request_id, body, state, created_at, subject, ref) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       id,
       input.kind,
       input.sessionId,
       input.ownerId,
       input.requestId,
       input.body,
-      input.kind === "question" ? "open" : "posted",
+      (input.open ?? input.kind === "question") ? "open" : "posted",
       this.clock.now(),
+      input.subject ?? null,
+      input.ref ?? null,
     );
     return this.getNotice(id) as NoticeRow;
+  }
+
+  /** Cảnh báo còn mở về một agent, theo mã. */
+  openAlert(sessionId: SessionId, subject: string): NoticeRow | null {
+    const row = this.get(`SELECT ${NOTICE_COLUMNS} FROM notices WHERE session_id = ? AND kind = 'alert' AND state = 'open' AND subject = ? LIMIT 1`, sessionId, subject);
+    return row ? toNotice(row) : null;
+  }
+
+  /** Đóng cảnh báo còn mở của một agent: điều được báo không còn đúng. Bỏ `subject` thì đóng mọi cảnh báo. */
+  closeAlerts(sessionId: SessionId, subject?: string): number {
+    const now = this.clock.now();
+    return subject === undefined
+      ? this.run("UPDATE notices SET state = 'canceled', closed_at = ? WHERE session_id = ? AND kind = 'alert' AND state = 'open'", now, sessionId)
+      : this.run("UPDATE notices SET state = 'canceled', closed_at = ? WHERE session_id = ? AND kind = 'alert' AND state = 'open' AND subject = ?", now, sessionId, subject);
+  }
+
+  /** Đã từng có cảnh báo mang khoá này chưa. */
+  hasAlert(ref: string): boolean {
+    return this.get("SELECT 1 AS ok FROM notices WHERE ref = ? AND kind = 'alert' LIMIT 1", ref) !== undefined;
+  }
+
+  /** Mọi mục còn mở (câu hỏi và cảnh báo), cũ trước: đây là những thứ đi theo thang. */
+  openLadder(): NoticeRow[] {
+    return this.all(`SELECT ${NOTICE_COLUMNS} FROM notices WHERE state = 'open' ORDER BY created_at, rowid`).map(toNotice);
   }
 
   /** Câu hỏi đang chờ trả lời của một agent. Mỗi agent chỉ có nhiều nhất một câu. */
@@ -882,7 +1082,7 @@ export class Ledger {
   remindQuestion(id: string): boolean {
     return (
       this.run(
-        "UPDATE notices SET message_id = NULL, reminders = reminders + 1, reminded_at = ? WHERE id = ? AND kind = 'question' AND state = 'open'",
+        "UPDATE notices SET message_id = NULL, reminders = reminders + 1, reminded_at = ? WHERE id = ? AND state = 'open'",
         this.clock.now(),
         id,
       ) === 1
@@ -894,7 +1094,7 @@ export class Ledger {
     const now = this.clock.now();
     this.run(
       "UPDATE notices SET escalations = escalations + 1, escalated_at = ?, human_at = CASE WHEN ? = 1 THEN COALESCE(human_at, ?) ELSE human_at END " +
-        "WHERE id = ? AND kind = 'question' AND state = 'open'",
+        "WHERE id = ? AND state = 'open'",
       now,
       human ? 1 : 0,
       now,
@@ -1112,11 +1312,26 @@ export class Ledger {
         nextAction: "Open this ledger with a newer tropero build.",
       });
     }
-    for (let version = current; version < MIGRATIONS.length; version++) {
-      this.transaction(() => {
-        this.db.exec(MIGRATIONS[version] as string);
-        this.db.exec(`PRAGMA user_version = ${version + 1}`);
-      });
+    if (current === MIGRATIONS.length) return;
+    // Dựng lại một bảng đang được bảng khác trỏ tới thì phải tắt khoá ngoại; lệnh này vô hiệu bên trong giao dịch.
+    this.db.exec("PRAGMA foreign_keys = OFF");
+    try {
+      for (let version = current; version < MIGRATIONS.length; version++) {
+        this.transaction(() => {
+          this.db.exec(MIGRATIONS[version] as string);
+          const broken = this.db.prepare("PRAGMA foreign_key_check").all();
+          if (broken.length > 0) {
+            throw new TroperoError({
+              category: "internal_failure",
+              operation: "ledger.open",
+              message: `Upgrading the ledger to schema version ${version + 1} would leave ${broken.length} broken references; nothing was changed.`,
+            });
+          }
+          this.db.exec(`PRAGMA user_version = ${version + 1}`);
+        });
+      }
+    } finally {
+      this.db.exec("PRAGMA foreign_keys = ON");
     }
   }
 

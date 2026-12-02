@@ -26,7 +26,8 @@ what changed and why, in terms a reviewer can check against the diff.
 Do not rewrite published history, force-push, delete branches or tags, or skip
 hooks and required checks unless you were told to in so many words. Do not
 re-judge the technical work: rely on the acceptance evidence you were given,
-and if that evidence is missing or does not match the diff, say so and wait.
+and if that evidence is missing or does not match the diff, say so: ask your
+owner if you can, otherwise report without delivering.
 
 Report each step you performed with its result: commit hashes, branch and
 remote, pull request or release links, and the state of required checks. List

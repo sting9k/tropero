@@ -15,6 +15,11 @@ export interface HostSession {
   /** Đã bị dừng hẳn. */
   archived: boolean;
   lastError: string | null;
+  /**
+   * Số đo gần nhất host đang giữ cho phiên; `null`: chưa có. Kích thước context là của lúc này.
+   * Token là của lượt gần nhất hay của cả phiên thì xem `ProviderCapabilities.usage`.
+   */
+  usage: TurnUsage | null;
 }
 
 /** Nhóm tool trung lập với provider. Ví dụ `edit` → Claude: `Edit`, `Write`, `NotebookEdit`. */
@@ -88,6 +93,7 @@ export type TurnOutcome =
   | { kind: "canceled" };
 
 export interface TurnUsage {
+  /** Token vào, không gồm phần đọc từ cache. */
   inputTokens?: number;
   cachedInputTokens?: number;
   outputTokens?: number;
@@ -117,6 +123,8 @@ export interface TranscriptEntry {
    * mọi mục cũ đều là `null`. Tin chưa từng tới agent cũng là `null`. Xem `wasProcessed`.
    */
   turnId: string | null;
+  /** Mục `user` này do một agent khác gửi qua host, không phải do người gõ. */
+  viaAgent?: boolean;
 }
 
 export interface TurnWait {
@@ -135,6 +143,13 @@ export interface ProviderCapabilities {
   replaceSystemPrompt: boolean;
   /** Chạy được không người trực (`SessionSpec.unattended`). */
   unattended: boolean;
+  /**
+   * Token được báo ở đâu:
+   * - `turn`: `turn_ended.usage` là của riêng lượt vừa xong (Claude).
+   * - `session`: sự kiện không mang token; `HostSession.usage` là tổng của cả phiên và tới trễ sau lượt (Pi).
+   * - `none`: không đo được.
+   */
+  usage: "turn" | "session" | "none";
 }
 
 export interface WorktreeSpec {
@@ -170,7 +185,7 @@ export interface HostAdapter {
   createSession(spec: SessionSpec): Promise<HostSession>;
   /** `null`: host khẳng định phiên không tồn tại. Không xác định được thì ném `host_unavailable`. */
   getSession(id: HostSessionId): Promise<HostSession | null>;
-  /** Các phiên chưa bị dừng hẳn. */
+  /** Các phiên chưa bị dừng hẳn, kể cả phiên do một agent tự tạo ở nền. */
   listSessions(): Promise<HostSession[]>;
 
   deliver(id: HostSessionId, delivery: Delivery, options?: { timeoutMs?: number }): Promise<DeliveryAck>;
@@ -183,6 +198,11 @@ export interface HostAdapter {
   /** Các mục gần nhất, cũ trước mới sau. */
   readTranscript(id: HostSessionId, options?: { limit?: number }): Promise<TranscriptEntry[]>;
   readLastTurn(id: HostSessionId): Promise<TranscriptEntry[]>;
+  /**
+   * Dấu rẻ cho biết phiên có thêm bước nào từ lần hỏi trước không: giá trị đổi nghĩa là có. Không so thứ tự được.
+   * `null`: phiên chưa có bước nào.
+   */
+  progressMark(id: HostSessionId): Promise<string | null>;
 
   createWorktree(spec: WorktreeSpec): Promise<HostWorkspace>;
   /** `requireClean`: từ chối khi còn thay đổi chưa commit. Paseo xoá chúng không cảnh báo. */

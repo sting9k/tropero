@@ -66,7 +66,7 @@ async function sandbox() {
   const report = async (agent: Client, hostSessionId: string, text: string) => {
     const ticket = /ticket `(tk-[0-9a-f]{6})`/.exec((await received(hostSessionId)).findLast((entry) => entry.includes("ticket `tk-")) ?? "")?.[1];
     assert.ok(ticket, "the agent was told a ticket");
-    const result = await agent.callTool({ name: "report_result", arguments: { ticket, status: "completed", report: text } });
+    const result = await agent.callTool({ name: "report_result", arguments: { ticket, status: "completed", criteria: [{ id: "A1", status: "met", evidence: "Observed in this session." }], gaps: "none", report: text } });
     assert.notEqual(result.isError, true, textOf(result));
   };
   const cleanup = async () => {
@@ -95,9 +95,9 @@ describe("tropero daemon", () => {
       const mcp = await s.mcpFor("fake_1");
       const tools = (await mcp.listTools()).tools;
       assert.deepEqual(tools.map((tool) => tool.name), ["delegate_agent", "list_agents", "reply_agent", "steer_agent", "interrupt_agent", "resume_agent", "stop_agent", "inspect_agent", "read_agent_transcript", "read_evidence"]);
-      assert.match(tools[0]?.description ?? "", /Available agents:\n(- \w+: .+\n?){7}$/, "the seven bundled definitions are offered");
+      assert.match(tools[0]?.description ?? "", /Agent types:\n(- \w+: .+\n?){7}$/, "the seven bundled definitions are offered");
 
-      const accepted = await mcp.callTool({ name: "delegate_agent", arguments: { agent: "scout", title: "Count files", task: "[[sleep:600]] Count the files." } });
+      const accepted = await mcp.callTool({ name: "delegate_agent", arguments: { agent_type: "scout", acceptance: ["The task is done."], title: "Count files", task: "[[sleep:600]] Count the files." } });
       assert.match(textOf(accepted), /^Accepted: scout-1 \(scout on fake\/model\) is now working on "Count files"\./);
       assert.match(textOf(await mcp.callTool({ name: "list_agents", arguments: {} })), /^1 agent:\n- scout-1 \(scout\) "Count files": working, \d+s\n/);
 
@@ -108,7 +108,7 @@ describe("tropero daemon", () => {
       // Agent có tool của tropero: kết quả là báo cáo nó gửi bằng `report_result`, không phải tin cuối của nó.
       const agent = await s.mcpFor("fake_2");
       await s.report(agent, "fake_2", "There are SEVEN files.");
-      await until(async () => (await s.received("fake_1")).some((text) => text.includes('ref="result:scout-1#1">\nThere are SEVEN files.\n</agent-result>')), "the report reaches the lead");
+      await until(async () => (await s.received("fake_1")).some((text) => /ref="result:scout-1#1">\nAcceptance, as the agent reports it:\n- A1 met: The task is done\. Evidence: Observed in this session\.\nGaps, as the agent reports them: none\n\nThere are SEVEN files\.\n<\/agent-result>/.test(text)), "the report reaches the lead");
       await until(async () => /No agents are working for you/.test(textOf(await mcp.callTool({ name: "list_agents", arguments: {} }))), "the agent is cleaned up");
       await agent.close();
       await mcp.close();
@@ -130,7 +130,7 @@ describe("tropero daemon", () => {
 
       await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
       const lead = await s.mcpFor("fake_1");
-      await lead.callTool({ name: "delegate_agent", arguments: { agent: "scout", title: "Needs a decision", task: "[[sleep:30]] Reply with exactly WAITING and nothing else." } });
+      await lead.callTool({ name: "delegate_agent", arguments: { agent_type: "scout", acceptance: ["The task is done."], title: "Needs a decision", task: "[[sleep:30]] Reply with exactly WAITING and nothing else." } });
       const agent = await s.mcpFor("fake_2");
       assert.deepEqual((await agent.listTools()).tools.map((tool) => tool.name), ["report_result", "await_owner", "notify_owner", "read_evidence", "attach_handoff"]);
       const asked = await agent.callTool({ name: "await_owner", arguments: { question: "Tabs or spaces?" } });
@@ -165,11 +165,11 @@ describe("tropero daemon", () => {
         orchestrator: { ...TUNING.orchestrator, sweepMs: 25, limits: { questionRemindAfterMs: [], questionEscalateAfterMs: 40, humanRepeatMs: 3_600_000 } },
         notifyCommand: `printf '%s|%s|%s|%s' "$TROPERO_EVENT" "$TROPERO_AGENT" "$TROPERO_OWNER" "$TROPERO_QUESTION" > '${notified}'`,
       });
-      assert.equal((await s.cli("questions")).out, "No agent is waiting for an answer.");
+      assert.equal((await s.cli("questions")).out, "No agent is waiting for an answer, and no alert is open.");
 
       await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
       const lead = await s.mcpFor("fake_1");
-      await lead.callTool({ name: "delegate_agent", arguments: { agent: "scout", title: "Needs a decision", task: "[[sleep:30]] Look, then ask." } });
+      await lead.callTool({ name: "delegate_agent", arguments: { agent_type: "scout", acceptance: ["The task is done."], title: "Needs a decision", task: "[[sleep:30]] Look, then ask." } });
       const agent = await s.mcpFor("fake_2");
       await agent.callTool({ name: "await_owner", arguments: { question: "Tabs or spaces?" } });
 
@@ -180,7 +180,7 @@ describe("tropero daemon", () => {
       );
       await until(() => existsSync(notified) && readFileSync(notified, "utf8") !== "", "the notify command runs");
       assert.equal(readFileSync(notified, "utf8"), "question|scout-1|lead-1|Tabs or spaces?");
-      assert.match((await s.cli("questions")).out, /^scout-1 "Needs a decision": NEEDS YOU, \d+s, reminded 0x\n {2}Tabs or spaces\?\n\nAnswer one yourself with: tropero answer <agent> "<your answer>"$/);
+      assert.match((await s.cli("questions")).out, /^scout-1 "Needs a decision": NEEDS YOU, \d+s, reminded 0x\n {2}Tabs or spaces\?\n\nAnswer a question yourself with: tropero answer <agent> "<your answer>"$/);
       assert.match((await s.cli("status")).out, /\n1 question\(s\) waiting for an answer; 1 need you \(scout-1\): run "tropero questions"\n/);
 
       const stranger = await s.cli("answer", "ghost-9", "hello");
@@ -192,7 +192,7 @@ describe("tropero daemon", () => {
       assert.equal(answered.code, 0, answered.err);
       assert.equal(answered.out, "Answer sent. scout-1 continues its task; lead-1 is told that you answered.");
       await until(async () => (await s.received("fake_2")).some((text) => text.startsWith("[tropero] The user answered your question directly, in place of `lead-1`.")), "the answer reaches the agent");
-      assert.equal((await s.cli("questions")).out, "No agent is waiting for an answer.");
+      assert.equal((await s.cli("questions")).out, "No agent is waiting for an answer, and no alert is open.");
       assert.equal(textOf(await lead.callTool({ name: "reply_agent", arguments: { agent: "scout-1", answer: "Tabs." } })).split("\n")[0], "scout-1 has no question waiting for an answer.");
 
       await s.report(agent, "fake_2", "Reformatted with spaces.");
@@ -213,7 +213,7 @@ describe("tropero daemon", () => {
       const port = first.info.port;
       await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
       const mcp = await s.mcpFor("fake_1");
-      await mcp.callTool({ name: "delegate_agent", arguments: { agent: "scout", title: "Outlive", task: "[[sleep:400]] Do the work." } });
+      await mcp.callTool({ name: "delegate_agent", arguments: { agent_type: "scout", acceptance: ["The task is done."], title: "Outlive", task: "[[sleep:400]] Do the work." } });
       // Báo cáo nằm trong sổ cái trước khi daemon tắt; lượt của agent kết thúc trong lúc daemon không chạy.
       const agent = await s.mcpFor("fake_2");
       await s.report(agent, "fake_2", "SURVIVED the restart.");
@@ -251,6 +251,44 @@ describe("tropero daemon", () => {
       const second = await s.start();
       assert.equal(readDaemonInfo(s.home).pid, process.pid);
       assert.equal(second.ledger.leaseHolder("daemon")?.startsWith(`pid:${process.pid}:`), true);
+    } finally {
+      await s.cleanup();
+    }
+  });
+
+  it("gives up, once, when another process holds its lease", async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    const s = await sandbox();
+    try {
+      const fatal: string[] = [];
+      const daemon = await s.start(0, { onFatal: (reason) => fatal.push(reason) });
+      t.mock.timers.tick(10_000);
+      assert.deepEqual(fatal, [], "renewing its own lease is not a loss");
+
+      // Một tiến trình khác (còn sống) đã lấy lease, ví dụ sau khi máy ngủ quá hạn lease.
+      assert.equal(daemon.ledger.releaseLease("daemon", daemon.ledger.leaseHolder("daemon") as string), true);
+      assert.equal(daemon.ledger.acquireLease("daemon", `pid:${process.ppid}:other`, 60_000), true);
+      t.mock.timers.tick(10_000);
+      t.mock.timers.tick(10_000);
+      assert.deepEqual(fatal, ["lost the daemon lease to another process"]);
+      assert.equal(daemon.ledger.leaseHolder("daemon"), `pid:${process.ppid}:other`, "it does not take the lease back");
+      assert.ok(s.log.includes("error: lost the daemon lease to another process"));
+    } finally {
+      await s.cleanup();
+    }
+  });
+
+  it("gives up when its memory passes the limit, so that it is restarted clean instead of killed", async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    const s = await sandbox();
+    try {
+      const fatal: string[] = [];
+      await s.start(0, { maxRssMb: 1, onFatal: (reason) => fatal.push(reason) });
+      t.mock.timers.tick(59_000);
+      assert.deepEqual(fatal, []);
+      t.mock.timers.tick(1_000);
+      assert.equal(fatal.length, 1);
+      assert.match(fatal[0] ?? "", /^memory use is \d+ MB, over the 1 MB limit; stopping so the supervisor can restart a clean process$/);
     } finally {
       await s.cleanup();
     }

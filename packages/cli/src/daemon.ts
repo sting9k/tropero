@@ -184,12 +184,14 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       ...options.orchestrator,
     });
 
-    /** Một câu hỏi không còn cấp nào bên dưới xử lý: ghi ra log và chạy lệnh thông báo của người dùng, nếu có. */
+    /** Một câu hỏi hoặc một cảnh báo không còn cấp nào bên dưới xử lý: ghi ra log và chạy lệnh thông báo của người dùng, nếu có. */
     const needsHuman = (question: QuestionView): void => {
       const text = question.question.replaceAll(/\s+/g, " ").slice(0, 200);
       log(
-        `needs you: ${question.agent} has waited ${describeWait(question.waitingMs)} for an answer${question.owner ? ` from ${question.owner}` : ""}: ${text} ` +
-          `(answer with: tropero answer ${question.agent} "<your answer>")`,
+        question.kind === "alert"
+          ? `needs you: an alert about ${question.agent} (${question.subject ?? "alert"}) has been open for ${describeWait(question.waitingMs)} and nobody acted on it: ${text} (see: tropero questions)`
+          : `needs you: ${question.agent} has waited ${describeWait(question.waitingMs)} for an answer${question.owner ? ` from ${question.owner}` : ""}: ${text} ` +
+              `(answer with: tropero answer ${question.agent} "<your answer>")`,
       );
       if (!options.notifyCommand) return;
       try {
@@ -198,7 +200,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           timeout: 30_000,
           env: {
             ...process.env,
-            TROPERO_EVENT: "question",
+            TROPERO_EVENT: question.kind,
+            TROPERO_SUBJECT: question.subject ?? "",
             TROPERO_AGENT: question.agent,
             TROPERO_OWNER: question.owner ?? "",
             TROPERO_TITLE: envText(question.title),

@@ -1,0 +1,205 @@
+import assert from "node:assert/strict";
+import { afterEach } from "node:test";
+import { newRequestId, requestMarker, sleep } from "@tropero/core";
+import type { AgentDefinition, Roster } from "@tropero/definitions";
+import { FakeHost } from "@tropero/host";
+import { Ledger, type SessionRow } from "@tropero/ledger";
+import { Orchestrator, type OrchestratorOptions } from "@tropero/orchestrator";
+import { Runtime, createTrackedSession } from "@tropero/runtime";
+
+// Dừng mọi bộ hẹn giờ sau mỗi ca, để tiến trình kiểm thử thoát ngay khi xong.
+const worlds: Array<() => void> = [];
+afterEach(() => {
+  for (const stop of worlds.splice(0)) stop();
+});
+
+export const reply = (word: string) => `Reply with exactly ${word} and nothing else.`;
+export const busy = (word: string, ms: number) => `[[sleep:${ms}]] ${reply(word)}`;
+
+export function definition(name: string, extra: Partial<AgentDefinition> = {}): AgentDefinition {
+  return {
+    name,
+    description: `The ${name} agent`,
+    enabled: true,
+    provider: null,
+    model: null,
+    thinking: null,
+    systemPromptMode: "append",
+    capabilities: null,
+    agents: [],
+    body: `You are ${name}.`,
+    sources: [],
+    ...extra,
+  };
+}
+
+export function rosterOf(...definitions: AgentDefinition[]): Roster {
+  return { definitions: new Map(definitions.map((d) => [d.name, d])), layers: [] };
+}
+
+export const ROSTER = rosterOf(
+  definition("scout", { capabilities: ["read", "search"] }),
+  definition("implementer"),
+  definition("retired", { enabled: false }),
+);
+
+export type Tuning = Partial<
+  Pick<OrchestratorOptions, "limits" | "coalesceMs" | "onUnsupported" | "mcpUrl" | "neverStartedGraceMs" | "debounceMs" | "sessionDefaults" | "onNeedsHuman" | "retentionMs" | "transcriptLimit" | "healthEveryMs" | "rosterFor">
+>;
+
+/** Có URL MCP thì agent có tool của tropero, và phải kết thúc bằng `report_result`. */
+export const TOOLS: Tuning = { mcpUrl: "http://127.0.0.1:1/mcp" };
+export const MINUTE = 60_000;
+/** Tiêu chí mặc định của các ca không kiểm tiêu chí. */
+export const DONE = "The task is done.";
+/** Ca nào lái Lead bằng chỉ thị của host giả thì tắt việc chép lời của người, để chỉ thị đó không lọt vào lời giao của agent con. */
+export const NO_INTENT: Tuning = { limits: { intentMaxChars: 0 } };
+
+/** Một "thế giới" kiểm thử. `crash()` bỏ mọi trạng thái trong bộ nhớ; `boot()` dựng lại từ sổ cái, như khởi động lại tiến trình. */
+export async function world(hostOptions: ConstructorParameters<typeof FakeHost>[0] = {}, tuning: Tuning = {}) {
+  const host = new FakeHost(hostOptions);
+  await host.connect();
+  // Đồng hồ chỉnh được: `advance(ms)` cho thời gian trôi mà không phải chờ thật.
+  let skew = 0;
+  const clock = { now: () => Date.now() + skew };
+  const ledger = Ledger.open(":memory:", { clock });
+  const errors: unknown[] = [];
+  let runtime!: Runtime;
+  let orchestrator!: Orchestrator;
+
+  const boot = async () => {
+    runtime = new Runtime({ host, ledger, outbox: { clock, deliverTimeoutMs: 500, resendGraceMs: 0, confirmGraceMs: 300 } });
+    orchestrator = new Orchestrator({
+      host,
+      ledger,
+      clock,
+      outbox: runtime.outbox,
+      rosterFor: () => ROSTER,
+      coalesceMs: 0,
+      debounceMs: 5,
+      sweepMs: 60_000,
+      onError: (error) => errors.push(error),
+      ...tuning,
+    });
+    await runtime.start();
+    orchestrator.start();
+  };
+  const crash = () => {
+    orchestrator.stop();
+    runtime.stop();
+  };
+  await boot();
+  worlds.push(() => crash());
+
+  const lead = await orchestrator.createLead({ provider: "fake/model", cwd: "/tmp" });
+  /** Giao một việc với một tiêu chí mặc định. `extra`: `files`, `acceptance`, `constraints`, `writes`; `from`: người giao, mặc định là Lead. */
+  const delegate = async (agentType: string, title: string, task: string, extra: string[] | Record<string, unknown> = {}, from: SessionRow = lead) => {
+    const more = Array.isArray(extra) ? { files: extra } : extra;
+    const result = await orchestrator.call(from.id, "delegate_agent", { agent_type: agentType, title, task, acceptance: [DONE], ...more });
+    assert.equal(result.isError, undefined, result.text);
+    const handle = /^Accepted: (\S+)/.exec(result.text)?.[1] as string;
+    return ledger.findSessionByHandle(handle) as SessionRow;
+  };
+  /** Số lần kết quả của một agent thật sự vào một lượt của Lead. */
+  const deliveries = async (handle: string) =>
+    (await host.readTranscript(lead.hostSessionId, { limit: 500 })).filter(
+      (entry) => entry.role === "user" && entry.turnId !== null && entry.text.includes(`<agent-result agent="${handle}"`),
+    ).length;
+  const leadInbox = async () =>
+    (await host.readTranscript(lead.hostSessionId, { limit: 500 })).filter((entry) => entry.role === "user" && entry.text.startsWith("[tropero]"));
+
+  /** Người nói với Lead: một tin user thường, không qua tropero. Trả về khi lượt của Lead đã kết thúc. */
+  let spoken = 0;
+  const say = async (text: string) => {
+    await host.deliver(lead.hostSessionId, { messageId: `user-${++spoken}`, text, behavior: "queue" });
+    await host.waitForTurn(lead.hostSessionId, 2_000);
+  };
+
+  /** Gọi một tool và trả về văn bản; `ok` khẳng định lời gọi không lỗi. */
+  const tool = async (caller: SessionRow, name: string, args: Record<string, unknown> = {}) => orchestrator.call(caller.id, name, args);
+  const ok = async (caller: SessionRow, name: string, args: Record<string, unknown> = {}) => {
+    const result = await tool(caller, name, args);
+    assert.equal(result.isError, undefined, result.text);
+    return result.text;
+  };
+
+  /** Ticket như agent thấy nó: đọc từ tin gần nhất của tropero trong transcript của agent, không đọc từ sổ cái. */
+  const ticketOf = async (agent: SessionRow): Promise<string> => {
+    const entries = await host.readTranscript(agent.hostSessionId, { limit: 500 });
+    const found = entries.findLast((entry) => entry.role === "user" && /ticket `tk-[0-9a-f]{6}`/.test(entry.text));
+    const ticket = /ticket `(tk-[0-9a-f]{6})`/.exec(found?.text ?? "")?.[1];
+    assert.ok(ticket, `${agent.handle} was never told a ticket`);
+    return ticket;
+  };
+  /** Một lời khai cho mỗi tiêu chí của nhiệm vụ đang mở: "completed" thì mọi tiêu chí đạt kèm bằng chứng, còn lại thì chưa đạt. */
+  const claimsOf = (agent: SessionRow, status: string) =>
+    (ledger.openRequestOf(agent.id)?.brief?.acceptance ?? []).map((_, index) =>
+      status === "completed" ? { id: `A${index + 1}`, status: "met", evidence: "Observed in this session." } : { id: `A${index + 1}`, status: "not_met", evidence: "" },
+    );
+  /** Đóng vai agent: gọi `report_result` với ticket nó được giao. */
+  const report = async (agent: SessionRow, text: string, status: "completed" | "partial" | "not_done" = "completed") =>
+    ok(agent, "report_result", { ticket: await ticketOf(agent), status, criteria: claimsOf(agent, status), gaps: status === "completed" ? "none" : "Not finished.", report: text });
+  /** Các tin tropero gửi cho một agent, cũ trước. */
+  const inboxOf = async (agent: SessionRow) =>
+    (await host.readTranscript(agent.hostSessionId, { limit: 500 })).filter((entry) => entry.role === "user" && entry.text.startsWith("[tropero]")).map((entry) => entry.text);
+
+  return {
+    host,
+    ledger,
+    lead,
+    errors,
+    boot,
+    crash,
+    delegate,
+    say,
+    deliveries,
+    leadInbox,
+    tool,
+    ok,
+    ticketOf,
+    claimsOf,
+    report,
+    inboxOf,
+    advance: (ms: number) => void (skew += ms),
+    get orchestrator() {
+      return orchestrator;
+    },
+    get runtime() {
+      return runtime;
+    },
+  };
+}
+
+export async function until(probe: () => boolean | Promise<boolean>, what: string, timeoutMs = 3_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!(await probe())) {
+    if (Date.now() > deadline) assert.fail(`timed out waiting for: ${what}`);
+    await sleep(10);
+  }
+}
+
+/** Chờ hệ thống lắng xuống rồi khẳng định không có lỗi nền và sổ cái nhất quán. */
+export type World = Awaited<ReturnType<typeof world>>;
+
+/** Gắn một agent con vào `owner` mà không qua `delegate_agent`: uỷ quyền lồng nhau chưa mở cho agent. */
+export async function nest(w: World, owner: SessionRow, handle: string, prompt: string): Promise<SessionRow> {
+  const id = newRequestId();
+  return createTrackedSession(
+    { host: w.host, ledger: w.ledger },
+    { provider: "fake/model", cwd: "/tmp", parentId: owner.hostSessionId, prompt: `${prompt}\n\n${requestMarker(id)}` },
+    {
+      role: "agent",
+      ownerId: owner.id,
+      handle,
+      onCommit: (row) => void w.ledger.insertRequest({ id, kind: "task", ownerId: owner.id, targetId: row.id, title: handle, body: prompt }),
+    },
+  );
+}
+
+export async function quiesce(w: World): Promise<void> {
+  await sleep(60);
+  await w.orchestrator.pump();
+  await w.orchestrator.settled();
+  assert.deepEqual(w.errors, []);
+  assert.deepEqual(w.ledger.check(), []);
+}

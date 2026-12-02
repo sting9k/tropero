@@ -1,4 +1,5 @@
 import { TroperoError, type ToolDefinition } from "@tropero/core";
+import { AGENT_OUTCOMES, type AgentOutcome, type CriterionClaim, type CriterionStatus } from "@tropero/ledger";
 
 const TITLE_MAX = 80;
 const AGENT_PARAM = { type: "string", description: 'Handle of one of your agents, for example "scout-1".' } as const;
@@ -10,14 +11,40 @@ const FILES_PARAM = {
     'Files and earlier results the agent should start from: file paths, or result refs such as "result:scout-1#4". A result is handed over in full; do not retype it in the task.',
 } as const;
 const EVIDENCE_PARAMS = {
-  ref: { type: "string", description: 'A result ref, for example "result:scout-1#4".' },
+  ref: { type: "string", description: 'A result ref such as "result:scout-1#4", or the ref of the user\'s messages attached to your task, such as "intent:3".' },
   offset: { type: "integer", minimum: 0, description: "Line to start from. Default 0." },
   limit: { type: "integer", minimum: 1, maximum: 200, description: "How many lines to return. Default 200." },
 } as const;
+/** Phần có cấu trúc của mọi lời giao: tiêu chí nhận, ràng buộc, làn ghi. Dùng chung cho giao mới, đổi việc và tiếp tục. */
+const TERMS_PARAMS = {
+  acceptance: {
+    type: "array",
+    items: { type: "string" },
+    minItems: 1,
+    maxItems: 8,
+    description:
+      'What must be true for the task to count as done: 1 to 8 statements that can each be checked, for example "npm test passes" or "The report lists every caller of parseConfig with file and line". The agent must answer each one with evidence, and is never allowed to change them.',
+  },
+  constraints: {
+    type: "array",
+    items: { type: "string" },
+    maxItems: 8,
+    description: 'What the agent must not do or change, for example "Do not change the public API" or "Do not commit". Include anything the user wants to approve first.',
+  },
+  writes: {
+    type: "array",
+    items: { type: "string" },
+    maxItems: 20,
+    description:
+      'The lane of an agent that changes files: the files or directories it may change, relative to the working directory, for example ["src/auth", "test/auth"]. No two running agents may hold overlapping lanes. Leave it out for an agent that only reads; a writing agent without a lane holds the whole working directory.',
+  },
+} as const;
+const CRITERION_STATUSES: readonly CriterionStatus[] = ["met", "not_met", "not_checked"];
+
 const READ_EVIDENCE = {
   name: "read_evidence",
   description:
-    "Read the full report behind a result ref, in pages of lines. Works after the agent that wrote it is gone. Use it when a result was shortened, or to read a result attached to your task.",
+    "Read the full text behind a ref, in pages of lines: an agent's report with its answers to the acceptance criteria, or the user's messages attached to a task. Works after the agent that wrote it is gone. Use it when something was shortened, or to read a result attached to your task.",
   inputSchema: { type: "object", additionalProperties: false, required: ["ref"], properties: EVIDENCE_PARAMS },
 } as const;
 
@@ -26,20 +53,22 @@ export function delegateTool(roster: string, maxActive: number): ToolDefinition 
     name: "delegate_agent",
     description:
       "Start a separate agent on a task. Returns as soon as the agent is accepted; its result arrives later as a message in this conversation, so never poll for it. " +
-      "The agent has its own context and sees only `task`, not this conversation. " +
-      `At most ${maxActive} of your agents can work at once.\n\nAvailable agents:\n${roster}`,
+      "The agent has its own context: it sees `task`, the criteria and limits you give here, and the user's own messages to the lead, which tropero attaches unchanged. It does not see this conversation. " +
+      "Each agent starts from nothing, so use this for work that is separable and large enough to be worth explaining; do small or tightly coupled steps yourself. " +
+      `At most ${maxActive} of your agents can work at once.\n\nAgent types:\n${roster}`,
     inputSchema: {
       type: "object",
       additionalProperties: false,
-      required: ["agent", "title", "task"],
+      required: ["agent_type", "title", "task", "acceptance"],
       properties: {
-        agent: { type: "string", description: "Name of the agent to start, from the list of available agents." },
+        agent_type: { type: "string", description: 'Which kind of agent to start: a name from the list of agent types, for example "scout".' },
         title: { type: "string", description: "Short label for this task, 3 to 8 words. Shown in agent lists and on the result." },
         task: {
           type: "string",
           description:
-            "The complete assignment. State the goal, the context the agent needs (paths, decisions already made, constraints), what counts as done, and what the final report must contain.",
+            "The assignment in your own words: the goal and why it matters, the context the agent needs (paths, decisions already made, what was tried), and what to do when it is unsure. Do not retype the user's messages; they are attached for you.",
         },
+        ...TERMS_PARAMS,
         files: FILES_PARAM,
       },
     },
@@ -86,11 +115,12 @@ export const OWNER_TOOLS: ToolDefinition[] = [
     inputSchema: {
       type: "object",
       additionalProperties: false,
-      required: ["agent", "task"],
+      required: ["agent", "task", "acceptance"],
       properties: {
         agent: AGENT_PARAM,
         title: { type: "string", description: "Short label for the new task. Defaults to the previous label." },
         task: { type: "string", description: "The complete new assignment, written like the task of delegate_agent." },
+        ...TERMS_PARAMS,
         files: FILES_PARAM,
       },
     },
@@ -98,15 +128,16 @@ export const OWNER_TOOLS: ToolDefinition[] = [
   {
     name: "resume_agent",
     description:
-      "Bring back an agent that already delivered a result and give it a follow-up task in the same session, so it keeps everything it learned. Works only with a result of one of your own agents that completed or that you stopped. Returns at once; the new result arrives later as a message.",
+      "Bring back an agent that already delivered a result and give it a follow-up task in the same session, so it keeps everything it learned. Works only with a result of one of your own agents that reported by itself (completed, partial or not_done) or that you stopped. Returns at once; the new result arrives later as a message.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
-      required: ["session", "task"],
+      required: ["ref", "task", "acceptance"],
       properties: {
-        session: { type: "string", description: 'The result ref of the agent to continue, for example "result:scout-1#4".' },
+        ref: { type: "string", description: 'The result ref of the agent to continue, for example "result:scout-1#4".' },
         title: { type: "string", description: "Short label for the follow-up task. Defaults to the previous label." },
         task: { type: "string", description: "The follow-up assignment. The agent remembers its earlier work; say what is new." },
+        ...TERMS_PARAMS,
         files: FILES_PARAM,
       },
     },
@@ -154,13 +185,38 @@ export const AGENT_TOOLS: ToolDefinition[] = [
     inputSchema: {
       type: "object",
       additionalProperties: false,
-      required: ["ticket", "status", "report"],
+      required: ["ticket", "status", "criteria", "gaps", "report"],
       properties: {
         ticket: { type: "string", description: "The ticket of your current task, given in the message that assigned it." },
-        status: { type: "string", enum: ["completed", "failed"], description: '"completed" when the task is done; "failed" when you could not complete it.' },
+        status: {
+          type: "string",
+          enum: [...AGENT_OUTCOMES],
+          description:
+            '"completed": every acceptance criterion is met and you observed it. "partial": part of the work stands; criteria and gaps say what does not. "not_done": you could not do the task. All three are valid endings.',
+        },
+        criteria: {
+          type: "array",
+          maxItems: 8,
+          description: 'One entry for every acceptance criterion of your task, by its id ("A1", "A2", ...).',
+          items: {
+            type: "object",
+            additionalProperties: false,
+            required: ["id", "status"],
+            properties: {
+              id: { type: "string", description: 'The id of the criterion, for example "A1".' },
+              status: { type: "string", enum: [...CRITERION_STATUSES], description: '"met" only if you observed it; "not_met" if it is not true; "not_checked" if you did not check.' },
+              evidence: {
+                type: "string",
+                description:
+                  'What you observed: file and lines, or the command and its output; for work done by one of your own agents, its result ref. Required for "met". For "not_met" or "not_checked", say why.',
+              },
+            },
+          },
+        },
+        gaps: { type: "string", description: 'What you left undone, did not verify, or did differently from the task. Write "none" if there is nothing.' },
         report: {
           type: "string",
-          description: "The complete, self-contained report: what you found or changed, the evidence (file paths, commands, output), and anything left unfinished or unverified.",
+          description: "The self-contained report. Start with the outcome in one or two sentences, then the details your owner needs. Do not repeat the evidence already given under criteria.",
         },
       },
     },
@@ -197,7 +253,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   {
     name: "attach_handoff",
     description:
-      "Choose which results travel with your report, so your owner can read them or pass them on without you copying their text. Each call replaces the previous choice; an empty list clears it.",
+      "Choose which results travel with your report, so your owner can read them or pass them on without you copying their text. Use it when your report relies on a result your owner may need to read in full. Each call replaces the previous choice; an empty list clears it.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -248,6 +304,18 @@ export function optionalList(input: Record<string, unknown>, tool: string, field
   return (value as string[]).map((item) => item.trim());
 }
 
+/** Đọc một danh sách chuỗi bắt buộc, ví dụ `acceptance`. Thiếu hoặc rỗng thì báo đúng tên trường kèm một ví dụ. */
+export function requireList(input: Record<string, unknown>, tool: string, field: string, max: number): string[] {
+  const list = optionalList(input, tool, field, max);
+  if (list.length > 0) return list;
+  throw new TroperoError({
+    category: "invalid_request",
+    operation: `tool.${tool}`,
+    message: `"${field}" is required: a list of at least one entry.`,
+    nextAction: `Call ${tool} again with "${field}", for example ["npm test passes", "The retry count is read from config, not hard-coded"]. Each entry is one thing an outsider could check.`,
+  });
+}
+
 /** Đọc một số nguyên không âm tuỳ chọn, ví dụ `offset`. */
 export function optionalCount(input: Record<string, unknown>, tool: string, field: string, fallback: number, max: number): number {
   const value = input[field];
@@ -256,4 +324,38 @@ export function optionalCount(input: Record<string, unknown>, tool: string, fiel
     throw new TroperoError({ category: "invalid_request", operation: `tool.${tool}`, message: `"${field}" must be a whole number, 0 or more.` });
   }
   return Math.min(value, max);
+}
+
+/** Đọc `status` của `report_result`. */
+export function parseOutcome(input: Record<string, unknown>, tool: string): AgentOutcome {
+  const value = input.status;
+  if (typeof value === "string" && (AGENT_OUTCOMES as readonly string[]).includes(value)) return value as AgentOutcome;
+  throw new TroperoError({
+    category: "invalid_request",
+    operation: `tool.${tool}`,
+    message: `"status" must be one of: ${AGENT_OUTCOMES.join(", ")}.`,
+    nextAction: 'Use "partial" when part of the work stands, and "not_done" when you could not do the task.',
+  });
+}
+
+/** Đọc `criteria` của `report_result`. Chỉ kiểm kiểu ở đây; đối chiếu với lời giao là việc của `reportResult`. */
+export function parseCriteria(input: Record<string, unknown>, tool: string): CriterionClaim[] {
+  const value = input.criteria;
+  const invalid = (message: string) =>
+    new TroperoError({
+      category: "invalid_request",
+      operation: `tool.${tool}`,
+      message,
+      nextAction: 'Pass "criteria" as a list like [{"id": "A1", "status": "met", "evidence": "npm test: 12 pass"}], one entry for each criterion of your task.',
+    });
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) throw invalid('"criteria" must be a list.');
+  return value.map((item, index) => {
+    const entry = (typeof item === "object" && item !== null ? item : {}) as Record<string, unknown>;
+    if (typeof entry.id !== "string" || entry.id.trim() === "") throw invalid(`Entry ${index + 1} of "criteria" has no "id".`);
+    if (typeof entry.status !== "string" || !(CRITERION_STATUSES as readonly string[]).includes(entry.status)) {
+      throw invalid(`Entry ${index + 1} of "criteria" (${entry.id}) needs a "status" of: ${CRITERION_STATUSES.join(", ")}.`);
+    }
+    return { id: entry.id.trim().toUpperCase(), status: entry.status as CriterionStatus, evidence: typeof entry.evidence === "string" ? entry.evidence.trim() : "" };
+  });
 }

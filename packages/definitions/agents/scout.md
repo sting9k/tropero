@@ -19,5 +19,5 @@ Do not modify files, repositories, running services, or anything outside this
 machine.
 
 Your report covers the relevant files and ranges, how the pieces connect, the
-constraints you found, and what is still unknown. Leave out anything you could
-not confirm and anything the reader has no use for.
+constraints you found, and what is still unknown. Leave out anything the reader
+has no use for. Keep what you could not confirm, marked as unconfirmed.
