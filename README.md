@@ -29,7 +29,7 @@ The mode is the set of tools the session is created with, not an instruction it 
 
 Talk to the Lead in the Paseo app. Results, questions and notes from its agents come back to it as messages that start with `[tropero]`.
 
-Other commands: `status` shows the daemon and its sessions, `inbox` lists what is waiting for you, `answer` answers an agent's question yourself, `budget` shows or raises the token limit of a tree, `definitions` lists the agents a Lead can delegate to, `trust` lets a project add its own, `room` shows the rooms.
+Other commands: `status` shows the daemon and its sessions, `inbox` lists what is waiting for you, `answer` answers an agent's question yourself, `budget` shows or raises the token limit of a tree, `renew` gives a Lead a fresh session, `definitions` lists the agents a Lead can delegate to, `trust` lets a project add its own, `room` shows the rooms.
 
 Every agent tropero starts runs unattended: it never asks for permission, it gets only the tool groups its definition allows, and on Claude Code it loads no MCP servers other than tropero's own.
 
@@ -81,6 +81,18 @@ npm run tropero -- budget lead-1 --add 5M
 ```
 
 The Lead is told, and can start agents again. The agents that were stopped stay stopped, with their work kept: the Lead continues one with `resume_agent` and the reference of its result.
+
+### Giving a Lead a fresh session
+
+A Lead that has worked for a long time carries a large context: it loses track of what it was told early on, and each turn costs more. When a Lead's context passes `limits.retireContextTokens`, an entry appears in `tropero inbox`. tropero never replaces a Lead's session on its own; you do:
+
+```bash
+npm run tropero -- renew lead-1
+```
+
+`lead-1` stays the same Lead, with the same agents, results and counters; only the session on the agent host is new. The new session starts from tropero's own records, not from the earlier session's memory: your messages word for word, the agents still working, and the references of the latest results. The earlier session is asked once for a handoff note (its plan, what you decided in conversation, what it found out), which is passed on marked as that session's own account. Agents that are working keep working, and their results arrive in the new session.
+
+`--mode orchestrate` or `--mode flexible` changes the Lead's mode at the same time. `--no-note` skips the note, for a session that is stuck; tropero also goes on without one when the earlier session does not answer within `limits.renewNoteWaitSeconds`.
 
 ### Passing results on
 

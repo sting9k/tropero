@@ -629,6 +629,41 @@ export class Ledger {
   }
 
   /**
+   * Đổi phiên host của một phiên đang mở (D32, D50), trong một giao dịch: thế hệ tăng một, mốc usage về 0 vì phiên host mới
+   * đếm lại từ đầu, lời khuyên đổi phiên và cờ chú ý được gỡ, và mọi token trừ `keepTokenHash` bị thu hồi.
+   * `false`: phiên đã đóng hoặc không còn trỏ vào `from` (đã đổi rồi), và không có gì được ghi.
+   */
+  renewSession(id: SessionId, input: { from: HostSessionId; to: HostSessionId; mode: LeadMode | null; definitionHash: string | null; keepTokenHash: string | null }): boolean {
+    return this.transaction(() => {
+      const renewed =
+        this.run(
+          "UPDATE sessions SET host_session_id = ?, generation = generation + 1, mode = ?, definition_hash = ?, usage_mark = 0, cache_mark = 0, renew_advised_at = NULL, " +
+            "attention = NULL, attention_note = NULL, attention_at = NULL, turn_state = 'idle', observed_status = 'unknown', observed_at = NULL " +
+            "WHERE id = ? AND host_session_id = ? AND closed_at IS NULL",
+          input.to,
+          input.mode,
+          input.definitionHash,
+          id,
+          input.from,
+        ) === 1;
+      if (renewed) this.run("UPDATE tokens SET revoked_at = ? WHERE session_id = ? AND revoked_at IS NULL AND hash IS NOT ?", this.clock.now(), id, input.keepTokenHash);
+      return renewed;
+    });
+  }
+
+  /** Đặt hoặc gỡ lời khuyên đổi phiên của một phiên gốc. `false`: không có gì đổi. */
+  adviseRenew(id: SessionId, advised: boolean): boolean {
+    return advised
+      ? this.run("UPDATE sessions SET renew_advised_at = ? WHERE id = ? AND renew_advised_at IS NULL", this.clock.now(), id) === 1
+      : this.run("UPDATE sessions SET renew_advised_at = NULL WHERE id = ? AND renew_advised_at IS NOT NULL", id) === 1;
+  }
+
+  /** Phiên gốc đang mở mà người được khuyên đổi phiên, cũ trước. */
+  renewAdvised(): SessionRow[] {
+    return this.all(`SELECT ${SESSION_COLUMNS} FROM sessions WHERE renew_advised_at IS NOT NULL AND closed_at IS NULL ORDER BY renew_advised_at, rowid`).map(toSession);
+  }
+
+  /**
    * Mở lại một phiên đã đóng để tiếp tục công việc: thế hệ tăng một, quan hệ sở hữu và token cũ có hiệu lực lại
    * (token nằm sẵn trong cấu hình MCP của phiên trên host, không cấp mới được). `false`: phiên không ở trạng thái đóng.
    */
@@ -877,6 +912,18 @@ export class Ledger {
   /** Ghi tổng host vừa báo cho cả phiên. */
   setUsageMark(id: SessionId, mark: { tokens: number; cacheTokens: number }): void {
     this.run("UPDATE sessions SET usage_mark = ?, cache_mark = ? WHERE id = ?", mark.tokens, mark.cacheTokens, id);
+  }
+
+  /** `limit` kết quả mới nhất của các việc `ownerId` đã giao, cũ trước. */
+  latestResultsOwnedBy(ownerId: SessionId, limit: number): ResultRow[] {
+    return this.all(
+      `SELECT ${RESULT_COLUMNS.split(", ").map((column) => `r.${column}`).join(", ")} FROM results r JOIN requests q ON q.id = r.request_id ` +
+        "WHERE q.owner_id = ? ORDER BY r.result_index DESC LIMIT ?",
+      ownerId,
+      limit,
+    )
+      .map(toResult)
+      .reverse();
   }
 
   /** Kết quả của mọi việc `ownerId` đã giao kể từ `since`, cũ trước. Dùng khi `ownerId` không tự chuyển chúng lên được. */
@@ -1315,6 +1362,16 @@ export class Ledger {
 
   revokeTokens(sessionId: SessionId): void {
     this.run("UPDATE tokens SET revoked_at = ? WHERE session_id = ? AND revoked_at IS NULL", this.clock.now(), sessionId);
+  }
+
+  /** Dấu băm lưu trong sổ cái của một token: thứ duy nhất về token được phép ghi lại, ví dụ trong một ý định. */
+  tokenHash(token: string): string {
+    return hashToken(token);
+  }
+
+  /** Thu hồi đúng một token, theo dấu băm của nó. */
+  revokeToken(hash: string): void {
+    this.run("UPDATE tokens SET revoked_at = ? WHERE hash = ? AND revoked_at IS NULL", this.clock.now(), hash);
   }
 
   // --- Dãy số ---

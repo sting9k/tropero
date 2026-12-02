@@ -194,7 +194,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const needsHuman = (item: InboxItem): void => {
       const text = item.text.replaceAll(/\s+/g, " ").slice(0, 200);
       // Mục của cả cây vừa xảy ra: không có quãng chờ nào đáng nêu.
-      const waited = item.kind === "budget" ? "" : `, for ${describeWait(item.waitingMs)}`;
+      const waited = item.kind === "question" || item.kind === "alert" ? `, for ${describeWait(item.waitingMs)}` : "";
       log(`needs you: ${item.what}${waited}: ${text} (next: ${item.next[0] ?? "tropero inbox"})`);
       if (!options.notifyCommand) return;
       try {
@@ -259,6 +259,19 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }
         if (req.method === "GET" && route === "intent") return send(200, { intent: await orchestrator.intentOf(query.get("session") ?? "") });
         if (req.method === "GET" && route === "inbox") return send(200, { inbox: orchestrator.inbox() });
+        if (req.method === "POST" && route === "renew") {
+          const body = (await readBody(req)) as { session?: unknown; mode?: unknown; note?: unknown };
+          if (typeof body.session !== "string") {
+            throw new TroperoError({ category: "invalid_request", operation: "control.renew", message: '"session" is required.' });
+          }
+          const report = await orchestrator.renewLead({
+            session: body.session,
+            ...(body.mode !== undefined ? { mode: body.mode as LeadMode } : {}),
+            ...(body.note === false ? { note: false } : {}),
+          });
+          log(`lead ${report.handle} renewed on ${report.provider} in ${report.mode} mode (${report.hostSessionId} replaces ${report.replaced}; handoff note: ${report.note ? "yes" : `no, ${report.noteMissing}`})`);
+          return send(200, report);
+        }
         if (req.method === "GET" && route === "budget") return send(200, orchestrator.budgetOfTree(query.get("session") ?? ""));
         if (req.method === "POST" && route === "budget") {
           const body = (await readBody(req)) as { session?: unknown; add?: unknown };

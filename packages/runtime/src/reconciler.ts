@@ -2,12 +2,15 @@ import { isTroperoError, type HostSessionId, type OperationId, type SessionId } 
 import type { HostAdapter, HostSession } from "@tropero/host";
 import type { Ledger } from "@tropero/ledger";
 import type { FlushReport, Outbox } from "./outbox.ts";
-import { CREATE_SESSION, OPERATION_LABEL, insertFromIntent, type CreateSessionIntent } from "./sessions.ts";
+import { CREATE_SESSION, OPERATION_LABEL, RENEW_SESSION, insertFromIntent, isInFlight, settleRenewal, type CreateSessionIntent, type RenewSessionIntent } from "./sessions.ts";
 
 export interface ReconcileReport {
   /** `false`: host đang mất kết nối, không có gì được đối soát. */
   ran: boolean;
-  /** `discarded`: phiên tìm thấy trên host nhưng bị dừng, vì người gọi chưa từng được báo thành công. */
+  /**
+   * `discarded`: phiên tìm thấy trên host nhưng bị dừng, vì người gọi chưa từng được báo thành công.
+   * Ý định đổi phiên: `adopted` là phiên đã chuyển sang phiên host mới (phiên cũ bị dừng), `rolledBack` là chưa chuyển (phiên mới bị dừng).
+   */
   operations: { adopted: OperationId[]; rolledBack: OperationId[]; discarded: OperationId[]; unresolved: OperationId[] };
   sessions: {
     /** Đang chạy một lượt, giờ `closed` mà không có sự kiện kết thúc. */
@@ -72,12 +75,23 @@ export class Reconciler {
   /** Ý định tạo phiên còn dở: thấy phiên trên host thì nhận về (hoặc dừng, tuỳ `recovery`), không thấy thì huỷ. */
   private async recoverOperations(hostSessions: HostSession[], report: ReconcileReport): Promise<void> {
     for (const operation of this.ledger.openOperations()) {
+      if (isInFlight(operation.id)) continue;
+      const labelled = hostSessions.find((candidate) => candidate.labels[OPERATION_LABEL] === operation.id);
+      if (operation.kind === RENEW_SESSION) {
+        try {
+          const moved = await settleRenewal({ host: this.host, ledger: this.ledger }, operation.id, operation.payload as RenewSessionIntent, labelled?.id ?? null);
+          (moved ? report.operations.adopted : report.operations.rolledBack).push(operation.id);
+        } catch {
+          report.operations.unresolved.push(operation.id);
+        }
+        continue;
+      }
       if (operation.kind !== CREATE_SESSION) {
         report.operations.unresolved.push(operation.id);
         continue;
       }
       const intent = operation.payload as CreateSessionIntent;
-      const hostSession = hostSessions.find((candidate) => candidate.labels[OPERATION_LABEL] === operation.id);
+      const hostSession = labelled;
       const rollBack = (outcome: string) =>
         this.ledger.transaction(() => {
           this.ledger.settleOperation(operation.id, "rolled_back", outcome);

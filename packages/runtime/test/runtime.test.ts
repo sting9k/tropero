@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { isTroperoError, messageMarker, newSessionId, sleep, type Clock } from "@tropero/core";
+import { TroperoError, isTroperoError, messageMarker, newSessionId, sleep, type Clock } from "@tropero/core";
 import { FakeHost, assistantText } from "@tropero/host";
 import { Ledger } from "@tropero/ledger";
-import { CREATE_SESSION, OPERATION_LABEL, Runtime, createTrackedSession, terminateTrackedSession, type CreateSessionIntent } from "@tropero/runtime";
+import { CREATE_SESSION, OPERATION_LABEL, RENEW_SESSION, Runtime, createTrackedSession, renewTrackedSession, terminateTrackedSession, type CreateSessionIntent, type RenewSessionIntent } from "@tropero/runtime";
 
 const reply = (word: string) => `Reply with exactly ${word} and nothing else.`;
 const busy = (word: string, ms = 300) => `[[sleep:${ms}]] ${reply(word)}`;
@@ -117,6 +117,110 @@ describe("tracked session creation", () => {
     const report = await runtime.reconcile();
     assert.deepEqual(report.operations.rolledBack, [operation.id]);
     assert.equal(ledger.listOpenSessions().length, 0);
+    assert.deepEqual(ledger.openOperations(), []);
+  });
+});
+
+describe("moving a session to a new host session", () => {
+  /** Một Lead có token, và những gì một lần đổi phiên cần: token mới và ý định tương ứng. */
+  async function leadWithToken() {
+    const s = await setup();
+    const id = newSessionId();
+    const oldToken = s.ledger.issueToken(id);
+    const lead = await createTrackedSession(s.deps, s.spec, { role: "lead", id, handle: "lead-1", mode: "flexible" });
+    const newToken = s.ledger.issueToken(id);
+    const meta = { mode: "orchestrate" as const, definitionHash: "h2", tokenHash: s.ledger.tokenHash(newToken) };
+    const intent: RenewSessionIntent = { host: "fake", sessionId: id, from: lead.hostSessionId, ...meta };
+    return { ...s, lead, oldToken, newToken, meta, intent };
+  }
+  const openOnHost = async (host: FakeHost) => (await host.listSessions()).map((session) => session.id);
+
+  it("keeps the session and its name, stops the old host session, and lets only the new token in", async () => {
+    const { host, ledger, deps, spec, lead, oldToken, newToken, meta } = await leadWithToken();
+    ledger.setUsageMark(lead.id, { tokens: 900, cacheTokens: 90 });
+    ledger.adviseRenew(lead.id, true);
+
+    const renewed = await renewTrackedSession(deps, lead, { ...spec, prompt: reply("READY") }, meta);
+    assert.equal(renewed.id, lead.id);
+    assert.equal(renewed.handle, "lead-1");
+    assert.notEqual(renewed.hostSessionId, lead.hostSessionId);
+    assert.deepEqual(
+      { generation: renewed.generation, mode: renewed.mode, definitionHash: renewed.definitionHash, usageMark: renewed.usageMark, renewAdvisedAt: renewed.renewAdvisedAt },
+      { generation: lead.generation + 1, mode: "orchestrate", definitionHash: "h2", usageMark: 0, renewAdvisedAt: null },
+    );
+    assert.deepEqual(await openOnHost(host), [renewed.hostSessionId]);
+    assert.equal(ledger.resolveToken(oldToken), null, "the old host session can no longer call tools");
+    assert.equal(ledger.resolveToken(newToken), lead.id);
+    assert.deepEqual(ledger.openOperations(), []);
+    assert.deepEqual(ledger.check(), []);
+    // Sự kiện của phiên host mới vào đúng phiên này.
+    await until(() => ledger.getSession(lead.id)?.observedStatus === "idle", "the first turn of the new host session to end");
+  });
+
+  it("changes nothing when the host refuses the new session", async () => {
+    const { host, ledger, deps, spec, lead, oldToken, newToken, meta } = await leadWithToken();
+    const create = host.createSession.bind(host);
+    host.createSession = async () => {
+      throw new TroperoError({ category: "host_unavailable", operation: "host.createSession", message: "The host is overloaded." });
+    };
+    await assert.rejects(renewTrackedSession(deps, lead, spec, meta), /The host is overloaded\./);
+    host.createSession = create;
+
+    assert.deepEqual(await openOnHost(host), [lead.hostSessionId]);
+    assert.deepEqual(ledger.getSession(lead.id), lead);
+    assert.equal(ledger.resolveToken(oldToken), lead.id);
+    assert.equal(ledger.resolveToken(newToken), null);
+    assert.deepEqual(ledger.openOperations(), []);
+  });
+
+  it("crash before the move: reconciliation stops the new host session and the session stays where it was", async () => {
+    const { host, ledger, runtime, spec, lead, oldToken, newToken, intent } = await leadWithToken();
+    const operation = ledger.beginOperation(RENEW_SESSION, intent);
+    const orphan = await host.createSession({ ...spec, labels: { [OPERATION_LABEL]: operation.id } });
+
+    const report = await runtime.reconcile();
+    assert.deepEqual(report.operations.rolledBack, [operation.id]);
+    assert.deepEqual(await openOnHost(host), [lead.hostSessionId], `${orphan.id} is stopped`);
+    assert.equal(ledger.getSession(lead.id)?.hostSessionId, lead.hostSessionId);
+    assert.equal(ledger.getSession(lead.id)?.generation, lead.generation);
+    assert.equal(ledger.resolveToken(oldToken), lead.id);
+    assert.equal(ledger.resolveToken(newToken), null);
+    assert.deepEqual(ledger.openOperations(), []);
+  });
+
+  it("crash after the move: reconciliation stops the old host session", async () => {
+    const { host, ledger, runtime, spec, lead, intent } = await leadWithToken();
+    const operation = ledger.beginOperation(RENEW_SESSION, intent);
+    const next = await host.createSession({ ...spec, labels: { [OPERATION_LABEL]: operation.id } });
+    assert.equal(ledger.renewSession(lead.id, { from: lead.hostSessionId, to: next.id, mode: intent.mode, definitionHash: intent.definitionHash, keepTokenHash: intent.tokenHash }), true);
+
+    const report = await runtime.reconcile();
+    assert.deepEqual(report.operations.adopted, [operation.id]);
+    assert.deepEqual(await openOnHost(host), [next.id]);
+    assert.equal(ledger.getSession(lead.id)?.hostSessionId, next.id);
+    assert.deepEqual(ledger.openOperations(), []);
+  });
+
+  it("leaves a session alone that is still being created when the host connection comes back", async () => {
+    const { host, ledger, runtime, deps, spec } = await setup();
+    const lead = await createTrackedSession(deps, spec, { role: "lead" });
+    // Host đã tạo phiên nhưng lời đáp chưa về tới tropero: đúng lúc đó bộ đối soát chạy.
+    const create = host.createSession.bind(host);
+    let arrive!: () => void;
+    const answer = new Promise<void>((resolve) => (arrive = resolve));
+    host.createSession = async (sessionSpec) => {
+      const created = await create(sessionSpec);
+      await answer;
+      return created;
+    };
+    const pending = createTrackedSession(deps, spec, { role: "agent", ownerId: lead.id, recovery: "discard" });
+    await until(async () => (await host.listSessions()).length === 2, "the host to create the agent");
+    const report = await runtime.reconcile();
+    arrive();
+    const agent = await pending;
+
+    assert.deepEqual(report.operations, { adopted: [], rolledBack: [], discarded: [], unresolved: [] });
+    assert.deepEqual(await openOnHost(host), [lead.hostSessionId, agent.hostSessionId]);
     assert.deepEqual(ledger.openOperations(), []);
   });
 });

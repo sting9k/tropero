@@ -1,10 +1,18 @@
-import { TroperoError, toTroperoError, type HostSessionId, type SessionId } from "@tropero/core";
+import { TroperoError, isTroperoError, toTroperoError, type HostSessionId, type OperationId, type SessionId } from "@tropero/core";
 import type { HostAdapter, SessionSpec } from "@tropero/host";
 import type { Ledger, LeadMode, SessionKind, SessionRole, SessionRow } from "@tropero/ledger";
 
 /** Nhãn trên phiên host để tìm lại nó khi tropero chết giữa lúc tạo phiên. */
 export const OPERATION_LABEL = "tropero.op";
 export const CREATE_SESSION = "create_session";
+export const RENEW_SESSION = "renew_session";
+
+/**
+ * Ý định mà chính tiến trình này đang thực hiện dở. Bộ đối soát bỏ qua chúng: một lần nối lại host giữa lúc tạo phiên
+ * không phải là tiến trình chết giữa chừng, và phiên host vừa tạo không phải phiên mồ côi.
+ */
+const inFlight = new Set<OperationId>();
+export const isInFlight = (id: OperationId): boolean => inFlight.has(id);
 
 export interface TrackedSessionMeta {
   role: SessionRole;
@@ -63,46 +71,51 @@ export async function createTrackedSession(
     ...(meta.recovery ? { recovery: meta.recovery } : {}),
   };
   const operation = ledger.beginOperation(CREATE_SESSION, intent);
-  const rollBack = (error: unknown) => {
-    ledger.transaction(() => {
-      ledger.settleOperation(operation.id, "rolled_back", error instanceof Error ? error.message : String(error));
-      if (meta.id) ledger.revokeTokens(meta.id);
-    });
-  };
-  let hostSession;
+  inFlight.add(operation.id);
   try {
-    hostSession = await host.createSession({ ...spec, labels: { ...(spec.labels ?? {}), [OPERATION_LABEL]: operation.id } });
-  } catch (error) {
-    rollBack(error);
-    throw toTroperoError(error, "runtime.createTrackedSession");
-  }
-  try {
-    return ledger.transaction(() => {
-      const row = insertFromIntent(ledger, intent, hostSession.id);
-      ledger.recordObservation(row.id, hostSession.status);
-      meta.onCommit?.(row);
-      ledger.settleOperation(operation.id, "committed", row.id);
-      return ledger.getSession(row.id) as SessionRow;
-    });
-  } catch (error) {
-    // Phiên đã có trên host nhưng không ghi được vào sổ cái: dừng nó để không để lại phiên mồ côi.
-    const failure = toTroperoError(error, "runtime.createTrackedSession");
-    let rolledBack = false;
+    const rollBack = (error: unknown) => {
+      ledger.transaction(() => {
+        ledger.settleOperation(operation.id, "rolled_back", error instanceof Error ? error.message : String(error));
+        if (meta.id) ledger.revokeTokens(meta.id);
+      });
+    };
+    let hostSession;
     try {
-      await host.terminate(hostSession.id);
+      hostSession = await host.createSession({ ...spec, labels: { ...(spec.labels ?? {}), [OPERATION_LABEL]: operation.id } });
+    } catch (error) {
       rollBack(error);
-      rolledBack = true;
-    } catch {
-      // Ý định còn mở; bộ đối soát sẽ xử lý phiên này.
+      throw toTroperoError(error, "runtime.createTrackedSession");
     }
-    throw new TroperoError({
-      category: failure.category,
-      operation: failure.operation,
-      message: failure.message,
-      rollbackOccurred: rolledBack,
-      ...(failure.nextAction ? { nextAction: failure.nextAction } : {}),
-      cause: error,
-    });
+    try {
+      return ledger.transaction(() => {
+        const row = insertFromIntent(ledger, intent, hostSession.id);
+        ledger.recordObservation(row.id, hostSession.status);
+        meta.onCommit?.(row);
+        ledger.settleOperation(operation.id, "committed", row.id);
+        return ledger.getSession(row.id) as SessionRow;
+      });
+    } catch (error) {
+      // Phiên đã có trên host nhưng không ghi được vào sổ cái: dừng nó để không để lại phiên mồ côi.
+      const failure = toTroperoError(error, "runtime.createTrackedSession");
+      let rolledBack = false;
+      try {
+        await host.terminate(hostSession.id);
+        rollBack(error);
+        rolledBack = true;
+      } catch {
+        // Ý định còn mở; bộ đối soát sẽ xử lý phiên này.
+      }
+      throw new TroperoError({
+        category: failure.category,
+        operation: failure.operation,
+        message: failure.message,
+        rollbackOccurred: rolledBack,
+        ...(failure.nextAction ? { nextAction: failure.nextAction } : {}),
+        cause: error,
+      });
+    }
+  } finally {
+    inFlight.delete(operation.id);
   }
 }
 
@@ -116,6 +129,86 @@ export function insertFromIntent(ledger: Ledger, intent: CreateSessionIntent, ho
   });
   if (intent.ownerId) ledger.addOwnership(intent.ownerId, row.id);
   return row;
+}
+
+/** Ý định đổi phiên host của một phiên đang mở. Chỉ dấu băm của token mới được ghi lại. */
+export interface RenewSessionIntent {
+  host: string;
+  sessionId: SessionId;
+  /** Phiên host mà phiên đang trỏ vào lúc ghi ý định. */
+  from: HostSessionId;
+  mode: LeadMode | null;
+  definitionHash: string | null;
+  tokenHash: string | null;
+}
+
+/**
+ * Đổi phiên host của một phiên đang mở (D50): ghi ý định → tạo phiên host mới → một giao dịch chuyển phiên sang nó → dừng phiên host cũ.
+ * Lỗi trước bước chuyển thì không có gì đổi. Đã chuyển mà chưa dừng được phiên cũ thì ý định còn mở, và bộ đối soát dừng nó sau.
+ */
+export async function renewTrackedSession(
+  deps: { host: HostAdapter; ledger: Ledger },
+  row: SessionRow,
+  spec: SessionSpec,
+  /** `onMove`: chạy trong cùng giao dịch chuyển phiên. */
+  meta: Pick<RenewSessionIntent, "mode" | "definitionHash" | "tokenHash"> & { onMove?: () => void },
+): Promise<SessionRow> {
+  const { host, ledger } = deps;
+  const intent: RenewSessionIntent = { host: row.host, sessionId: row.id, from: row.hostSessionId, mode: meta.mode, definitionHash: meta.definitionHash, tokenHash: meta.tokenHash };
+  const operation = ledger.beginOperation(RENEW_SESSION, intent);
+  inFlight.add(operation.id);
+  try {
+    let hostSession;
+    try {
+      hostSession = await host.createSession({ ...spec, labels: { ...(spec.labels ?? {}), [OPERATION_LABEL]: operation.id } });
+    } catch (error) {
+      await settleRenewal(deps, operation.id, intent, null);
+      throw toTroperoError(error, "runtime.renewTrackedSession");
+    }
+    const moved = ledger.transaction(() => {
+      const done = ledger.renewSession(row.id, { from: intent.from, to: hostSession.id, mode: intent.mode, definitionHash: intent.definitionHash, keepTokenHash: intent.tokenHash });
+      if (done) {
+        ledger.recordObservation(row.id, hostSession.status);
+        meta.onMove?.();
+      }
+      return done;
+    });
+    try {
+      await settleRenewal(deps, operation.id, intent, hostSession.id);
+    } catch (error) {
+      // Phiên host thừa (cũ hoặc mới) chưa dừng được: ý định còn mở, bộ đối soát sẽ dừng nó.
+      if (!moved) throw toTroperoError(error, "runtime.renewTrackedSession");
+    }
+    if (!moved) {
+      throw new TroperoError({ category: "target_not_found", operation: "runtime.renewTrackedSession", message: "The session was closed while its new host session was being created.", rollbackOccurred: true });
+    }
+    return ledger.getSession(row.id) as SessionRow;
+  } finally {
+    inFlight.delete(operation.id);
+  }
+}
+
+/**
+ * Kết thúc một ý định đổi phiên, lúc vừa làm xong hoặc sau khi tiến trình chết giữa chừng. Phiên đã chuyển sang phiên host mới
+ * thì dừng phiên cũ; chưa chuyển thì dừng phiên mới (`created`, nếu host đã tạo) và thu hồi token của nó.
+ * Trả về phiên đã chuyển hay chưa. Ném lỗi khi phiên host thừa chưa dừng được: ý định còn mở để thử lại.
+ */
+export async function settleRenewal(deps: { host: HostAdapter; ledger: Ledger }, operationId: OperationId, intent: RenewSessionIntent, created: HostSessionId | null): Promise<boolean> {
+  const { host, ledger } = deps;
+  const moved = (ledger.getSession(intent.sessionId)?.hostSessionId ?? intent.from) !== intent.from;
+  const leftover = moved ? intent.from : created;
+  if (leftover) {
+    try {
+      await host.terminate(leftover);
+    } catch (error) {
+      if (!(isTroperoError(error) && error.category === "target_not_found")) throw error;
+    }
+  }
+  ledger.transaction(() => {
+    ledger.settleOperation(operationId, moved ? "committed" : "rolled_back", moved ? intent.sessionId : "the session was not moved to a new host session");
+    if (!moved && intent.tokenHash) ledger.revokeToken(intent.tokenHash);
+  });
+  return moved;
 }
 
 /** Dừng hẳn một phiên. Đóng trong sổ cái trước, để bộ theo dõi không hiểu nhầm thành mất lượt. */

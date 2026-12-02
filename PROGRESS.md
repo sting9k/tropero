@@ -8,8 +8,8 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 
 ## Đang đứng ở đâu
 
-- **Đang làm:** G7. Xong mã và ca kiểm host giả cho hạng mục 1 (file cấu hình), 2 (usage theo phiên và theo cây, `tropero stats`, sổ cái bản 9), 3 (`tropero status` dạng cây, `tropero intent`), 4 (`tropero call`, `tropero stop`, lời gõ ở CLI vào bản ghi lời), 5 (`tropero inbox`), 6 (trần token theo cây, `tropero budget`), 8 (chế độ Lead `flexible`/`orchestrate`, `tropero lead --mode`, khoá `lead.mode`, nhóm tool `skills`). Hạng mục 7 và 11 còn phần của ghi đè model: ba playbook không cần ghi đè model đã được daemon cài vào room lúc khởi động; hai playbook còn lại và ca kiểm bề mặt cho chúng đi cùng hạng mục 12. 270 ca host giả xanh.
-- **Bước kế tiếp:** 9 (phiên kế nhiệm; thêm loại mục `renew` vào `InboxItem`) → 10 (D40) → 12 (ghi đè model; nối `modelOverrides` của `installPlaybooks`) → 13 (đo sandbox) → 14 (nợ trên Paseo thật, bộ kiểm thật dùng `tropero call`; ca cây chạm trần; Lead `orchestrate` trên Claude thật không có tool sửa và bị từ chối trên Pi; Lead nạp playbook bằng `Skill`; agent không giao việc có tự nạp playbook không) → làm lại README cho trọn các lệnh của G7 → ca chạy dài giả lập → hai lượt review độc lập → khối trạng thái.
+- **Đang làm:** G7. Xong mã và ca kiểm host giả cho hạng mục 1 (file cấu hình), 2 (usage theo phiên và theo cây, `tropero stats`, sổ cái bản 9), 3 (`tropero status` dạng cây, `tropero intent`), 4 (`tropero call`, `tropero stop`, lời gõ ở CLI vào bản ghi lời), 5 (`tropero inbox`), 6 (trần token theo cây, `tropero budget`), 8 (chế độ Lead, nhóm tool `skills`), 9 (`tropero renew`: phiên kế nhiệm của Lead, bản bàn giao dựng từ sổ cái, mục `renew` trong inbox; kèm sửa một lỗi cũ: bộ đối soát chạy giữa lúc tạo phiên thì dừng nhầm phiên đang tạo). Hạng mục 7 và 11 còn phần của ghi đè model. 281 ca host giả xanh.
+- **Bước kế tiếp:** 10 (D40: giao lại một lần tin mà lượt đọc bị host cắt) → 12 (ghi đè model; nối `modelOverrides` của `installPlaybooks`) → 13 (đo sandbox) → 14 (nợ trên Paseo thật, bộ kiểm thật dùng `tropero call`; ca cây chạm trần; Lead `orchestrate` trên Claude thật không có tool sửa và bị từ chối trên Pi; Lead nạp playbook bằng `Skill`; agent không giao việc có tự nạp playbook không; `tropero renew` trên Claude thật: Lead mới trả lời đúng một dữ kiện chỉ có trong lời của người gửi cho phiên cũ, agent đang chạy không bị dừng khi phiên host cũ bị archive) → tách `orchestrator.ts` (mục 8 của ROADMAP) → làm lại README cho trọn các lệnh của G7 → ca chạy dài giả lập → hai lượt review độc lập → khối trạng thái.
 - **G6 đã đóng**: khối trạng thái kèm số đo nằm ở mục G6 của ROADMAP.
 - **Daemon Paseo thử** (`.g0/home`, cổng 6790): bật khi chạy các bộ kiểm thật (`scratchpad/real/run.sh` trong phiên làm việc, hoặc lệnh ở mục 5 của ROADMAP); tắt khi không dùng.
 - **Chạy bộ kiểm thật trên đúng một commit**: dùng một `git worktree` riêng trỏ vào commit đó, để cây làm việc chính vẫn sửa được trong lúc bộ kiểm chạy.
@@ -20,7 +20,7 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 | --- | --- | --- | --- |
 | G5 | Bằng chứng và tiếp tục | Xong | 184 ca host giả, 40 ca Paseo thật (chạy lại sau khi sửa lỗi review). Review độc lập: 10 lỗi đã sửa, phần còn lại ghi ở mục 8 của ROADMAP |
 | G6 | Uỷ quyền lồng nhau và sức khoẻ | Xong | 235 ca host giả, 49 ca Paseo thật (chạy lại sau khi sửa lỗi review). Thiết kế: D22–D29, D42, D43. Hai lượt review độc lập: 17 phát hiện về logic, 25 về câu chữ |
-| G7 | Chế độ Lead và giao diện người dùng | Đang làm | Thiết kế: D30–D41, D44–D49 |
+| G7 | Chế độ Lead và giao diện người dùng | Đang làm | Thiết kế: D30–D41, D44–D50 |
 | G8 | Sổ đăng ký, giám sát, peer cục bộ | Chờ | |
 | G9 | Manager | Chờ | |
 | G10 | Chief | Chờ | |
@@ -93,7 +93,7 @@ Số hạng mục khớp với mục G7 của ROADMAP.
 | 6 | Trần token theo cây, `tropero budget` (D35, D47) | Xong |
 | 7 | Trần bề mặt tool theo vai, có ca kiểm giữ (D36) | Đang làm |
 | 8 | Chế độ Lead `flexible` / `orchestrate`, nhóm tool `skills` (D31, D49) | Xong |
-| 9 | Phiên kế nhiệm `tropero lead renew` (D32) | Chờ |
+| 9 | Phiên kế nhiệm `tropero renew` (D32, D50) | Xong |
 | 10 | Giao lại một lần tin mà lượt đọc bị cắt (D40) | Chờ |
 | 11 | Playbook dạng skill (D37) | Đang làm |
 | 12 | Ghi đè model theo lần giao (D38) | Chờ |
@@ -201,6 +201,9 @@ Các quyết định tôi đã tự chọn mà chủ có thể muốn đảo. Vi
 | 25 | **D48**: bỏ lệnh `tropero questions`, thay bằng `tropero inbox` (`--all` cho thứ chưa tới lượt người); biến môi trường của lệnh thông báo đổi tên: `TROPERO_AGENT` → `TROPERO_SESSION`, `TROPERO_QUESTION` → `TROPERO_TEXT`, thêm `TROPERO_TREE`, `TROPERO_WHAT`, `TROPERO_NEXT` | Một nơi xem cho mọi thứ cần người; chưa có người dùng nào nên đổi tên bây giờ là rẻ nhất | Thêm lại lệnh `questions` như một tên khác của `inbox --all` |
 | 26 | **D44–D46** (từ đợt trước): cây là cây của một Lead; `tropero call` chỉ gọi thay tool của chủ; lời gõ ở dòng lệnh vào bản ghi lời của cây kèm nhãn | Xem bảng quyết định trong ROADMAP | Từng quyết định ghi cách đảo ở cột lý do |
 | 27 | **D49**: playbook nằm trong room, nên agent Claude nào không bị giới hạn tool cũng thấy ba dòng mô tả playbook, kể cả agent không giao việc được; Lead `orchestrate` không có nhóm `web` | Giữ "bỏ trống `capabilities` là mọi nhóm" và không chặn skill của chính chủ đặt trong room; tra cứu web là việc Lead giao được | Bỏ `skills` khỏi bộ tool của agent không giao việc trong `planLaunch`; thêm `web` vào `ORCHESTRATE_CAPABILITIES` |
+| 28 | **D50**: lệnh đổi phiên là `tropero renew <lead>`, không phải `tropero lead renew` như bản thiết kế đầu | `tropero lead` nhận lời mở đầu là các từ không cờ, nên `lead renew …` nhập nhằng | Thêm nhánh `renew` vào lệnh `lead` trong `main.ts` |
+| 29 | **D50**: lúc đổi phiên, phiên cũ bị **ngắt lượt đang chạy** để viết ghi chú bàn giao (chờ tối đa 2 phút); phiên mới được dặn **làm tiếp** việc của người từ chỗ sổ cái cho thấy, không dừng lại chờ lệnh | Lượt đang chạy của phiên cũ đằng nào cũng mất; người đổi phiên để làm tiếp, không phải để giải thích lại | `--no-note` bỏ ghi chú; đổi đoạn "What to do now" trong `handoffPrompt` nếu muốn phiên mới chờ lệnh |
+| 30 | **D50**: lời khuyên đổi phiên dùng chung ngưỡng `limits.retireContextTokens` (150k) với việc từ chối tiếp tục agent; Lead không được báo, chỉ người được báo qua `tropero inbox` và lệnh thông báo | Một nghĩa cho một con số; báo cho Lead là thêm một lượt mà nó không làm gì được | Thêm một khoá riêng cho Lead trong `OrchestratorLimits` |
 
 ## Nhật ký mốc
 

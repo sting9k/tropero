@@ -65,8 +65,9 @@ const LIMITS: LimitRow[] = [
   ["attachmentMaxBytes", "attachmentMaxBytes", "integer", "Size of one attached file"],
   ["attachmentInlineChars", "attachmentInlineChars", "integer", "Characters of an attached result copied into the assignment"],
   ["largeContextTokens", "largeContextTokens", "integer", "Context size at which the owner is advised to start a fresh agent"],
-  ["retireContextTokens", "retireContextTokens", "integer", "Context size above which a session cannot be continued"],
+  ["retireContextTokens", "retireContextTokens", "integer", "Context size above which an agent's session cannot be continued, and at which you are advised to renew a Lead"],
   ["compactionMinTokens", "compactionMinTokens", "integer", "Smallest context whose halving counts as a compaction"],
+  ["renewNoteWaitSeconds", "renewNoteWaitMs", "seconds", 'How long "tropero renew" waits for the earlier session to write its handoff note'],
   // Dưới một phút thì bước cộng dồn có thể ngắn hơn chu kỳ quét, và trần thời gian sẽ đếm thiếu.
   ["activeStepMaxSeconds", "activeStepMaxMs", "seconds", "Longest gap between two checks of an agent that counts as work; a longer one (the machine asleep) counts as this much", null, 60],
 ];

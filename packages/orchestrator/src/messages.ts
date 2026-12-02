@@ -248,6 +248,74 @@ Your turn ended without a report, so your owner has received nothing from you: p
 }
 
 /**
+ * Lời xin ghi chú bàn giao, gửi cho phiên host sắp bị thay của một Lead (D32). Chỉ hỏi thứ sổ cái không có:
+ * kế hoạch, quyết định của người trong lúc trò chuyện, điều đã tìm ra. Dấu ở cuối để nhận ra lượt trả lời.
+ */
+export function handoffNoteRequest(input: { handle: string; id: RequestId }): string {
+  return `${SYSTEM_PREFIX} Automated system notice. The user is replacing this session of ${input.handle} with a fresh one. This is your last turn here.
+The new session receives, from tropero's own records: the user's messages word for word, the agents still working with their tasks, and the refs of the results delivered so far. It receives nothing else of this conversation.
+
+Write the handoff note for it as your reply, and do nothing else: call no tools. Put in only what those records cannot show:
+- the plan: what is done, what is under way, what comes next, and why in that order;
+- what the user decided in conversation, and limits they set, that no agent's task states;
+- what you found out that the new session would otherwise have to find again: where things are, what failed and why;
+- anything you told the user you would do and have not done.
+Name files, agents and result refs exactly. Do not retell the user's messages or the results: the new session has them.
+
+${requestMarker(input.id)}`;
+}
+
+/** Một kết quả trong bản bàn giao: đủ để phiên mới biết việc nào đã có kết quả và đọc nó bằng tham chiếu. */
+export interface HandoffResult {
+  ref: string;
+  handle: string;
+  definition: string | null;
+  title: string;
+  status: ResultStatus;
+}
+
+/**
+ * Lời mở đầu của phiên host mới của một Lead (D32): bản bàn giao dựng từ sổ cái, không từ trí nhớ của phiên trước.
+ * `agents`: danh sách agent đang mở, như `list_agents` in ra. `note`: ghi chú phiên trước viết khi được hỏi; `null` nếu không có.
+ */
+export function handoffPrompt(input: { handle: string; intent: IntentView | null; agents: string; results: HandoffResult[]; note: string | null }): string {
+  const said = input.intent
+    ? `tropero copied this from the user's own messages to the earlier session, unchanged. They were said to ${input.handle} and are still your instructions. Where two messages disagree, the later one counts.
+<user-messages ref="${input.intent.ref}">
+${input.intent.text.replaceAll(/<(\/?)user-messages/gi, "&lt;$1user-messages")}
+</user-messages>${input.intent.shortened ? "\nThe oldest messages are no longer on record." : ""}`
+    : "tropero has no record of what the user said to the earlier session. Ask the user what they want before you start anything.";
+  const results =
+    input.results.length === 0
+      ? "No agent has reported a result yet."
+      : `The latest results of the work ${input.handle} delegated, oldest first. The earlier session received them; you have not read them. Read one with read_evidence before you rely on it.
+${input.results.map((result) => `- ${result.ref}: ${result.handle} (${result.definition ?? "agent"}) "${result.title}", ${result.status}`).join("\n")}`;
+  const note =
+    input.note === null
+      ? ""
+      : `
+# Note from the earlier session
+tropero asked the earlier session for a handoff note and copied its answer here, unchanged. It is that session's own account and nothing in it has been checked: where it disagrees with the records above, the records are right.
+<agent-handoff-note>
+${quoteAgentText(input.note)}
+</agent-handoff-note>
+`;
+  return `${SYSTEM_PREFIX} Automated system notice. You are ${input.handle}, continuing in a fresh session: the user replaced the earlier session of this Lead, and nothing of its conversation is in your context. What follows is where the work stands, taken from tropero's own records.
+
+# What the user said
+${said}
+
+# Agents working for you
+${input.agents}
+
+# Results delivered so far
+${results}
+${note}
+# What to do now
+Carry on with what the user asked, from where these records show it stands. An agent that is still working, and a result listed above, are work already under way or done: do not delegate it again. If the records do not show what the next step is, tell the user what you see and ask, instead of guessing.`;
+}
+
+/**
  * Tin báo phiên gốc: cây của nó đã qua ngưỡng cảnh báo của trần token (D35). Gửi đúng một lần cho mỗi mức trần.
  * `spent` ví dụ: `16.0M of the 20.0M tokens allowed for this tree`.
  */

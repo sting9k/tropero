@@ -18,6 +18,8 @@ Commands:
   stats [<session>] [--json]           Show what each tree used (turns, tokens), agents that have finished included
   intent <session>                     Print the user's words as the agents in that session's tree receive them
   call <session> <tool> [json]         Call one of a session's tools in its place, for example to delegate or steer; the session is told
+  renew <lead> [--mode <flexible|orchestrate>] [--no-note]
+                                       Move a Lead to a fresh session that starts from tropero's records; its agents keep working
   stop <session> [reason...]           Stop an agent and every agent it started; with a Lead's name, stop all of its agents
   inbox [--all] [--json]               List what is waiting for you, each with the command to deal with it; --all adds what is still with the agents' owners
   answer <agent> <text...>             Answer an agent's question yourself, in place of its owner
@@ -236,6 +238,29 @@ async function lead(args: Parsed, io: CliIo): Promise<number> {
   return 0;
 }
 
+/** `tropero renew lead-1`: chuyển một Lead sang phiên host mới, mở đầu bằng bản bàn giao dựng từ sổ cái (D32, D50). */
+async function renew(args: Parsed, io: CliIo): Promise<number> {
+  const { controlRequest } = await import("./daemon.ts");
+  const session = args.positional[1];
+  if (!session) throw new Error("renew needs a Lead, for example: tropero renew lead-1");
+  const mode = args.flags.get("mode");
+  const report = await controlRequest<import("@tropero/orchestrator").RenewReport>(troperoHome(), "POST", "renew", {
+    session,
+    ...(mode !== undefined ? { mode } : {}),
+    ...(args.flags.has("no-note") ? { note: false } : {}),
+  });
+  io.out(`${report.handle} continues in a fresh session on ${report.provider} (${report.mode}); this is its session ${report.generation}.`);
+  const working = report.agents === 0 ? "no agent is working for it" : `${report.agents} agent${report.agents === 1 ? " is" : "s are"} still working for it`;
+  io.out(`It starts from tropero's records: your messages, its agents (${working}) and the latest results.`);
+  io.out(report.note ? "The earlier session wrote a handoff note, passed on as its own account." : `There is no handoff note from the earlier session: ${report.noteMissing}.`);
+  io.out(`Paseo agent: ${report.hostSessionId} (replaces ${report.replaced}, which is stopped)`);
+  io.out(`Talk to it in the Paseo app, or run: paseo attach ${report.hostSessionId}`);
+  return 0;
+}
+
+/** Ví dụ `lead-1 (orchestrate, session 2)`: phiên gốc của một cây, chế độ của nó, và phiên host thứ mấy nếu đã đổi phiên. */
+const treeTitle = (tree: import("@tropero/orchestrator").TreeView) => `${tree.root}${tree.mode ? ` (${tree.mode}${tree.generation > 1 ? `, session ${tree.generation}` : ""})` : ""}`;
+
 async function status(args: Parsed, io: CliIo): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
   const report = await controlRequest<import("./daemon.ts").StatusReport>(troperoHome(), "GET", "status");
@@ -252,7 +277,7 @@ async function status(args: Parsed, io: CliIo): Promise<number> {
   if (others > 0) io.out(`${others} open question(s) or alert(s) are with the agents' owners${yours.length > 0 ? "" : ': "tropero inbox --all" shows them'}`);
   for (const tree of report.trees) {
     io.out("");
-    io.out(`${tree.root}${tree.mode ? ` (${tree.mode})` : ""} in ${tree.cwd}: ${used(tree.total)} so far${limitNote(tree.root, tree.budget)}`);
+    io.out(`${treeTitle(tree)} in ${tree.cwd}: ${used(tree.total)} so far${limitNote(tree.root, tree.budget)}`);
     io.out(
       table([
         ["SESSION", "STATE", "FOR", "TASK", "USED", "MAY CHANGE", "MODEL", "NOTE"],
@@ -337,7 +362,7 @@ async function stats(args: Parsed, io: CliIo): Promise<number> {
   if (trees.length === 0) io.out('No tree is open. Name a session to see a finished one: "tropero stats lead-1".');
   for (const [index, tree] of trees.entries()) {
     if (index > 0) io.out("");
-    io.out(`${tree.root}${tree.mode ? ` (${tree.mode})` : ""} in ${tree.cwd}`);
+    io.out(`${treeTitle(tree)} in ${tree.cwd}`);
     io.out(
       table([
         ["SESSION", "STATE", "TURNS", "TOKENS", "CACHE READ", "TOOLS/TURN", "MODEL", "DEFINITION"],
@@ -415,7 +440,8 @@ async function inbox(args: Parsed, io: CliIo): Promise<number> {
     return 0;
   }
   for (const [index, item] of shown.entries()) {
-    const about = [item.kind === "alert" || item.kind === "budget" ? `${item.kind}: ${item.subject ?? item.kind}` : item.kind, item.kind === "budget" ? "" : age(item.waitingMs), item.session === item.tree ? "" : `tree ${item.tree}`]
+    // Chỉ câu hỏi và cảnh báo có một quãng chờ đáng nêu; mục của cả cây thì không.
+    const about = [item.subject ? `${item.kind}: ${item.subject}` : item.kind, item.kind === "question" || item.kind === "alert" ? age(item.waitingMs) : "", item.session === item.tree ? "" : `tree ${item.tree}`]
       .filter(Boolean)
       .join(", ");
     io.out(`${index + 1}. ${item.needsYou ? "" : "(not yours yet) "}${item.what} (${about})`);
@@ -558,6 +584,8 @@ export function run(argv: string[], io: CliIo): number | Promise<number> {
         return inbox(args, io).catch(fail);
       case "budget":
         return budget(args, io).catch(fail);
+      case "renew":
+        return renew(args, io).catch(fail);
       case "answer":
         return answer(args, io).catch(fail);
       case "lead":

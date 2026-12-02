@@ -146,6 +146,45 @@ describe("tropero daemon", () => {
     }
   });
 
+  it("tells the user when a lead's session has grown too large, and renews the lead from the CLI", async () => {
+    const s = await sandbox();
+    try {
+      await s.start();
+      await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
+      s.host.simulateContext(asHostSessionId("fake_1"), 160_000);
+      assert.ok(s.log.includes("needs you: The session of lead-1 has grown very large: lead-1 holds 150k tokens of context or more. A session this large tends to lose track of what it was told early on, and every turn of it costs more. (next: tropero renew lead-1)"));
+      assert.match((await s.cli("inbox")).out, /^1\. The session of lead-1 has grown very large \(renew\)\n {3}lead-1 holds 150k tokens of context or more\. .*\n {3}So far: Nothing, and lead-1 was not told: .*\n {3}Next: {3}tropero renew lead-1\n$/);
+
+      const renewed = await s.cli("renew", "lead-1", "--no-note");
+      assert.equal(renewed.code, 0, renewed.err);
+      assert.equal(
+        renewed.out,
+        [
+          "lead-1 continues in a fresh session on fake/model (flexible); this is its session 2.",
+          "It starts from tropero's records: your messages, its agents (no agent is working for it) and the latest results.",
+          "There is no handoff note from the earlier session: not asked for.",
+          "Paseo agent: fake_2 (replaces fake_1, which is stopped)",
+          "Talk to it in the Paseo app, or run: paseo attach fake_2",
+        ].join("\n"),
+      );
+      assert.ok(s.log.includes("lead lead-1 renewed on fake/model in flexible mode (fake_2 replaces fake_1; handoff note: no, not asked for)"));
+      assert.equal((await s.cli("inbox")).out, "Nothing is waiting for you, and no question or alert is open.");
+
+      // Phiên cũ còn chạy thì được hỏi một ghi chú; chế độ đổi được trong cùng lần đổi phiên.
+      const again = await s.cli("renew", "lead-1", "--mode", "orchestrate");
+      assert.match(again.out, /^lead-1 continues in a fresh session on fake\/model \(orchestrate\); this is its session 3\.\n.*\nThe earlier session wrote a handoff note, passed on as its own account\.\nPaseo agent: fake_\d+ \(replaces fake_2, which is stopped\)\n/);
+      assert.match((await s.cli("status")).out, /\nlead-1 \(orchestrate, session 3\) in /);
+      assert.match((await s.cli("stats", "lead-1")).out, /^lead-1 \(orchestrate, session 3\) in /);
+
+      assert.equal((await s.cli("renew")).err, "error: renew needs a Lead, for example: tropero renew lead-1");
+      assert.equal((await s.cli("renew", "lead-7")).err, 'error: No Lead is called "lead-7".\nOnly a Lead can be renewed. Run "tropero status" to see the Leads.');
+      assert.equal((await s.cli("renew", "lead-1", "--mode", "solo")).err, 'error: Unknown Lead mode "solo".\nUse one of: flexible, orchestrate.');
+      assert.deepEqual(s.log.filter((line) => line.startsWith("error")), []);
+    } finally {
+      await s.cleanup();
+    }
+  });
+
   it("lets an agent ask its owner over MCP, shows it as blocked, and resumes it on the answer", async () => {
     const s = await sandbox();
     try {
