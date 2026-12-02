@@ -101,6 +101,36 @@ export interface SessionRow {
   /** Tổng token và tổng cache đọc gần nhất host báo cho cả phiên; chỉ dùng với provider báo tổng phiên. */
   usageMark: number;
   cacheMark: number;
+  /** Cây chứa phiên này: id của phiên gốc. Phiên gốc trỏ vào chính nó. */
+  treeId: SessionId;
+  /** Lượt và token (vào cộng ra; cache đọc riêng) của cả đời phiên, kể cả phiên gốc. */
+  turns: number;
+  tokens: number;
+  cacheTokens: number;
+  /** Chế độ của phiên gốc; `null` với agent. */
+  mode: LeadMode | null;
+  /** Lúc người được khuyên mở phiên kế nhiệm cho phiên gốc này. */
+  renewAdvisedAt: number | null;
+  /** Dấu băm của cấu hình phiên lúc mở; `null` với phiên mở trước bản 9. Model thực chạy nằm ở `provider`. */
+  definitionHash: string | null;
+}
+
+/** `flexible`: Lead tự làm được việc nhỏ. `orchestrate`: Lead chỉ đọc và giao việc. */
+export type LeadMode = "flexible" | "orchestrate";
+
+/** Bộ đếm hành vi của một cây, ví dụ số lần agent phải được nhắc báo cáo. */
+export type TreeCounter = "nudges" | "rejections" | "alerts" | "budgetStops" | "reanchors";
+
+/** Tổng của một cây: mọi phiên từng thuộc về nó, kể cả phiên gốc và các agent đã đóng. */
+export interface TreeRow extends Record<TreeCounter, number> {
+  id: SessionId;
+  turns: number;
+  tokens: number;
+  cacheTokens: number;
+  /** Token người cho thêm vào trần của cây. */
+  tokensAdded: number;
+  warnedAt: number | null;
+  stoppedAt: number | null;
 }
 
 /** Một thứ đính kèm lần giao việc. `target`: đường dẫn tuyệt đối của file, hoặc id của kết quả. */
@@ -119,6 +149,8 @@ export interface NewSession {
   kind?: SessionKind;
   definition?: string | null;
   cwd: string;
+  mode?: LeadMode | null;
+  definitionHash?: string | null;
 }
 
 export interface OutboxRow {
@@ -217,8 +249,9 @@ export interface ResultRow {
  * - `escalation`: báo cho cấp trên của chủ rằng một câu hỏi chưa được trả lời.
  * - `answered`: báo cho chủ rằng người dùng đã trả lời thay.
  * - `alert`: cảnh báo do tropero viết về một agent. `open` thì đi theo thang như câu hỏi; `posted` thì chỉ báo một lần.
+ * - `operator`: báo cho chủ một việc người đã làm thay nó từ dòng lệnh.
  */
-export type NoticeKind = "question" | "note" | "escalation" | "answered" | "alert";
+export type NoticeKind = "question" | "note" | "escalation" | "answered" | "alert" | "operator";
 /** Câu hỏi: `open` → `answered` hoặc `canceled`. Cảnh báo: `open` → `canceled`, hoặc `posted`. Các loại khác luôn là `posted`. */
 export type NoticeState = "open" | "answered" | "canceled" | "posted";
 
@@ -283,8 +316,10 @@ export interface OperationRow {
 type Row = Record<string, unknown>;
 
 const SESSION_COLUMNS =
-  "id, host, host_session_id, provider, role, kind, definition, cwd, created_at, closed_at, observed_status, observed_at, turn_state, attention, attention_note, attention_at, handle, generation, usage_mark, cache_mark";
+  "id, host, host_session_id, provider, role, kind, definition, cwd, created_at, closed_at, observed_status, observed_at, turn_state, attention, attention_note, attention_at, handle, generation, usage_mark, cache_mark, tree_id, turns, tokens, cache_tokens, mode, renew_advised_at, definition_hash";
 const REQUEST_COLUMNS = "id, kind, owner_id, target_id, title, body, state, created_at, settled_at, report_mode, ticket, report, report_at, nudges, brief, intent_id, turns, tokens, cache_tokens, task_at, active_ms, active_at";
+const TREE_COLUMNS = "id, turns, tokens, cache_tokens, tokens_added, warned_at, stopped_at, nudges, rejections, alerts, budget_stops, reanchors";
+const TREE_COUNTER_COLUMNS: Record<TreeCounter, string> = { nudges: "nudges", rejections: "rejections", alerts: "alerts", budgetStops: "budget_stops", reanchors: "reanchors" };
 const RESULT_COLUMNS = "id, request_id, session_id, result_index, status, body, detail, message_id, inline, created_at, context_tokens, reason, claims";
 const NOTICE_COLUMNS =
   "id, kind, session_id, owner_id, request_id, body, state, answer, message_id, created_at, closed_at, reminders, reminded_at, escalations, escalated_at, human_at, answered_by, subject, ref";
@@ -312,6 +347,31 @@ function toSession(row: Row): SessionRow {
     generation: row.generation as number,
     usageMark: row.usage_mark as number,
     cacheMark: row.cache_mark as number,
+    treeId: asSessionId((row.tree_id as string | null) ?? (row.id as string)),
+    turns: row.turns as number,
+    tokens: row.tokens as number,
+    cacheTokens: row.cache_tokens as number,
+    mode: (row.mode as LeadMode | null) ?? null,
+    renewAdvisedAt: (row.renew_advised_at as number | null) ?? null,
+    definitionHash: (row.definition_hash as string | null) ?? null,
+  };
+}
+
+function toTree(id: SessionId, row: Row | undefined): TreeRow {
+  const count = (column: string) => (row?.[column] as number | undefined) ?? 0;
+  return {
+    id,
+    turns: count("turns"),
+    tokens: count("tokens"),
+    cacheTokens: count("cache_tokens"),
+    tokensAdded: count("tokens_added"),
+    warnedAt: (row?.warned_at as number | null | undefined) ?? null,
+    stoppedAt: (row?.stopped_at as number | null | undefined) ?? null,
+    nudges: count("nudges"),
+    rejections: count("rejections"),
+    alerts: count("alerts"),
+    budgetStops: count("budget_stops"),
+    reanchors: count("reanchors"),
   };
 }
 
@@ -484,7 +544,7 @@ export class Ledger {
   insertSession(input: NewSession): SessionRow {
     const id = input.id ?? newSessionId();
     this.run(
-      "INSERT INTO sessions (id, host, host_session_id, provider, role, kind, definition, cwd, created_at, handle) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO sessions (id, host, host_session_id, provider, role, kind, definition, cwd, created_at, handle, tree_id, mode, definition_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       id,
       input.host,
       input.hostSessionId,
@@ -495,6 +555,9 @@ export class Ledger {
       input.cwd,
       this.clock.now(),
       input.handle ?? null,
+      id,
+      input.mode ?? null,
+      input.definitionHash ?? null,
     );
     return this.requireSession(id, "ledger.insertSession");
   }
@@ -586,9 +649,12 @@ export class Ledger {
 
   // --- Quan hệ sở hữu ---
 
-  /** Mỗi phiên con có đúng một chủ; thêm chủ thứ hai sẽ ném lỗi. */
+  /** Mỗi phiên con có đúng một chủ; thêm chủ thứ hai sẽ ném lỗi. Agent vào cây của chủ; vai khác vẫn là gốc của cây riêng. */
   addOwnership(ownerId: SessionId, childId: SessionId): void {
-    this.run("INSERT INTO ownership_edges (child_id, owner_id, created_at) VALUES (?, ?, ?)", childId, ownerId, this.clock.now());
+    this.transaction(() => {
+      this.run("INSERT INTO ownership_edges (child_id, owner_id, created_at) VALUES (?, ?, ?)", childId, ownerId, this.clock.now());
+      this.run("UPDATE sessions SET tree_id = (SELECT tree_id FROM sessions WHERE id = ?) WHERE id = ? AND role = 'agent'", ownerId, childId);
+    });
   }
 
   ownerOf(childId: SessionId): SessionId | null {
@@ -740,15 +806,68 @@ export class Ledger {
     return (this.get("SELECT COUNT(*) AS n FROM requests WHERE owner_id = ? AND created_at >= ?", ownerId, since)?.n as number | undefined) ?? 0;
   }
 
-  /** Cộng lượt và token vào một nhiệm vụ. Nhận cả nhiệm vụ đã có kết quả: có host báo usage sau khi lượt cuối đã xong. */
-  addUsage(id: RequestId, usage: { turns?: number; tokens?: number; cacheTokens?: number }): void {
+  /**
+   * Cộng lượt và token vào một phiên, vào cây của nó, và vào nhiệm vụ nó đang làm nếu có (phiên gốc thì không có).
+   * Nhận cả nhiệm vụ đã có kết quả: có host báo usage sau khi lượt cuối đã xong.
+   */
+  addUsage(sessionId: SessionId, requestId: RequestId | null, usage: { turns?: number; tokens?: number; cacheTokens?: number }): void {
+    const amounts = [usage.turns ?? 0, usage.tokens ?? 0, usage.cacheTokens ?? 0];
+    if (amounts.every((amount) => amount === 0)) return;
+    this.transaction(() => {
+      if (requestId) this.run("UPDATE requests SET turns = turns + ?, tokens = tokens + ?, cache_tokens = cache_tokens + ? WHERE id = ?", ...amounts, requestId);
+      this.run("UPDATE sessions SET turns = turns + ?, tokens = tokens + ?, cache_tokens = cache_tokens + ? WHERE id = ?", ...amounts, sessionId);
+      this.run(
+        "INSERT INTO trees (id, turns, tokens, cache_tokens) SELECT tree_id, ?, ?, ? FROM sessions WHERE id = ? " +
+          "ON CONFLICT(id) DO UPDATE SET turns = turns + excluded.turns, tokens = tokens + excluded.tokens, cache_tokens = cache_tokens + excluded.cache_tokens",
+        ...amounts,
+        sessionId,
+      );
+    });
+  }
+
+  // --- Cây ---
+
+  /** Tổng của một cây; cây chưa dùng gì thì mọi số là 0. */
+  getTree(id: SessionId): TreeRow {
+    return toTree(id, this.get(`SELECT ${TREE_COLUMNS} FROM trees WHERE id = ?`, id));
+  }
+
+  /** Mọi phiên từng thuộc một cây, kể cả đã đóng, cũ trước. */
+  sessionsOfTree(id: SessionId): SessionRow[] {
+    return this.all(`SELECT ${SESSION_COLUMNS} FROM sessions WHERE tree_id = ? ORDER BY created_at, rowid`, id).map(toSession);
+  }
+
+  /** Các cây đang bị dừng vì chạm trần token, cũ trước. */
+  stoppedTrees(): TreeRow[] {
+    return this.all(`SELECT ${TREE_COLUMNS} FROM trees WHERE stopped_at IS NOT NULL ORDER BY stopped_at, rowid`).map((row) => toTree(asSessionId(row.id as string), row));
+  }
+
+  countTree(id: SessionId, counter: TreeCounter, by = 1): void {
+    const column = TREE_COUNTER_COLUMNS[counter];
+    this.run(`INSERT INTO trees (id, ${column}) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET ${column} = ${column} + excluded.${column}`, id, by);
+  }
+
+  /** Tổng các bộ đếm hành vi của mọi cây. */
+  treeTotals(): Record<TreeCounter, number> {
+    const sums = Object.entries(TREE_COUNTER_COLUMNS).map(([counter, column]) => `COALESCE(SUM(${column}), 0) AS ${counter}`);
+    return this.get(`SELECT ${sums.join(", ")} FROM trees`) as Record<TreeCounter, number>;
+  }
+
+  /** Ghi lúc cây được báo gần chạm trần (`warned`) hoặc bị dừng vì chạm trần (`stopped`). `false`: đã ghi từ trước. */
+  markTree(id: SessionId, what: "warned" | "stopped"): boolean {
+    const column = what === "warned" ? "warned_at" : "stopped_at";
+    this.run("INSERT INTO trees (id) VALUES (?) ON CONFLICT(id) DO NOTHING", id);
+    return this.run(`UPDATE trees SET ${column} = ? WHERE id = ? AND ${column} IS NULL`, this.clock.now(), id) === 1;
+  }
+
+  /** Người cho cây thêm token: trần nới ra, và cây lại được báo, được dừng ở mức mới. */
+  addTreeTokens(id: SessionId, tokens: number): TreeRow {
     this.run(
-      "UPDATE requests SET turns = turns + ?, tokens = tokens + ?, cache_tokens = cache_tokens + ? WHERE id = ?",
-      usage.turns ?? 0,
-      usage.tokens ?? 0,
-      usage.cacheTokens ?? 0,
+      "INSERT INTO trees (id, tokens_added) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET tokens_added = tokens_added + excluded.tokens_added, warned_at = NULL, stopped_at = NULL",
       id,
+      tokens,
     );
+    return this.getTree(id);
   }
 
   /** Ghi tổng host vừa báo cho cả phiên. */
@@ -1327,6 +1446,17 @@ export class Ledger {
       "SELECT r.message_id FROM receipts r JOIN outbox o ON o.id = r.message_id WHERE o.state <> 'confirmed'",
     )) {
       problems.push(`receipt ${String(row.message_id)} points to an unconfirmed message`);
+    }
+    for (const row of this.all(
+      "SELECT c.id FROM ownership_edges e JOIN sessions c ON c.id = e.child_id JOIN sessions o ON o.id = e.owner_id WHERE c.tree_id <> CASE WHEN c.role = 'agent' THEN o.tree_id ELSE c.id END",
+    )) {
+      problems.push(`session ${String(row.id)} is in the wrong tree`);
+    }
+    for (const row of this.all(
+      "SELECT s.tree_id AS id FROM sessions s LEFT JOIN trees t ON t.id = s.tree_id GROUP BY s.tree_id " +
+        "HAVING SUM(s.turns) <> COALESCE(MAX(t.turns), 0) OR SUM(s.tokens) <> COALESCE(MAX(t.tokens), 0) OR SUM(s.cache_tokens) <> COALESCE(MAX(t.cache_tokens), 0)",
+    )) {
+      problems.push(`the totals of tree ${String(row.id)} differ from the sum of its sessions`);
     }
     return problems;
   }

@@ -311,9 +311,9 @@ export interface ResultView {
   gaps: string | null;
 }
 
-/** Một mục gửi lên một phiên cấp trên: câu hỏi, ghi chú, cảnh báo, lời báo leo thang, hoặc lời báo người dùng đã trả lời thay. */
+/** Một mục gửi lên một phiên cấp trên: câu hỏi, ghi chú, cảnh báo, lời báo leo thang, hoặc lời báo một việc người dùng đã làm thay. */
 export interface NoticeView {
-  kind: "question" | "note" | "escalation" | "answered" | "alert";
+  kind: "question" | "note" | "escalation" | "answered" | "alert" | "operator";
   handle: string;
   definition: string | null;
   title: string;
@@ -401,11 +401,13 @@ export function formatUpdates(notices: NoticeView[], results: ResultView[], cont
   const alerts = notices.filter((notice) => notice.kind === "alert");
   const escalations = notices.filter((notice) => notice.kind === "escalation");
   const answered = notices.filter((notice) => notice.kind === "answered");
+  const operated = notices.filter((notice) => notice.kind === "operator");
   const counts = [
     questions.length > 0 ? plural(questions.length, "question", "questions") : "",
     reminders.length > 0 ? plural(reminders.length, "reminder of an unanswered question", "reminders of unanswered questions") : "",
     escalations.length > 0 ? plural(escalations.length, "escalation", "escalations") : "",
     answered.length > 0 ? plural(answered.length, "answer given by the user", "answers given by the user") : "",
+    operated.length > 0 ? plural(operated.length, "action taken by the user", "actions taken by the user") : "",
     alerts.length > 0 ? plural(alerts.length, "alert", "alerts") : "",
     notes.length > 0 ? plural(notes.length, "note", "notes") : "",
     results.length > 0 ? plural(results.length, "result", "results") : "",
@@ -431,6 +433,7 @@ export function formatUpdates(notices: NoticeView[], results: ResultView[], cont
     ...reminders.map((notice) => block("agent-question", notice, `${waited(notice)} reminder="${notice.reminders}"`)),
     ...escalations.map((notice) => block("agent-escalation", notice, `${waited(notice)}${about(notice)} unanswered-by="${notice.owner ?? ""}" your-agent="${notice.via ?? ""}"`)),
     ...answered.map((notice) => block("user-answered", notice)),
+    ...operated.map((notice) => block("user-action", notice)),
     ...alerts.map((notice) => block("tropero-alert", notice, `${about(notice)}${notice.reminders ? `${waited(notice)} reminder="${notice.reminders}"` : ""}`)),
     ...notes.map((notice) => block("agent-note", notice)),
   ];
@@ -462,6 +465,9 @@ export function formatUpdates(notices: NoticeView[], results: ResultView[], cont
   }
   if (answered.length > 0) {
     footer.push("The user answered those questions themselves; the agents have the answers and are working again. Do not answer them again.");
+  }
+  if (operated.length > 0) {
+    footer.push("The user took those actions from the command line, in your place. They are done: do not repeat or undo them, and plan from the state they leave.");
   }
   if (alerts.length > 0) {
     footer.push(

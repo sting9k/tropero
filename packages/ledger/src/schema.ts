@@ -353,4 +353,80 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE requests ADD COLUMN active_ms INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE requests ADD COLUMN active_at INTEGER;
   `,
+  // 9: mức dùng theo phiên và theo cây, chế độ của Lead, việc người làm từ dòng lệnh (G7).
+  `
+  -- Cây của một phiên là phiên gốc mà nó phục vụ. Chỉ agent thừa kế cây của chủ; mọi vai khác là gốc của cây riêng.
+  ALTER TABLE sessions ADD COLUMN tree_id TEXT;
+  WITH RECURSIVE up(id, root) AS (
+    SELECT s.id, s.id FROM sessions s WHERE s.role <> 'agent' OR s.id NOT IN (SELECT child_id FROM ownership_edges)
+    UNION ALL
+    SELECT e.child_id, up.root FROM ownership_edges e JOIN up ON e.owner_id = up.id JOIN sessions c ON c.id = e.child_id WHERE c.role = 'agent'
+  )
+  UPDATE sessions SET tree_id = (SELECT root FROM up WHERE up.id = sessions.id);
+  UPDATE sessions SET tree_id = id WHERE tree_id IS NULL;
+  CREATE INDEX sessions_by_tree ON sessions(tree_id, created_at);
+  -- Lượt và token của cả đời một phiên, kể cả phiên gốc. Bộ đếm trên requests là của một nhiệm vụ và về 0 khi đổi việc.
+  ALTER TABLE sessions ADD COLUMN turns INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE sessions ADD COLUMN tokens INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE sessions ADD COLUMN cache_tokens INTEGER NOT NULL DEFAULT 0;
+  UPDATE sessions SET
+    turns = (SELECT COALESCE(SUM(turns), 0) FROM requests WHERE target_id = sessions.id),
+    tokens = (SELECT COALESCE(SUM(tokens), 0) FROM requests WHERE target_id = sessions.id),
+    cache_tokens = (SELECT COALESCE(SUM(cache_tokens), 0) FROM requests WHERE target_id = sessions.id);
+  -- Chế độ của phiên gốc: 'flexible' hoặc 'orchestrate'. NULL với agent.
+  ALTER TABLE sessions ADD COLUMN mode TEXT;
+  -- Lúc người được khuyên mở phiên kế nhiệm cho phiên gốc này vì context của nó đã lớn. Về NULL khi đã đổi phiên.
+  ALTER TABLE sessions ADD COLUMN renew_advised_at INTEGER;
+  -- Tổng của một cây, cộng trong cùng giao dịch với bộ đếm của phiên: trần của cây được xét ở mọi lượt, không quét lại cây.
+  CREATE TABLE trees (
+    id            TEXT PRIMARY KEY REFERENCES sessions(id),
+    turns         INTEGER NOT NULL DEFAULT 0,
+    tokens        INTEGER NOT NULL DEFAULT 0,
+    cache_tokens  INTEGER NOT NULL DEFAULT 0,
+    -- Token người cho thêm; trần của cây là trần trong cấu hình cộng số này.
+    tokens_added  INTEGER NOT NULL DEFAULT 0,
+    -- Lúc báo cây gần chạm trần, và lúc cây bị dừng vì chạm trần. Người nới trần thì cả hai về NULL.
+    warned_at     INTEGER,
+    stopped_at    INTEGER,
+    -- Bộ đếm hành vi: lần nhắc báo cáo, báo cáo bị từ chối, cảnh báo, lần dừng vì trần, lần gửi lại lời giao.
+    nudges        INTEGER NOT NULL DEFAULT 0,
+    rejections    INTEGER NOT NULL DEFAULT 0,
+    alerts        INTEGER NOT NULL DEFAULT 0,
+    budget_stops  INTEGER NOT NULL DEFAULT 0,
+    reanchors     INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
+  INSERT INTO trees (id, turns, tokens, cache_tokens)
+    SELECT tree_id, SUM(turns), SUM(tokens), SUM(cache_tokens) FROM sessions GROUP BY tree_id;
+  -- Dấu băm của cấu hình phiên lúc mở (system prompt, nhóm tool, tool của tropero): để so "định nghĩa cũ và mới" bằng số.
+  ALTER TABLE sessions ADD COLUMN definition_hash TEXT;
+  -- Thêm loại 'operator': báo cho chủ một việc người đã làm thay nó từ dòng lệnh.
+  CREATE TABLE notices_v4 (
+    id           TEXT PRIMARY KEY,
+    kind         TEXT NOT NULL CHECK (kind IN ('question', 'note', 'escalation', 'answered', 'alert', 'operator')),
+    session_id   TEXT NOT NULL REFERENCES sessions(id),
+    owner_id     TEXT NOT NULL REFERENCES sessions(id),
+    request_id   TEXT NOT NULL REFERENCES requests(id),
+    body         TEXT NOT NULL,
+    state        TEXT NOT NULL CHECK (state IN ('open', 'answered', 'canceled', 'posted')),
+    answer       TEXT,
+    message_id   TEXT REFERENCES outbox(id),
+    created_at   INTEGER NOT NULL,
+    closed_at    INTEGER,
+    reminders    INTEGER NOT NULL DEFAULT 0,
+    reminded_at  INTEGER,
+    escalations  INTEGER NOT NULL DEFAULT 0,
+    escalated_at INTEGER,
+    human_at     INTEGER,
+    answered_by  TEXT CHECK (answered_by IN ('owner', 'human')),
+    subject      TEXT,
+    ref          TEXT
+  ) STRICT;
+  INSERT INTO notices_v4 SELECT id, kind, session_id, owner_id, request_id, body, state, answer, message_id, created_at, closed_at, reminders, reminded_at, escalations, escalated_at, human_at, answered_by, subject, ref FROM notices;
+  DROP TABLE notices;
+  ALTER TABLE notices_v4 RENAME TO notices;
+  CREATE INDEX notices_undelivered ON notices(owner_id, created_at) WHERE message_id IS NULL;
+  CREATE INDEX notices_open ON notices(session_id) WHERE state = 'open';
+  CREATE INDEX notices_by_request ON notices(request_id);
+  CREATE INDEX notices_by_ref ON notices(ref) WHERE ref IS NOT NULL;
+  `,
 ];

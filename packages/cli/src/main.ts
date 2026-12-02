@@ -14,7 +14,9 @@ Commands:
   config [--json]                      Show every setting, its value and where the value comes from
   config set <setting> <value>         Change a setting in config.json (applies when the daemon next starts)
   config unset <setting>               Remove a setting from config.json, back to its default
-  status [--json]                      Show the daemon and its sessions
+  status [--json]                      Show the daemon and every tree of agents: who is doing what, for how long, at what cost
+  stats [<session>] [--json]           Show what each tree used (turns, tokens), agents that have finished included
+  intent <session>                     Print the user's words as the agents in that session's tree receive them
   questions [--json]                   List the questions agents are waiting on
   answer <agent> <text...>             Answer an agent's question yourself, in place of its owner
   room [--json]                        Show the rooms: the agent configuration tropero's agents run with
@@ -248,14 +250,93 @@ async function status(args: Parsed, io: CliIo): Promise<number> {
         (waiting.length > 0 ? `; ${waiting.length} need you (${waiting.map((question) => question.agent).join(", ")}): run "tropero questions"` : ""),
     );
   }
-  if (report.sessions.length > 0) {
+  for (const tree of report.trees) {
     io.out("");
+    io.out(`${tree.root}${tree.mode ? ` (${tree.mode})` : ""} in ${tree.cwd}: ${used(tree.total)} so far`);
     io.out(
       table([
-        ["HANDLE", "ROLE", "DEFINITION", "PROVIDER", "OWNER", "STATE"],
-        ...report.sessions.map((s) => [s.handle ?? "-", s.role, s.definition ?? "-", s.provider, s.owner ?? "-", s.state]),
+        ["SESSION", "STATE", "FOR", "TASK", "USED", "MAY CHANGE", "MODEL", "NOTE"],
+        ...tree.nodes.map((node) => [
+          `${"  ".repeat(node.depth)}${node.handle}`,
+          node.state,
+          node.ageMs === null ? "-" : age(node.ageMs),
+          node.title ?? "-",
+          used(node),
+          node.writes ? node.writes.join(",") : "-",
+          node.provider,
+          [node.question === null ? "" : "has a question", ...node.alerts.map((subject) => `alert: ${subject}`)].filter(Boolean).join("; ") || "-",
+        ]),
       ]),
     );
+  }
+  return 0;
+}
+
+/** `1234` → `1.2k`, `2_500_000` → `2.5M`. */
+function tokens(count: number): string {
+  if (count < 1000) return String(count);
+  return count < 1_000_000 ? `${(count / 1000).toFixed(count < 10_000 ? 1 : 0)}k` : `${(count / 1_000_000).toFixed(1)}M`;
+}
+
+const used = (row: { turns: number; tokens: number }) => `${row.turns} turn${row.turns === 1 ? "" : "s"}, ${tokens(row.tokens)} tokens`;
+
+/** `tropero stats [lead-1]`: mức dùng của từng cây, kể cả agent đã xong; và các bộ đếm hành vi của cây. */
+async function stats(args: Parsed, io: CliIo): Promise<number> {
+  const { controlRequest } = await import("./daemon.ts");
+  const root = args.positional[1];
+  const { trees } = await controlRequest<{ trees: import("@tropero/orchestrator").TreeView[] }>(troperoHome(), "GET", `trees?closed=1${root ? `&root=${encodeURIComponent(root)}` : ""}`);
+  if (args.flags.has("json")) {
+    io.out(JSON.stringify(trees, null, 2));
+    return 0;
+  }
+  if (trees.length === 0) io.out('No tree is open. Name a session to see a finished one: "tropero stats lead-1".');
+  for (const [index, tree] of trees.entries()) {
+    if (index > 0) io.out("");
+    io.out(`${tree.root}${tree.mode ? ` (${tree.mode})` : ""} in ${tree.cwd}`);
+    io.out(
+      table([
+        ["SESSION", "STATE", "TURNS", "TOKENS", "CACHE READ", "TOOLS/TURN", "MODEL", "DEFINITION"],
+        ...tree.nodes.map((node) => [
+          `${"  ".repeat(node.depth)}${node.handle}`,
+          node.state,
+          String(node.turns),
+          tokens(node.tokens),
+          tokens(node.cacheTokens),
+          node.toolTokens === null ? "-" : tokens(node.toolTokens),
+          node.provider,
+          node.definitionHash ? `${node.definition ?? node.role}@${node.definitionHash}` : (node.definition ?? node.role),
+        ]),
+        ["total", "", String(tree.total.turns), tokens(tree.total.tokens), tokens(tree.total.cacheTokens), "", "", ""],
+      ]),
+    );
+    const counted = tree.counters;
+    io.out(
+      `Reminders to report: ${counted.nudges}. Reports refused: ${counted.rejections}. Alerts: ${counted.alerts}. Tasks stopped at a limit: ${counted.budgetStops}. Assignments sent again after a context compaction: ${counted.reanchors}.`,
+    );
+  }
+  if (trees.length > 0) {
+    io.out("");
+    io.out("TOKENS is input plus output; tokens read from cache are counted apart. TOOLS/TURN is the estimated size of tropero's tool descriptions, which the session carries on every turn.");
+  }
+  return 0;
+}
+
+/** `tropero intent lead-1`: lời của người, đúng như agent trong cây nhận. */
+async function intent(args: Parsed, io: CliIo): Promise<number> {
+  const { controlRequest } = await import("./daemon.ts");
+  const session = args.positional[1];
+  if (!session) throw new Error("intent needs a session, for example: tropero intent lead-1");
+  const { intent: view } = await controlRequest<{ intent: import("@tropero/orchestrator").IntentView | null }>(troperoHome(), "GET", `intent?session=${encodeURIComponent(session)}`);
+  if (!view) {
+    io.out(`No words of the user are on record for ${session}: nothing was said to its lead yet, or limits.intentMaxChars is 0.`);
+    return 0;
+  }
+  io.out(`What the user said to ${view.to}, as tropero copies it into every assignment in that tree (${view.ref}):`);
+  io.out("");
+  io.out(view.text);
+  if (view.shortened) {
+    io.out("");
+    io.out(`This is the part that fits in an assignment. Agents read the rest with read_evidence on ${view.ref}.`);
   }
   return 0;
 }
@@ -388,6 +469,10 @@ export function run(argv: string[], io: CliIo): number | Promise<number> {
         return lead(args, io).catch(fail);
       case "status":
         return status(args, io).catch(fail);
+      case "stats":
+        return stats(args, io).catch(fail);
+      case "intent":
+        return intent(args, io).catch(fail);
       case "config":
         return config(args, io).catch(fail);
       case "definitions":

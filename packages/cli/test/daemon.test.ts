@@ -103,7 +103,7 @@ describe("tropero daemon", () => {
 
       const status = await s.cli("status");
       assert.match(status.out, /1 task\(s\) in progress/);
-      assert.match(status.out, /scout-1\s+agent\s+scout\s+fake\/model\s+lead-1\s+working/);
+      assert.match(status.out, /\n {2}scout-1\s+working\s+\d+s\s+Count files\s+/);
 
       // Agent có tool của tropero: kết quả là báo cáo nó gửi bằng `report_result`, không phải tin cuối của nó.
       const agent = await s.mcpFor("fake_2");
@@ -142,7 +142,7 @@ describe("tropero daemon", () => {
         async () => (await s.host.readTranscript(asHostSessionId("fake_1"))).some((entry) => entry.text.includes("<agent-question agent=\"scout-1\"")),
         "the question reaches the lead",
       );
-      assert.match((await s.cli("status")).out, /scout-1\s+agent\s+scout\s+fake\/model\s+lead-1\s+blocked/);
+      assert.match((await s.cli("status")).out, /\n {2}scout-1\s+blocked\s+\d+s\s+Needs a decision\s+.*\s+has a question$/m);
 
       await lead.callTool({ name: "reply_agent", arguments: { agent: "scout-1", answer: "[[sleep:500]] Spaces." } });
       await until(async () => (await s.received("fake_2")).some((text) => text.includes("answered your question")), "the answer reaches the agent");
@@ -150,6 +150,47 @@ describe("tropero daemon", () => {
       await until(async () => (await s.received("fake_1")).some((text) => text.includes("\nReformatted with SPACES.\n</agent-result>")), "the result reaches the lead");
       await lead.close();
       await agent.close();
+      assert.deepEqual(s.log.filter((line) => line.startsWith("error")), []);
+    } finally {
+      await s.cleanup();
+    }
+  });
+
+  it("shows each tree from the CLI: who is doing what, what it cost once the agents are gone, and the user's words as agents receive them", async () => {
+    const s = await sandbox();
+    try {
+      await s.start();
+      await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
+      await s.host.deliver(asHostSessionId("fake_1"), { messageId: "user-1", text: "[[tokens:1500]] Keep the public API unchanged.", behavior: "queue" });
+      await s.host.waitForTurn(asHostSessionId("fake_1"), 2_000);
+      const lead = await s.mcpFor("fake_1");
+      await lead.callTool({ name: "delegate_agent", arguments: { agent_type: "generalist", acceptance: ["The task is done."], title: "Rename the module", task: "[[sleep:600]] Rename it.", writes: ["src/core"] } });
+
+      const status = (await s.cli("status")).out.split("\n");
+      const at = status.findIndex((line) => line.startsWith("lead-1 in "));
+      assert.match(status[at] ?? "", /^lead-1 in \S+: 1 turn, 1\.5k tokens so far$/);
+      assert.match(status[at + 1] ?? "", /^SESSION\s+STATE\s+FOR\s+TASK\s+USED\s+MAY CHANGE\s+MODEL\s+NOTE$/);
+      assert.match(status[at + 2] ?? "", /^lead-1\s+idle\s+-\s+-\s+1 turn, 1\.5k tokens\s+-\s+fake\/model\s+-$/);
+      assert.match(status[at + 3] ?? "", /^ {2}generalist-1\s+working\s+\d+s\s+Rename the module\s+0 turns, 0 tokens\s+src\/core\s+fake\/model\s+-$/);
+
+      // Lời của người đi nguyên văn vào lời giao, nên agent giả cũng đọc chỉ thị `[[tokens:1500]]` trong đó và dùng từng ấy token.
+      const said = await s.cli("intent", "generalist-1");
+      assert.equal(said.out, "What the user said to lead-1, as tropero copies it into every assignment in that tree (intent:1):\n\n[[tokens:1500]] Keep the public API unchanged.");
+
+      const report = JSON.parse((await s.cli("status", "--json")).out) as StatusReport;
+      const hostSessionId = report.sessions.find((session) => session.handle === "generalist-1")?.hostSessionId as string;
+      const agent = await s.mcpFor(hostSessionId);
+      await s.report(agent, hostSessionId, "Renamed.");
+      await until(async () => !(await s.cli("status")).out.includes("generalist-1"), "the agent is cleaned up");
+      const stats = (await s.cli("stats", "lead-1")).out;
+      assert.match(stats, /^lead-1 in \S+\nSESSION\s+STATE\s+TURNS\s+TOKENS\s+CACHE READ\s+TOOLS\/TURN\s+MODEL\s+DEFINITION\n/);
+      assert.match(stats, /\n {2}generalist-1\s+closed\s+1\s+1\.5k\s+0\s+-\s+fake\/model\s+generalist@[0-9a-f]{12}\n/, "a finished agent is still counted");
+      assert.match(stats, /\ntotal\s+3\s+3\.0k\s+0\nReminders to report: 0\. Reports refused: 0\. Alerts: 0\. Tasks stopped at a limit: 0\. Assignments sent again after a context compaction: 0\.\n/);
+
+      const unknown = await s.cli("stats", "nobody-9");
+      assert.deepEqual([unknown.code, unknown.err], [1, 'error: No session is called "nobody-9".\nRun "tropero status" to see the sessions.']);
+      await agent.close();
+      await lead.close();
       assert.deepEqual(s.log.filter((line) => line.startsWith("error")), []);
     } finally {
       await s.cleanup();

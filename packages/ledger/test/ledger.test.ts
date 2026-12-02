@@ -292,6 +292,81 @@ describe("ledger", () => {
     }
   });
 
+  it("upgrades a ledger from before per-tree accounting: each agent lands in its lead's tree with what its tasks used, and alerts keep every field", () => {
+    const db = tempDb();
+    try {
+      // Sổ cái ở phiên bản 8 (bản dựng G6): một cây ba tầng đã dùng token, và một Lead khác chưa dùng gì.
+      const old = new DatabaseSync(db.file);
+      for (const migration of MIGRATIONS.slice(0, 8)) old.exec(migration);
+      old.exec("PRAGMA user_version = 8");
+      old.exec(`
+        INSERT INTO sessions (id, host, host_session_id, provider, role, cwd, created_at, handle) VALUES
+          ('ses_lead', 'fake', 'h1', 'fake/model', 'lead', '/tmp', 1, 'lead-1'),
+          ('ses_relay', 'fake', 'h2', 'fake/model', 'agent', '/tmp', 2, 'relay-1'),
+          ('ses_worker', 'fake', 'h3', 'fake/model', 'agent', '/tmp', 3, 'worker-1'),
+          ('ses_other', 'fake', 'h4', 'fake/model', 'lead', '/tmp', 4, 'lead-2');
+        INSERT INTO ownership_edges (child_id, owner_id, created_at) VALUES ('ses_relay', 'ses_lead', 2), ('ses_worker', 'ses_relay', 3);
+        INSERT INTO requests (id, kind, owner_id, target_id, body, state, created_at, title, turns, tokens, cache_tokens) VALUES
+          ('req_r', 'task', 'ses_lead', 'ses_relay', 'Relay', 'accepted', 5, 'Relay', 3, 100, 10),
+          ('req_w1', 'task', 'ses_relay', 'ses_worker', 'First', 'settled', 6, 'First', 1, 7, 0),
+          ('req_w2', 'task', 'ses_relay', 'ses_worker', 'Second', 'accepted', 7, 'Second', 2, 50, 5);
+        INSERT INTO notices (id, kind, session_id, owner_id, request_id, body, state, created_at, subject, ref) VALUES
+          ('ntc_1', 'alert', 'ses_worker', 'ses_relay', 'req_w2', 'worker-1 has made no progress.', 'posted', 8, 'stalled', 'health:ses_worker');
+      `);
+      old.close();
+
+      const ledger = Ledger.open(db.file);
+      assert.equal(ledger.schemaVersion(), MIGRATIONS.length);
+      const session = (id: string) => ledger.getSession(asSessionId(id));
+      assert.deepEqual(["ses_lead", "ses_relay", "ses_worker", "ses_other"].map((id) => session(id)?.treeId), ["ses_lead", "ses_lead", "ses_lead", "ses_other"]);
+      assert.deepEqual([session("ses_worker")?.turns, session("ses_worker")?.tokens, session("ses_worker")?.cacheTokens], [3, 57, 5]);
+      const tree = ledger.getTree(asSessionId("ses_lead"));
+      assert.deepEqual([tree.turns, tree.tokens, tree.cacheTokens, tree.tokensAdded, tree.stoppedAt], [6, 157, 15, 0, null]);
+      assert.equal(ledger.getTree(asSessionId("ses_other")).tokens, 0);
+      const alert = ledger.getNotice("ntc_1");
+      assert.deepEqual([alert?.kind, alert?.subject, alert?.ref, alert?.state, alert?.body], ["alert", "stalled", "health:ses_worker", "posted", "worker-1 has made no progress."]);
+      assert.deepEqual(ledger.check(), []);
+      ledger.close();
+    } finally {
+      db.cleanup();
+    }
+  });
+
+  it("usage is counted per task, per session and per tree, and a lead's own turns count toward its tree", () => {
+    const ledger = Ledger.open(":memory:");
+    const agent = (n: number): NewSession => ({ ...lead(n), role: "agent" });
+    const manager = ledger.insertSession({ ...lead(1), role: "manager" });
+    const root = ledger.insertSession(lead(2));
+    const relay = ledger.insertSession(agent(3));
+    const worker = ledger.insertSession(agent(4));
+    ledger.addOwnership(manager.id, root.id);
+    ledger.addOwnership(root.id, relay.id);
+    ledger.addOwnership(relay.id, worker.id);
+    // Một Lead do Manager quản vẫn là gốc của cây riêng: trần và thống kê tính theo từng Lead.
+    assert.deepEqual([root, relay, worker].map((session) => ledger.getSession(session.id)?.treeId), [root.id, root.id, root.id]);
+    assert.equal(ledger.getSession(manager.id)?.treeId, manager.id);
+
+    const task = (ownerId: typeof root.id, targetId: typeof root.id) => ledger.insertRequest({ kind: "task", ownerId, targetId, body: "Work" });
+    const relayed = task(root.id, relay.id);
+    const first = task(relay.id, worker.id);
+    ledger.addUsage(root.id, null, { turns: 1, tokens: 10, cacheTokens: 4 });
+    ledger.addUsage(relay.id, relayed.id, { turns: 2, tokens: 100 });
+    ledger.addUsage(worker.id, first.id, { turns: 1, tokens: 30, cacheTokens: 1 });
+    const second = task(relay.id, worker.id);
+    ledger.addUsage(worker.id, second.id, { tokens: 5 });
+    ledger.addUsage(manager.id, null, { turns: 1, tokens: 1_000 });
+
+    const used = (row: { turns: number; tokens: number; cacheTokens: number } | null | undefined) => [row?.turns, row?.tokens, row?.cacheTokens];
+    assert.deepEqual([first, second].map((request) => used(ledger.getRequest(request.id))), [[1, 30, 1], [0, 5, 0]], "a new task starts from zero");
+    assert.deepEqual(used(ledger.getSession(worker.id)), [1, 35, 1], "the session keeps the total of all its tasks");
+    assert.deepEqual(used(ledger.getSession(root.id)), [1, 10, 4]);
+    assert.deepEqual(used(ledger.getTree(root.id)), [4, 145, 5]);
+    assert.deepEqual(used(ledger.getTree(manager.id)), [1, 1_000, 0], "what the manager used is not charged to the lead below it");
+    assert.deepEqual(ledger.sessionsOfTree(root.id).map((session) => session.id), [root.id, relay.id, worker.id]);
+    assert.deepEqual(ledger.check(), []);
+    ledger.close();
+  });
+
   it("tokens: resolve to their session until the session closes", () => {
     const ledger = Ledger.open(":memory:");
     const session = ledger.insertSession(lead(1));

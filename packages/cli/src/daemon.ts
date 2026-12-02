@@ -4,12 +4,12 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
-import { TroperoError, toTroperoError, type SessionId } from "@tropero/core";
+import { TroperoError, toTroperoError } from "@tropero/core";
 import { loadRoster, resolveRosterDirs } from "@tropero/definitions";
 import type { HostAdapter } from "@tropero/host";
 import { Ledger } from "@tropero/ledger";
 import { createMcpHandler } from "@tropero/mcp";
-import { Orchestrator, type OrchestratorOptions, type QuestionView } from "@tropero/orchestrator";
+import { Orchestrator, type OrchestratorOptions, type QuestionView, type TreeView } from "@tropero/orchestrator";
 import { Rooms } from "@tropero/rooms";
 import { Runtime } from "@tropero/runtime";
 
@@ -61,7 +61,10 @@ export interface Daemon {
 export interface StatusReport {
   pid: number;
   host: { name: string; version: string | null; connected: boolean };
-  sessions: Array<{ handle: string | null; role: string; definition: string | null; provider: string; owner: string | null; state: string; hostSessionId: string }>;
+  /** Mỗi cây một mục: phiên gốc và các agent còn mở của nó, cha trước con. */
+  trees: TreeView[];
+  /** Các phiên còn mở, dạng phẳng: cùng dữ liệu với `trees`, tiện cho script. */
+  sessions: Array<{ handle: string; role: string; definition: string | null; provider: string; owner: string | null; state: string; hostSessionId: string }>;
   openRequests: number;
   unconfirmedMessages: number;
   uptimeMs: number;
@@ -219,24 +222,14 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
 
     const mcp = createMcpHandler({ resolveToken: (token) => ledger.resolveToken(token), surface: orchestrator });
     const status = (): StatusReport => {
-      const handleOf = (id: SessionId | null) => (id ? (ledger.getSession(id)?.handle ?? id) : null);
+      const trees = orchestrator.trees();
       return {
         pid: process.pid,
         host: { name: options.host.info().host, version: options.host.info().version, connected: options.host.isConnected() },
-        sessions: ledger.listOpenSessions().map((session) => {
-          const request = ledger.latestRequestFor(session.id);
-          return {
-            handle: session.handle,
-            role: session.role,
-            definition: session.definition,
-            provider: session.provider,
-            owner: handleOf(ledger.ownerOf(session.id)),
-            state:
-              session.attention ??
-              (ledger.openQuestion(session.id) ? "blocked" : request ? (request.state === "accepted" ? "working" : "settling") : session.observedStatus),
-            hostSessionId: session.hostSessionId,
-          };
-        }),
+        trees,
+        sessions: trees.flatMap((tree) =>
+          tree.nodes.filter((node) => node.state !== "closed").map(({ handle, role, definition, provider, owner, state, hostSessionId }) => ({ handle, role, definition, provider, owner, state, hostSessionId })),
+        ),
         openRequests: ledger.openRequests().length,
         unconfirmedMessages: ledger.unconfirmedMessages().length,
         uptimeMs: Date.now() - startedAt,
@@ -249,7 +242,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         },
       };
     };
-    const control = async (req: http.IncomingMessage, res: http.ServerResponse, route: string): Promise<void> => {
+    const control = async (req: http.IncomingMessage, res: http.ServerResponse, route: string, query: URLSearchParams): Promise<void> => {
       const send = (code: number, body: unknown) => {
         res.writeHead(code, { "content-type": "application/json" });
         res.end(JSON.stringify(body));
@@ -257,6 +250,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       if (req.headers.authorization !== `Bearer ${adminToken}`) return send(401, { error: { message: "Missing or wrong admin token." } });
       try {
         if (req.method === "GET" && route === "status") return send(200, status());
+        if (req.method === "GET" && route === "trees") {
+          const root = query.get("root");
+          return send(200, { trees: orchestrator.trees({ closed: query.has("closed"), ...(root ? { root } : {}) }) });
+        }
+        if (req.method === "GET" && route === "intent") return send(200, { intent: await orchestrator.intentOf(query.get("session") ?? "") });
         if (req.method === "POST" && route === "lead") {
           const body = (await readBody(req)) as { provider?: unknown; cwd?: unknown; prompt?: unknown; title?: unknown };
           if (typeof body.provider !== "string" || typeof body.cwd !== "string") {
@@ -288,14 +286,14 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     };
     server.on("request", (req, res) => {
       // Đường dẫn do bên gọi đặt: một URL hỏng (ví dụ `//`) không được làm chết tiến trình.
-      let pathname: string;
+      let url: URL;
       try {
-        pathname = new URL(req.url ?? "/", "http://localhost").pathname;
+        url = new URL(req.url ?? "/", "http://localhost");
       } catch {
         return void res.writeHead(400).end();
       }
-      if (pathname === "/mcp") return void mcp(req, res);
-      if (pathname.startsWith("/control/")) return void control(req, res, pathname.slice("/control/".length));
+      if (url.pathname === "/mcp") return void mcp(req, res);
+      if (url.pathname.startsWith("/control/")) return void control(req, res, url.pathname.slice("/control/".length), url.searchParams);
       res.writeHead(404).end();
     });
 

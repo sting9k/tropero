@@ -1,6 +1,6 @@
 import { TroperoError, toTroperoError, type HostSessionId, type SessionId } from "@tropero/core";
 import type { HostAdapter, SessionSpec } from "@tropero/host";
-import type { Ledger, SessionKind, SessionRole, SessionRow } from "@tropero/ledger";
+import type { Ledger, LeadMode, SessionKind, SessionRole, SessionRow } from "@tropero/ledger";
 
 /** Nhãn trên phiên host để tìm lại nó khi tropero chết giữa lúc tạo phiên. */
 export const OPERATION_LABEL = "tropero.op";
@@ -14,6 +14,8 @@ export interface TrackedSessionMeta {
   /** Id cấp trước, ví dụ để cấp token cho phiên trước khi nó tồn tại. */
   id?: SessionId;
   handle?: string | null;
+  mode?: LeadMode | null;
+  definitionHash?: string | null;
   /**
    * Khi tropero chết giữa lúc tạo phiên và bộ đối soát tìm thấy phiên trên host:
    * `adopt` (mặc định) nhận phiên về; `discard` dừng nó, vì người gọi chưa từng được báo thành công.
@@ -34,6 +36,8 @@ export interface CreateSessionIntent {
   ownerId: SessionId | null;
   sessionId?: SessionId;
   handle?: string | null;
+  mode?: LeadMode | null;
+  definitionHash?: string | null;
   recovery?: "adopt" | "discard";
 }
 
@@ -54,6 +58,8 @@ export async function createTrackedSession(
     ownerId: meta.ownerId ?? null,
     ...(meta.id ? { sessionId: meta.id } : {}),
     ...(meta.handle ? { handle: meta.handle } : {}),
+    ...(meta.mode ? { mode: meta.mode } : {}),
+    ...(meta.definitionHash ? { definitionHash: meta.definitionHash } : {}),
     ...(meta.recovery ? { recovery: meta.recovery } : {}),
   };
   const operation = ledger.beginOperation(CREATE_SESSION, intent);
