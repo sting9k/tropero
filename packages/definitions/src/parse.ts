@@ -31,22 +31,27 @@ export function definitionError(file: string, line: number, problem: string): Tr
   });
 }
 
-/** Đọc một file định nghĩa: frontmatter YAML bắt đầu ở dòng 1, theo sau là thân prompt. */
-export function parseDefinition(text: string, file: string, layer: DefinitionLayer): RawDefinition {
+/** Tách frontmatter YAML (bắt đầu ở dòng 1) khỏi thân file. `what`: tên loại file trong câu báo lỗi, ví dụ "a definition". */
+export function splitFrontmatter(text: string, file: string, what: string): { yaml: string; body: string } {
   const lines = text.split(/\r?\n/);
-  if (lines[0]?.trim() !== "---") throw definitionError(file, 1, 'a definition must start with a "---" frontmatter line');
+  if (lines[0]?.trim() !== "---") throw definitionError(file, 1, `${what} must start with a "---" frontmatter line`);
   const end = lines.findIndex((line, index) => index > 0 && line.trim() === "---");
   if (end === -1) throw definitionError(file, 1, 'the frontmatter is never closed with "---"');
+  return { yaml: lines.slice(1, end).join("\n"), body: lines.slice(end + 1).join("\n").trim() };
+}
 
+/** Đọc một file định nghĩa: frontmatter YAML bắt đầu ở dòng 1, theo sau là thân prompt. */
+export function parseDefinition(text: string, file: string, layer: DefinitionLayer): RawDefinition {
+  const { yaml, body } = splitFrontmatter(text, file, "a definition");
   const lineCounter = new LineCounter();
-  const doc = parseDocument(lines.slice(1, end).join("\n"), { lineCounter, uniqueKeys: true });
+  const doc = parseDocument(yaml, { lineCounter, uniqueKeys: true });
   // Frontmatter bắt đầu ở dòng 2 của file.
   const lineOf = (offset: number | undefined) => (offset === undefined ? 1 : lineCounter.linePos(offset).line + 1);
   const firstError = doc.errors[0];
   if (firstError) throw definitionError(file, lineOf(firstError.pos[0]), `invalid YAML: ${firstError.message.split("\n")[0]}`);
   if (!isMap(doc.contents)) throw definitionError(file, 2, "the frontmatter must be a mapping of fields");
 
-  const raw: RawDefinition = { name: "", file, layer, body: lines.slice(end + 1).join("\n").trim(), lines: {} };
+  const raw: RawDefinition = { name: "", file, layer, body, lines: {} };
 
   for (const pair of doc.contents.items as Pair[]) {
     const key = isScalar(pair.key) ? String(pair.key.value) : "";
