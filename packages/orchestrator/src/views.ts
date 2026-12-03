@@ -1,9 +1,10 @@
 import { TroperoError, type Clock, type SessionId, type ToolDefinition } from "@tropero/core";
 import type { HostAdapter } from "@tropero/host";
-import type { Ledger, NoticeRow, RequestRow, SessionRole, SessionRow } from "@tropero/ledger";
+import type { Ledger, NoticeRow, RequestRow, SeatRole, SessionRole, SessionRow } from "@tropero/ledger";
 import type { TreeBudgets } from "./budget.ts";
 import { plural, type NoticeView } from "./messages.ts";
 import type { RootHealth } from "./root-health.ts";
+import { staffOf, supervisorOf } from "./supervision.ts";
 import type { AgentState, AgentView, InboxItem, TreeNodeView, TreeView } from "./types.ts";
 
 export interface ViewDeps {
@@ -14,6 +15,17 @@ export interface ViewDeps {
   roots: RootHealth;
   hasTools(role: SessionRole, provider: string): boolean;
   toolsFor(id: SessionId): ToolDefinition[];
+}
+
+/**
+ * Xếp các ghế theo dự án (D58): Chief trước; rồi từng dự án theo ghế mở sớm nhất của nó, Manager đứng trước các Lead.
+ * Thứ tự mở được giữ trong từng nhóm.
+ */
+function byProject(roots: SessionRow[]): SessionRow[] {
+  const rank = (seat: SessionRow) => (seat.role === "chief" ? 0 : seat.role === "manager" ? 1 : 2);
+  const projects = [...new Set(roots.filter((seat) => seat.role !== "chief").map((seat) => seat.project))];
+  const group = (seat: SessionRow) => (seat.role === "chief" ? -1 : projects.indexOf(seat.project));
+  return roots.map((seat, index) => ({ seat, index })).sort((a, b) => group(a.seat) - group(b.seat) || rank(a.seat) - rank(b.seat) || a.index - b.index).map((entry) => entry.seat);
 }
 
 /** Các khung nhìn chỉ đọc trên sổ cái: agent của một chủ, cây cho người đứng ngoài, và hàng chờ của người dùng. */
@@ -86,7 +98,7 @@ export class Views {
     if (options.root === undefined) {
       // Cây nào còn một phiên mở thì được in, kể cả khi phiên gốc của nó đã đóng.
       const ids = new Set(this.ledger.listOpenSessions().map((session) => session.treeId));
-      roots = [...ids].flatMap((id) => this.ledger.getSession(id) ?? []);
+      roots = byProject([...ids].flatMap((id) => this.ledger.getSession(id) ?? []));
     } else {
       const named = this.ledger.findSessionByHandle(options.root);
       const root = named && this.ledger.getSession(named.treeId);
@@ -97,6 +109,7 @@ export class Views {
     }
     const connected = this.host.isConnected();
     const now = this.clock.now();
+    const seats = this.ledger.openSeats();
     const alerts = new Map<SessionId, string[]>();
     for (const item of this.ledger.openLadder()) if (item.kind === "alert") alerts.set(item.sessionId, [...(alerts.get(item.sessionId) ?? []), item.subject ?? "alert"]);
 
@@ -140,8 +153,13 @@ export class Views {
       visit(root, 0);
       const tree = this.ledger.getTree(root.id);
       const { turns, tokens, cacheTokens, nudges, rejections, alerts: alerted, budgetStops, reanchors } = tree;
+      const seated = root.closedAt === null;
       return {
         root: root.handle ?? root.id,
+        role: root.role as SeatRole,
+        project: root.project,
+        supervisor: seated ? (supervisorOf(root, seats)?.handle ?? null) : null,
+        staff: seated ? staffOf(root, seats).map((seat) => seat.handle ?? seat.id) : [],
         mode: root.mode,
         generation: root.generation,
         cwd: root.cwd,

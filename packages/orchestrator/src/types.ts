@@ -292,6 +292,13 @@ export interface TreeNodeView {
 /** Một cây: phiên gốc mà người nói chuyện, và mọi agent làm việc cho nó. */
 export interface TreeView {
   root: string;
+  /** Vai của ghế đứng đầu cây (D56). */
+  role: SeatRole;
+  /** Dự án của ghế đó (D57). */
+  project: string | null;
+  /** Ghế đang giám sát ghế này, và các ghế nó đang giám sát (D58); đều suy ra từ các ghế đang mở. */
+  supervisor: string | null;
+  staff: string[];
   mode: LeadMode | null;
   /** Phiên host thứ mấy của phiên gốc: 1 lúc mở, tăng một sau mỗi lần đổi phiên. */
   generation: number;

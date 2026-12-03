@@ -128,6 +128,10 @@ describe("tropero daemon", () => {
       assert.ok(s.log.includes("manager manager-1 created on fake/model in orchestrate mode (fake_1)"));
       assert.match((await s.cli("chief", "--provider", "fake/model", "--cwd", s.home)).out, /^chief-1 is ready on fake\/model in \S+ \(it supervises: /);
 
+      await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
+      const headers = (await s.cli("status")).out.split("\n").flatMap((line) => /^(\S+-1(?: \(\w+\))?) in \S+?(, [^:]+)?: /.exec(line)?.slice(1, 3).join("") ?? []);
+      assert.deepEqual(headers, ["chief-1, supervising manager-1", "manager-1, supervising lead-1, supervised by chief-1", "lead-1 (flexible), supervised by manager-1"]);
+
       const second = await s.cli("manager", "--provider", "fake/model", "--cwd", s.home);
       assert.equal(second.code, 1);
       assert.equal(

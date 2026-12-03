@@ -143,6 +143,33 @@ describe("a Manager and a Chief", () => {
   });
 });
 
+describe("who supervises whom", () => {
+  it("is read off the open seats: a Lead answers to the Manager of its project, else to the Chief, else to no one, and a closed Manager hands its Leads back", async () => {
+    const w = await world();
+    const [here, there] = [project(), project()];
+    await open(w, "lead", here);
+    await open(w, "lead", there);
+    const chain = () => w.orchestrator.trees().map((tree) => [tree.root, tree.supervisor, tree.staff]);
+    assert.deepEqual(chain(), [["lead-1", null, []], ["lead-2", null, []], ["lead-3", null, []]]);
+
+    await open(w, "manager", here);
+    await open(w, "chief", there);
+    // Chief đứng đầu; rồi từng dự án, Manager trước các Lead của nó.
+    assert.deepEqual(chain(), [
+      ["chief-1", null, ["lead-1", "lead-3", "manager-1"]],
+      ["lead-1", "chief-1", []],
+      ["manager-1", "chief-1", ["lead-2"]],
+      ["lead-2", "manager-1", []],
+      ["lead-3", "chief-1", []],
+    ]);
+
+    await w.orchestrator.closeSeat({ session: "manager-1" });
+    assert.deepEqual(chain(), [["chief-1", null, ["lead-1", "lead-2", "lead-3"]], ["lead-1", "chief-1", []], ["lead-2", "chief-1", []], ["lead-3", "chief-1", []]]);
+    await w.orchestrator.closeSeat({ session: "chief-1" });
+    assert.deepEqual(chain(), [["lead-1", null, []], ["lead-2", null, []], ["lead-3", null, []]]);
+  });
+});
+
 describe("closing a lead", () => {
   it("is refused while an agent of it is at work; after that it stops the session and lists the results that had not reached it", async () => {
     const w = await world();

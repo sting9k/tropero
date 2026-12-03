@@ -284,7 +284,17 @@ async function renew(args: Parsed, io: CliIo): Promise<number> {
 }
 
 /** Ví dụ `lead-1 (orchestrate, session 2)`: phiên gốc của một cây, chế độ của nó, và phiên host thứ mấy nếu đã đổi phiên. */
-const treeTitle = (tree: import("@tropero/orchestrator").TreeView) => `${tree.root}${tree.mode ? ` (${tree.mode}${tree.generation > 1 ? `, session ${tree.generation}` : ""})` : ""}`;
+function treeTitle(tree: import("@tropero/orchestrator").TreeView): string {
+  // Chế độ chỉ là lựa chọn của Lead; ghế giám sát không có lựa chọn nào để in.
+  const notes = [tree.role === "lead" ? tree.mode : null, tree.generation > 1 ? `session ${tree.generation}` : null].filter(Boolean);
+  return `${tree.root}${notes.length > 0 ? ` (${notes.join(", ")})` : ""}`;
+}
+
+/** Ai giám sát ai (D58). Ví dụ `, supervised by manager-1`; `, supervising lead-1, lead-2`; Lead không có cấp trên: chuỗi rỗng. */
+function supervision(tree: import("@tropero/orchestrator").TreeView): string {
+  if (tree.role === "lead") return tree.supervisor ? `, supervised by ${tree.supervisor}` : "";
+  return `, supervising ${tree.staff.length > 0 ? tree.staff.join(", ") : "no one yet"}${tree.supervisor ? `, supervised by ${tree.supervisor}` : ""}`;
+}
 
 async function status(args: Parsed, io: CliIo): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
@@ -302,7 +312,7 @@ async function status(args: Parsed, io: CliIo): Promise<number> {
   if (others > 0) io.out(`${others} open question(s) or alert(s) are with the agents' owners${yours.length > 0 ? "" : ': "tropero inbox --all" shows them'}`);
   for (const tree of report.trees) {
     io.out("");
-    io.out(`${treeTitle(tree)} in ${tree.cwd}: ${used(tree.total)} so far${limitNote(tree.root, tree.budget)}`);
+    io.out(`${treeTitle(tree)} in ${tree.cwd}${supervision(tree)}: ${used(tree.total)} so far${limitNote(tree.root, tree.budget)}`);
     io.out(
       table([
         ["SESSION", "STATE", "FOR", "TASK", "USED", "MAY CHANGE", "MODEL", "NOTE"],
