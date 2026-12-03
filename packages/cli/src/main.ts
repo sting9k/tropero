@@ -15,7 +15,8 @@ Commands:
                                        Open the Manager of the project in that directory: a session that supervises the project's Leads
   chief [--provider <provider/model>] [--cwd <dir>] [--title <text>] [prompt...]
                                        Open the Chief: a session that supervises the Managers, and the Leads of projects without one
-  close <lead|manager|chief>           Retire a Lead, a Manager or a Chief: its session is stopped, and what had not reached it is listed
+  close <lead|manager|chief>           Retire a Lead, a Manager or a Chief: its session is stopped, and what had not reached it is listed.
+                                       A Lead that a Manager gave work to: that work ends, and its worktree is removed when nothing would be lost
   config [--json]                      Show every setting, its value and where the value comes from
   config set <setting> <value>         Change a setting in config.json (applies when the daemon next starts)
   config unset <setting>               Remove a setting from config.json, back to its default
@@ -28,6 +29,8 @@ Commands:
                                        Move a Lead, a Manager or a Chief to a fresh session that starts from tropero's records; a Lead's agents keep working
   stop <session> [reason...]           Stop an agent and every agent it started; with a Lead's name, stop all of its agents
   inbox [--all] [--json]               List what is waiting for you, each with the command to deal with it; --all adds what is still with the agents' owners
+  approve <item> [<branch>] [--yes]    Approve an item of the inbox that asks for your approval; one that deletes files wants the branch name repeated, or --yes
+  deny <item>                          Deny it: what it asked to delete stays as it is
   answer <agent> <text...>             Answer an agent's question yourself, in place of its owner
   budget <session> [--add <tokens>]    Show the token limit of a session's tree, or raise it (for example --add 5M)
   room [--json]                        Show the rooms: the agent configuration tropero's agents run with
@@ -210,6 +213,7 @@ async function serve(args: Parsed, io: CliIo, argv: string[]): Promise<number> {
         peers: config.get<boolean>("peers.enabled"),
         expireAfterMs: config.get<number>("retention.days") * 24 * 60 * 60_000,
       },
+      work: { lead: { provider: config.get<string>("lead.provider") || null, mode: config.get<import("@tropero/ledger").LeadMode>("lead.mode") } },
       onFatal: fatal,
       maxRssMb: config.get<number>("maxRssMb"),
       ...(notify !== "" ? { notifyCommand: notify } : {}),
@@ -263,6 +267,48 @@ async function seat(role: "lead" | "manager" | "chief", args: Parsed, io: CliIo)
   return 0;
 }
 
+/** Việc của một Lead được Manager giao vừa kết thúc cùng ghế của nó: worktree của nó ra sao (D72). */
+function workEnded(work: import("@tropero/orchestrator").WorkEnd): string {
+  const ended = `Its work "${work.title}" has ended.`;
+  const outcome = work.outcome;
+  switch (outcome.state) {
+    case "removed":
+      return outcome.keptRef
+        ? `${ended} The worktree is removed. Branch ${work.branch} had commits that are not in ${work.target ?? "any other branch"}: they are kept under ${outcome.keptRef}, and the branch itself is deleted.`
+        : `${ended} The worktree is removed and branch ${work.branch} is deleted: every commit of it is in ${work.target ?? "the target branch"}.`;
+    case "approval":
+      return `${ended} The worktree at ${work.path} holds ${outcome.losing.length === 1 ? "1 thing" : `${outcome.losing.length} things`} that exist nowhere else, so it was not removed. See what would be lost, and decide: tropero inbox`;
+    case "kept":
+      return `${ended} You chose to keep the worktree at ${work.path} and branch ${work.branch}.`;
+    case "busy":
+      return `${ended} tropero removes the worktree at ${work.path} as soon as the sessions of its agents have closed (${outcome.sessions.join(", ")}).`;
+    case "failed":
+      return `${ended} The worktree at ${work.path} could not be removed yet (${outcome.reason}); tropero tries again on its own.`;
+  }
+}
+
+/** `tropero approve 3 tropero/lead-2-retry` và `tropero deny 3`: quyết một mục chờ duyệt (D73). Chỉ người quyết được; không agent nào có tool này. */
+async function decide(args: Parsed, io: CliIo, approve: boolean): Promise<number> {
+  const { controlRequest } = await import("./daemon.ts");
+  const verb = approve ? "approve" : "deny";
+  const id = Number(args.positional[1]);
+  if (!Number.isInteger(id) || id <= 0) throw new Error(`${verb} needs the number of an item, as "tropero inbox" prints it in its commands, for example: tropero ${verb} 3`);
+  const confirm = args.positional[2];
+  const done = await controlRequest<{ id: number; approved: boolean; what: string; outcome: import("@tropero/orchestrator").Retirement }>(troperoHome(), "POST", "decide", {
+    id,
+    approve,
+    ...(confirm !== undefined ? { confirm } : {}),
+    ...(args.flags.has("yes") ? { yes: true } : {}),
+  });
+  if (!done.approved) {
+    io.out(`Denied item ${done.id}: ${done.what} and its branch stay as they are, and tropero does not touch them again.`);
+    return 0;
+  }
+  const kept = done.outcome.state === "removed" && done.outcome.keptRef ? ` Its commits that were in no other branch are kept under ${done.outcome.keptRef}.` : "";
+  io.out(`Approved item ${done.id}: ${done.what} is removed, with the files that existed only there.${kept}`);
+  return 0;
+}
+
 /** `tropero close manager-1`: cho một ghế nghỉ hẳn, và in thứ chưa kịp tới nó (D56). */
 async function close(args: Parsed, io: CliIo): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
@@ -274,6 +320,7 @@ async function close(args: Parsed, io: CliIo): Promise<number> {
       ? `${report.handle} is closed, and its session ${report.hostSessionId} is stopped.`
       : `${report.handle} is closed, but the agent host did not stop its session ${report.hostSessionId} (${report.stopError}). Stop it in the Paseo app: tropero no longer follows it.`,
   );
+  if (report.work) io.out(workEnded(report.work));
   if (report.staff.length > 0) {
     io.out(report.staffNow ? `${report.staff.join(", ")} now ${report.staff.length === 1 ? "answers" : "answer"} to ${report.staffNow}.` : `No session supervises ${report.staff.join(", ")} now.`);
   }
@@ -333,6 +380,7 @@ async function status(args: Parsed, io: CliIo): Promise<number> {
   io.out(`daemon pid ${report.pid}; host ${report.host.name} ${report.host.version ?? "unknown"} (${report.host.connected ? "connected" : "disconnected"})`);
   io.out(`up ${age(report.uptimeMs)}, memory ${report.memory.rssMb} MB`);
   io.out(`${report.openRequests} task(s) in progress, ${report.unconfirmedMessages} message(s) awaiting receipt`);
+  if (report.workOff) io.out(`Managers cannot give work to Leads on this machine: ${report.workOff}.`);
   const yours = report.inbox.filter((item) => item.needsYou);
   const others = report.inbox.length - yours.length;
   if (yours.length > 0) io.out(`${yours.length} item(s) need you (${[...new Set(yours.map((item) => item.session))].join(", ")}): run "tropero inbox"`);
@@ -663,6 +711,10 @@ export function run(argv: string[], io: CliIo): number | Promise<number> {
         return renew(args, io).catch(fail);
       case "answer":
         return answer(args, io).catch(fail);
+      case "approve":
+        return decide(args, io, true).catch(fail);
+      case "deny":
+        return decide(args, io, false).catch(fail);
       case "lead":
       case "manager":
       case "chief":

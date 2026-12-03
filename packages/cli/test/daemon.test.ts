@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
@@ -159,6 +160,77 @@ describe("tropero daemon", () => {
       assert.ok(s.log.includes("manager manager-1 closed (fake_2 stopped; 0 result(s) and 1 message(s) had not reached it)"));
       assert.match((await s.cli("manager", "--provider", "fake/model", "--cwd", s.home)).out, /^manager-3 is ready /);
     } finally {
+      await s.cleanup();
+    }
+  });
+
+  it("lets the user give work to a Lead in a Manager's place, and asks the user before a worktree is removed with files that exist nowhere else", async () => {
+    const s = await sandbox();
+    try {
+      const repo = path.join(s.home, "repo");
+      mkdirSync(repo);
+      const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+      git(repo, "init", "-q", "-b", "main");
+      writeFileSync(path.join(repo, "README.md"), "# A project\n");
+      git(repo, "add", "-A");
+      git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "first commit");
+      await s.start();
+      await s.cli("manager", "--provider", "fake/model", "--cwd", repo);
+      await s.host.deliver(asHostSessionId("fake_1"), { messageId: "user-1", text: "Make the login retry three times.", behavior: "queue" });
+      await s.host.waitForTurn(asHostSessionId("fake_1"), 2_000);
+
+      const given = await s.cli("call", "manager-1", "delegate_work", JSON.stringify({ title: "Retry the login", goal: "Start in src/auth.", acceptance: ["The login retries three times."] }));
+      assert.match(given.out, /^Accepted: lead-1 will carry out "Retry the login" on branch tropero\/lead-1-retry-the-login, which starts from main at [0-9a-f]{10}\./, given.err);
+      const branch = "tropero/lead-1-retry-the-login";
+      let [worktree, session] = ["", ""];
+      await until(async () => {
+        const status = JSON.parse((await s.cli("status", "--json")).out) as StatusReport;
+        worktree = status.trees.find((tree) => tree.root === "lead-1")?.cwd ?? "";
+        session = status.sessions.find((entry) => entry.handle === "lead-1")?.hostSessionId ?? "";
+        return worktree !== "";
+      }, "lead-1 to open in its worktree");
+      assert.equal(git(worktree, "rev-parse", "--abbrev-ref", "HEAD"), branch);
+      assert.equal((JSON.parse((await s.cli("status", "--json")).out) as StatusReport).workOff, null);
+
+      // Lead để lại một file Git không giữ: đóng nó thì việc kết thúc, còn worktree chờ người.
+      writeFileSync(path.join(worktree, "notes.txt"), "what I found\n");
+      await s.host.waitForTurn(asHostSessionId(session), 2_000);
+      const closed = await s.cli("close", "lead-1");
+      assert.equal(closed.code, 0, closed.err);
+      assert.match(closed.out, new RegExp(`^lead-1 is closed, and its session ${session} is stopped\\.\\nIts work "Retry the login" has ended\\. The worktree at ${worktree} holds 1 thing that exist nowhere else, so it was not removed\\. See what would be lost, and decide: tropero inbox$`));
+      assert.ok(s.log.some((line) => /^needs you: Removing the worktree of lead-1 would delete files that exist nowhere else: .*\(next: tropero approve 1 tropero\/lead-1-retry-the-login\)$/.test(line)), s.log.join("\n"));
+
+      const inbox = (await s.cli("inbox")).out;
+      assert.match(inbox, /^1\. Removing the worktree of lead-1 would delete files that exist nowhere else \(approval: remove_worktree\)\n {3}Task: "Retry the login"\n/);
+      assert.match(inbox, /\n {3}- [^\n]*notes\.txt[^\n]*\n/);
+      assert.match(inbox, /\n {3}Next: {3}tropero approve 1 tropero\/lead-1-retry-the-login\n {6}or: {2}tropero deny 1\n/);
+
+      assert.equal((await s.cli("approve")).err, 'error: approve needs the number of an item, as "tropero inbox" prints it in its commands, for example: tropero approve 3');
+      assert.equal((await s.cli("approve", "1")).err, "error: Approving item 1 deletes files that exist nowhere else. Repeat the branch name to confirm.\ntropero approve 1 tropero/lead-1-retry-the-login");
+      assert.equal(existsSync(path.join(worktree, "notes.txt")), true);
+      const approved = await s.cli("approve", "1", branch);
+      assert.equal(approved.out, `Approved item 1: the worktree at ${worktree} is removed, with the files that existed only there.`, approved.err);
+      assert.deepEqual([existsSync(worktree), git(repo, "branch", "--list", "tropero/*")], [false, ""]);
+      assert.ok(s.log.some((line) => line === `the user approved item 1: removing the worktree at ${worktree} (removed)`));
+      assert.equal((await s.cli("deny", "1")).err, 'error: Item 1 was already approved.\nRun "tropero inbox" to see what is still waiting.');
+      assert.equal((await s.cli("inbox")).out, "Nothing is waiting for you, and no question or alert is open.");
+    } finally {
+      await s.cleanup();
+    }
+  });
+
+  it("offers no tool to give work to Leads, and says why in the status, on a machine whose Git is missing or too old", async () => {
+    const s = await sandbox();
+    const before = process.env.PATH;
+    try {
+      // Không có `git` nào chạy được lúc daemon khởi động.
+      process.env.PATH = s.home;
+      await s.start();
+      process.env.PATH = before;
+      assert.ok(s.log.includes("warning: Managers cannot give work to Leads: Git 2.38 or newer is needed, and this machine has no git that runs"));
+      assert.match((await s.cli("status")).out, /\nManagers cannot give work to Leads on this machine: Git 2\.38 or newer is needed, and this machine has no git that runs\.(\n|$)/);
+    } finally {
+      process.env.PATH = before;
       await s.cleanup();
     }
   });

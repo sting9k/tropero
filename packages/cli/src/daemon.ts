@@ -5,11 +5,12 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { TroperoError, toTroperoError } from "@tropero/core";
-import { installPlaybooks, loadRoster, resolveRosterDirs } from "@tropero/definitions";
+import { TrustStore, installPlaybooks, loadRoster, resolveRosterDirs } from "@tropero/definitions";
+import { MIN_GIT, gitVersion } from "@tropero/git";
 import type { HostAdapter } from "@tropero/host";
 import { Ledger, SEAT_ROLES, type LeadMode, type SeatRole } from "@tropero/ledger";
 import { createMcpHandler } from "@tropero/mcp";
-import { Orchestrator, type InboxItem, type OrchestratorOptions, type TreeView } from "@tropero/orchestrator";
+import { Orchestrator, type InboxItem, type OrchestratorOptions, type TreeView, type WorkOptions } from "@tropero/orchestrator";
 import { Rooms } from "@tropero/rooms";
 import { Runtime } from "@tropero/runtime";
 
@@ -30,11 +31,13 @@ export interface DaemonOptions {
   log?: (line: string) => void;
   orchestrator?: Pick<OrchestratorOptions, "onUnsupported" | "limits" | "coalesceMs" | "sweepMs" | "debounceMs" | "retentionMs" | "expireAfterMs" | "healthEveryMs" | "modelChoices" | "peers">;
   outbox?: { deliverTimeoutMs?: number; resendGraceMs?: number; confirmGraceMs?: number };
+  /** Provider và chế độ của Lead mà một Manager giao việc (G9). Worktree và log của việc đó nằm dưới `home`. */
+  work?: Pick<WorkOptions, "lead">;
   /** `false`: agent chạy với cấu hình của máy thay vì trong room. Mặc định: room ở `<home>/rooms`. */
   rooms?: Rooms | false;
   /**
    * Lệnh shell chạy mỗi khi một mục vào hàng chờ của người (hoặc vẫn nằm đó sau một quãng nữa), ví dụ để bắn thông báo ra màn hình.
-   * Chi tiết nằm trong biến môi trường: `TROPERO_EVENT` (`question`, `alert`, `budget`), `TROPERO_SUBJECT`, `TROPERO_SESSION`, `TROPERO_TREE`,
+   * Chi tiết nằm trong biến môi trường: `TROPERO_EVENT` (`question`, `alert`, `budget`, `renew`, `approval`), `TROPERO_SUBJECT`, `TROPERO_SESSION`, `TROPERO_TREE`,
    * `TROPERO_OWNER`, `TROPERO_TITLE`, `TROPERO_WHAT`, `TROPERO_TEXT`, `TROPERO_NEXT`, `TROPERO_WAITING_SECONDS`.
    */
   notifyCommand?: string | null;
@@ -74,6 +77,8 @@ export interface StatusReport {
   inbox: InboxItem[];
   /** Số đo nội bộ: kích thước các bảng trong bộ nhớ, số dòng sổ cái, thời gian một vòng xử lý. */
   counters: Record<string, number>;
+  /** Vì sao Manager trên máy này không giao được việc cho Lead; `null`: giao được. */
+  workOff: string | null;
 }
 
 const infoFile = (home: string) => path.join(home, "daemon.json");
@@ -177,6 +182,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       if (room.login === "missing") for (const note of room.notes) log(`warning: ${note}`);
     }
 
+    // Giao việc cho Lead cần `git merge-tree --write-tree` (D81): Git cũ hơn thì cả tầng đó tắt, thay vì hỏng giữa một lần tích hợp.
+    const found = await gitVersion();
+    const workOff = found?.supported ? null : `Git ${MIN_GIT.join(".")} or newer is needed, and this machine has ${found ? found.raw : "no git that runs"}`;
+    if (workOff !== null) log(`warning: Managers cannot give work to Leads: ${workOff}`);
+    const trust = new TrustStore(options.home);
+    const work: WorkOptions | null = workOff === null ? { dir: options.home, trusted: (project) => trust.isTrusted(project), ...options.work } : null;
+
     const runtime = new Runtime({ host: options.host, ledger, onError, ...(options.outbox ? { outbox: options.outbox } : {}) });
     const orchestrator = new Orchestrator({
       host: options.host,
@@ -187,6 +199,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       ...(rooms ? { sessionDefaults: (provider: string) => rooms.launchFor(provider) } : {}),
       onError,
       onNeedsHuman: (item) => needsHuman(item),
+      ...(work ? { work } : {}),
       ...options.orchestrator,
     });
 
@@ -243,6 +256,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           ...Object.fromEntries(Object.entries(options.host.diagnostics?.() ?? {}).map(([key, value]) => [`host.${key}`, value])),
           ...Object.fromEntries(Object.entries(ledger.counts()).map(([key, value]) => [`ledger.${key}`, value])),
         },
+        workOff,
       };
     };
     const control = async (req: http.IncomingMessage, res: http.ServerResponse, route: string, query: URLSearchParams): Promise<void> => {
@@ -307,8 +321,17 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             throw new TroperoError({ category: "invalid_request", operation: "control.close", message: '"session" is required.' });
           }
           const report = await orchestrator.closeSeat({ session: body.session });
-          log(`${report.role} ${report.handle} closed (${report.hostSessionId} stopped; ${report.undelivered.length} result(s) and ${report.mail.length} message(s) had not reached it)`);
+          log(`${report.role} ${report.handle} closed (${report.hostSessionId} stopped; ${report.undelivered.length} result(s) and ${report.mail.length} message(s) had not reached it${report.work ? `; its worktree: ${report.work.outcome.state}` : ""})`);
           return send(200, report);
+        }
+        if (req.method === "POST" && route === "decide") {
+          const body = (await readBody(req)) as { id?: unknown; approve?: unknown; confirm?: unknown; yes?: unknown };
+          if (typeof body.id !== "number" || !Number.isInteger(body.id) || typeof body.approve !== "boolean") {
+            throw new TroperoError({ category: "invalid_request", operation: "control.decide", message: 'A whole number in "id" and true or false in "approve" are required.' });
+          }
+          const decided = await orchestrator.decide({ id: body.id, approve: body.approve, ...(typeof body.confirm === "string" ? { confirm: body.confirm } : {}), ...(body.yes === true ? { yes: true } : {}) });
+          log(`the user ${decided.approved ? "approved" : "denied"} item ${decided.id}: removing ${decided.what} (${decided.outcome.state})`);
+          return send(200, decided);
         }
         if (req.method === "POST" && route === "answer") {
           const body = (await readBody(req)) as { agent?: unknown; answer?: unknown };

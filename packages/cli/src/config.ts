@@ -43,6 +43,7 @@ const LIMITS: LimitRow[] = [
   ["maxTreeAgents", "maxTreeAgents", "integer", "Agents open at once under one Lead", null, 1],
   ["maxDelegationsPerTask", "maxDelegationsPerTask", "integer", "Delegations an agent may make within one task"],
   ["maxResumes", "maxResumes", "integer", "Times one agent session may be continued"],
+  ["maxOpenAssignments", "maxOpenAssignments", "integer", "Pieces of work a Manager may have open in one project at the same time, each with a Lead and a worktree of its own", null, 1],
   ["taskMaxTurns", "taskMaxTurns", "integer", "Turns one task may take; 0 turns the limit off"],
   ["taskMaxTokens", "taskMaxTokens", "integer", "Input plus output tokens one task may use; 0 turns the limit off"],
   ["taskMaxWallSeconds", "taskMaxWallMs", "seconds", "Time one task may take, not counting waits for its owner; 0 turns the limit off"],
@@ -92,8 +93,8 @@ export const SETTINGS: Setting[] = [
   { key: "maxRssMb", kind: "integer", fallback: DEFAULT_MAX_RSS_MB, env: "TROPERO_MAX_RSS_MB", min: 1, describe: "Memory limit; above it the daemon stops cleanly and is restarted" },
   { key: "strict", kind: "boolean", fallback: false, describe: "Refuse a delegation when the provider cannot apply part of the agent definition" },
   { key: "rooms", kind: "boolean", fallback: true, describe: "Run agents with tropero's own agent configuration instead of this machine's" },
-  { key: "lead.provider", kind: "string", fallback: "", env: "TROPERO_LEAD_PROVIDER", describe: 'Provider and model for "tropero lead" when --provider is not given' },
-  { key: "lead.mode", kind: "string", fallback: "flexible", choices: LEAD_MODES, describe: 'Mode for "tropero lead" when --mode is not given: flexible (the Lead may also work itself) or orchestrate (it only reads and delegates)' },
+  { key: "lead.provider", kind: "string", fallback: "", env: "TROPERO_LEAD_PROVIDER", describe: 'Provider and model for "tropero lead" when --provider is not given, and for a Lead a Manager gives work to; empty: that Lead runs on its Manager\'s provider' },
+  { key: "lead.mode", kind: "string", fallback: "flexible", choices: LEAD_MODES, describe: 'Mode for "tropero lead" when --mode is not given, and for a Lead a Manager gives work to: flexible (the Lead may also work itself) or orchestrate (it only reads and delegates)' },
   {
     key: "retention.days",
     kind: "integer",
