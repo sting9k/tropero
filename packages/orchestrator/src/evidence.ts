@@ -4,7 +4,7 @@ import { TroperoError, type SessionId } from "@tropero/core";
 import { AGENT_OUTCOMES, type AgentOutcome, type Attachment, type Ledger, type RequestRow, type ResultRow, type SessionRow } from "@tropero/ledger";
 import { chunksOf, formatBytes } from "./format.ts";
 import { parseIntent, renderIntent } from "./intent.ts";
-import { criterionId, expiredOn, quoteAgentText, renderClaims, truncateMiddle, type CriterionView, type ResultView } from "./messages.ts";
+import { criterionId, expiredOn, quoteAgentText, renderBranch, renderClaims, truncateMiddle, type CriterionView, type ResultView } from "./messages.ts";
 import type { OrchestratorLimits } from "./types.ts";
 
 /** Độ dài tối đa của một dòng khi đọc báo cáo theo trang. */
@@ -98,7 +98,13 @@ export class Evidence {
       contextTokens: result.contextTokens,
       criteria: this.criteriaOf(result, request),
       gaps: result.claims?.gaps ?? null,
+      work: this.workOf(result, request),
     };
+  }
+
+  /** Số đo trên nhánh của một kết quả, kèm làn của nhiệm vụ đã sinh ra nó. */
+  workOf(result: ResultRow, request: RequestRow | null): ResultView["work"] {
+    return result.work ? { ...result.work, lane: request?.brief?.writes ?? null } : null;
   }
 
   /**
@@ -138,7 +144,8 @@ export class Evidence {
     const handoff = this.ledger.handoffOf(result.requestId).map((id) => this.refOf(this.ledger.getResult(id) as ResultRow));
     const attached = handoff.length > 0 ? `\nResults attached to it: ${handoff.join(", ")}.` : "";
     // Bằng chứng ở đây không cắt: đây là nơi đọc bản đầy đủ.
-    const claims = renderClaims(this.criteriaOf(result, request), result.claims?.gaps ?? null, Number.MAX_SAFE_INTEGER);
+    // Số đo trên nhánh do tropero viết, nên nó ở lại khi thân báo cáo hết hạn lưu.
+    const claims = `${renderBranch(this.workOf(result, request), request?.ownerId === callerId)}${renderClaims(this.criteriaOf(result, request), result.claims?.gaps ?? null, Number.MAX_SAFE_INTEGER)}`;
     if (request && request.expiredAt !== null) {
       const expired = `${head} Its text ${expiredOn(request.expiredAt)}.`;
       if (claims === "") return `${expired} Only this record of it is kept.${attached}`;
@@ -232,7 +239,7 @@ export class Evidence {
     const request = this.ledger.getRequest(result.requestId);
     const body = result.body.trim();
     const cut = body.length > this.limits.attachmentInlineChars;
-    const claims = renderClaims(this.criteriaOf(result, request), result.claims?.gaps ?? null, this.limits.evidenceMaxChars);
+    const claims = `${renderBranch(this.workOf(result, request), false)}${renderClaims(this.criteriaOf(result, request), result.claims?.gaps ?? null, this.limits.evidenceMaxChars)}`;
     // Thân là lời của agent đã viết ra nó: không để nó đóng được khối này hay giả tin hệ thống trong lời giao của agent khác.
     const shown = body === "" ? "(the agent left no report)" : quoteAgentText(truncateMiddle(body, this.limits.attachmentInlineChars));
     const more = cut ? (canRead ? `\n[Shortened. Read all of it with read_evidence, ref "${ref}".]` : "\n[Shortened by tropero.]") : "";

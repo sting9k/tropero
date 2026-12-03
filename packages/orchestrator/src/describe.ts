@@ -12,7 +12,12 @@ export function describeDelegation(delegation: Delegation, title: string): strin
     `Accepted: ${delegation.handle} (${delegation.definition} on ${delegation.provider}${delegation.thinking ? `, reasoning ${delegation.thinking}` : ""}) is now working on "${title}".`,
     "Its result will arrive in this conversation as a message when it finishes. Do not poll or wait in a loop: delegate more work, continue with something else, or end your turn.",
   ];
-  if (delegation.writes) {
+  if (delegation.place) {
+    const place = delegation.place;
+    const dirty = place.ownerDirty > 0 ? ` Your directory has ${place.ownerDirty === 1 ? "1 uncommitted change" : `${place.ownerDirty} uncommitted changes`}: the agent does not see ${place.ownerDirty === 1 ? "it" : "them"}.` : "";
+    lines.push(`It works in a worktree of its own on branch ${place.branch}, which started from your commit ${place.base.slice(0, 10)}.${dirty} Its result will say what tropero read on that branch; nothing reaches your directory until you merge it.`);
+    if (delegation.writes) lines.push(`Its lane is ${describeLane(delegation.writes)}. It holds that lane only in its own worktree, so the same files can still be given to another agent.`);
+  } else if (delegation.writes) {
     lines.push(`It may change files in ${describeLane(delegation.writes)}. Until it finishes, no other agent can be given those files, so do not change them yourself either.`);
   }
   for (const field of delegation.unsupported) {

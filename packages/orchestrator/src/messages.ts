@@ -1,5 +1,6 @@
 import { requestMarker, type RequestId } from "@tropero/core";
-import type { CriterionStatus, LeadMode, MailRelation, ResultStatus, SeatRole } from "@tropero/ledger";
+import type { CriterionStatus, LeadMode, MailRelation, ResultStatus, ResultWork, SeatRole } from "@tropero/ledger";
+import { describeLane } from "./lanes.ts";
 
 /** Tiền tố của mọi tin do tropero tự gửi vào một phiên. */
 export const SYSTEM_PREFIX = "[tropero]";
@@ -113,6 +114,19 @@ export interface BriefInput extends BriefTerms {
   ticket?: string | null;
   /** Các file và kết quả đính kèm, đã dựng thành văn bản. */
   attachments?: string;
+  /** Agent làm việc trong worktree riêng (D78): thư mục, nhánh, commit nó mọc ra, và lệnh dựng môi trường của dự án nếu có. */
+  place?: { cwd: string; branch: string; base: string; setup: string | null } | null;
+}
+
+/** Nơi một agent cách ly làm việc, và điều duy nhất chủ của nó nhận được: thứ đã commit trên nhánh. */
+function placeBlock(place: NonNullable<BriefInput["place"]>, owner: string): string {
+  const setup = place.setup === null ? "" : ` The project sets them up with this command; run it if your task needs them: \`${oneLine(place.setup)}\``;
+  return `
+
+# Where you work
+- Your working directory is a Git worktree of your own: \`${place.cwd}\`, on branch \`${place.branch}\`, which started from the commit \`${owner}\` was at (${place.base.slice(0, 10)}). Nothing you change here touches the files of \`${owner}\` or of another agent.
+- \`${owner}\` receives only what is committed on \`${place.branch}\`. Commit your work there before you report, unfinished work included. Do not switch branches, do not change any other branch, and do not push.
+- It is a fresh checkout: files that Git ignores, such as installed dependencies and build output, are not in it.${setup}`;
 }
 
 /** Khối lời của người. Agent không có tool thì không hỏi lại được, nên lối xử lý khi vênh nhau khác đi. */
@@ -200,7 +214,7 @@ export function childBrief(input: BriefInput): string {
 
 ${intentBlock(input.intent, ticket !== null)}# Task: ${quoteAgentText(input.title)}
 
-${quoteAgentText(input.task.trim())}${termsBlock(input, ticket !== null)}${attachments}
+${quoteAgentText(input.task.trim())}${termsBlock(input, ticket !== null)}${input.place ? placeBlock(input.place, input.ownerHandle) : ""}${attachments}
 
 ${finishRules(ticket, input.delegates.length > 0)}
 
@@ -732,6 +746,34 @@ export interface ResultView {
   /** Lời khai theo tiêu chí; `null` khi agent không báo cáo bằng tool. */
   criteria: CriterionView[] | null;
   gaps: string | null;
+  /** Số đo trên nhánh của một agent cách ly (D78), kèm làn của nhiệm vụ; `null`: agent dùng chung thư mục với chủ, hoặc chưa đo. */
+  work: (ResultWork & { lane: string[] | null }) | null;
+}
+
+/**
+ * Số đo tropero đọc trên nhánh của một agent cách ly (D78, D90), dạng đọc được; kết thúc bằng một dòng trống, rỗng khi không có.
+ * `forOwner`: người đọc là chủ của agent, người ghép được nhánh đó. Ví dụ dòng đầu:
+ * `Read by tropero on the agent's branch tropero/implementer-3, not the agent's account: it is at 1a2b3c4d5e, with 2 commits of its own that change 3 files: src/a.ts, src/b.ts, test/a.test.ts.`
+ */
+export function renderBranch(work: ResultView["work"], forOwner: boolean): string {
+  if (!work) return "";
+  if (work.head === null) return `tropero could not read the agent's branch ${work.branch}: ${work.error ?? "unknown error"}.\n\n`;
+  const listed = (shown: string[], total: number) => `${shown.join(", ")}${total > shown.length ? `, and ${total - shown.length} more` : ""}`;
+  const own =
+    work.commits === 0
+      ? "with no commit of its own"
+      : `with ${plural(work.commits, "commit", "commits")} of its own that ${work.commits === 1 ? "changes" : "change"} ${work.changedCount === 0 ? "no file" : `${plural(work.changedCount, "file", "files")}: ${listed(work.changed, work.changedCount)}`}`;
+  const lines = [`Read by tropero on the agent's branch ${work.branch}, not the agent's account: it is at ${work.head.slice(0, 10)}, ${own}.`];
+  if (work.outsideCount > 0) {
+    const lane = work.lane ? `its lane (${describeLane(work.lane)})` : "any lane: its task did not include changing files";
+    lines.push(`out_of_lane: ${plural(work.outsideCount, "of those files is", "of those files are")} outside ${lane}: ${listed(work.outside, work.outsideCount)}.`);
+  }
+  if (work.uncommittedCount > 0) {
+    lines.push(`uncommitted: its worktree ${work.path} holds ${plural(work.uncommittedCount, "thing that is", "things that are")} not on the branch: ${listed(work.uncommitted, work.uncommittedCount)}.`);
+  }
+  if (work.error) lines.push(`tropero could not read the rest: ${work.error}.`);
+  if (forOwner && work.commits > 0) lines.push(`None of it is in your directory until you merge it there: git merge ${work.branch}`);
+  return `${lines.join("\n")}\n\n`;
 }
 
 /** Một mục gửi lên một phiên cấp trên: câu hỏi, ghi chú, cảnh báo, lời báo leo thang, hoặc lời báo một việc người dùng đã làm thay. */
@@ -918,7 +960,7 @@ export function formatUpdates(notices: NoticeView[], results: ResultView[], mail
     const claims = renderClaims(result.criteria, result.gaps, context.evidenceMaxChars);
     const body = result.body.trim() === "" ? "(the agent left no report)" : quoteAgentText(truncateMiddle(result.body.trim(), context.maxChars));
     const cut = result.body.trim().length > context.maxChars ? `\n[Shortened. Read all of it with read_evidence, ref "${result.ref}".]` : "";
-    return `<agent-result agent="${result.handle}"${definition} task="${attribute(result.title)}" status="${result.status}" ref="${result.ref}"${handoff}${cause}${reason}>\n${claims}${body}${cut}\n</agent-result>`;
+    return `<agent-result agent="${result.handle}"${definition} task="${attribute(result.title)}" status="${result.status}" ref="${result.ref}"${handoff}${cause}${reason}>\n${renderBranch(result.work, true)}${claims}${body}${cut}\n</agent-result>`;
   });
 
   const reportBlocks = reports.map(

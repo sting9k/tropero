@@ -8,6 +8,7 @@ import { NO_DECLARATION, declarationAt, runCommand, type Declared, type ProjectD
 import type { TreeBudgets } from "./budget.ts";
 import type { Evidence } from "./evidence.ts";
 import type { Intents, Said } from "./intent.ts";
+import { Isolation } from "./isolation.ts";
 import { normalizeLane } from "./lanes.ts";
 import { assignmentBrief, plural, quoteAgentText, truncateMiddle, workStopMessage, type AssignmentView, type WorkReportView } from "./messages.ts";
 import { WorkReports } from "./reports.ts";
@@ -110,6 +111,8 @@ export class Work {
   private readonly settling = new Map<number, Promise<Retirement>>();
   private readonly submissions: Submissions;
   private readonly reports: WorkReports;
+  /** Worktree riêng của agent (D78): tạo và đo ở đó, gỡ ở đây. */
+  readonly isolation: Isolation;
 
   constructor(deps: WorkDeps) {
     this.deps = deps;
@@ -145,6 +148,14 @@ export class Work {
       bodyOf: (report, assignment) => this.reportBody(report, assignment),
       standing: (assignment) => this.submissions.standing(assignment),
       history: (assignment) => this.submissions.history(assignment),
+    });
+    this.isolation = new Isolation({
+      ledger: deps.ledger,
+      dir: deps.options?.dir ?? null,
+      root: (project) => this.root(project),
+      freeName: (project, root, wanted) => this.freeName(project, root, wanted),
+      declared: (project, commit) => this.declared(project, commit),
+      discard: async (worktree) => void (await this.settle(worktree, null)),
     });
   }
 
@@ -365,16 +376,41 @@ export class Work {
    */
   async advance(): Promise<void> {
     const now = this.clock.now();
+    // Trước mọi việc gỡ: kết quả của agent cách ly được đo khi worktree của nó còn đó.
+    await this.isolation.measure();
     for (const worktree of this.store.standingWorktrees()) {
-      const assignment = this.store.assignmentOfWorktree(worktree.id);
-      if (!assignment || (assignment.state !== "ending" && assignment.state !== "failed") || this.preparing.has(assignment.id)) continue;
       const retry = this.retries.get(worktree.id);
       if (retry && now < retry.at) continue;
-      await this.settle(worktree, null);
+      const assignment = this.store.assignmentOfWorktree(worktree.id);
+      if (!assignment) await this.retireAgentWorktree(worktree);
+      else if ((assignment.state === "ending" || assignment.state === "failed") && !this.preparing.has(assignment.id)) await this.settle(worktree, null);
     }
     for (const id of this.retries.keys()) if (!["preparing", "ready"].includes(this.store.getWorktree(id)?.state ?? "")) this.retries.delete(id);
     this.submissions.advance();
     await this.reports.watch();
+  }
+
+  /**
+   * Worktree của một agent cách ly (D78, D90) được gỡ khi agent đã xong và không ai còn cần thư mục đó: nhánh của nó đã nằm
+   * trong nhánh của chủ, hoặc chủ đã đóng. Chủ còn mở mà nhánh chưa ghép thì thư mục ở lại: chủ còn có thể ghép, hoặc cho
+   * agent làm tiếp. Worktree không có phiên nào là phần dở của một lần tạo bị cắt ngang.
+   */
+  private async retireAgentWorktree(worktree: WorktreeRow): Promise<void> {
+    if (this.isolation.isCreating(worktree.id)) return;
+    const agent = worktree.sessionId === null ? null : this.ledger.getSession(worktree.sessionId);
+    if (agent) {
+      if (agent.closedAt === null) return;
+      const ownerId = this.ledger.latestRequestFor(agent.id)?.ownerId ?? null;
+      const owner = ownerId === null ? null : this.ledger.getSession(ownerId);
+      if (owner && owner.closedAt === null) {
+        try {
+          if ((await this.inspect(worktree)).unmerged) return void this.retries.set(worktree.id, { at: this.clock.now() + RETRY_MS, why: "its branch is not in its owner's branch yet" });
+        } catch (error) {
+          return void this.retries.set(worktree.id, { at: this.clock.now() + RETRY_MS, why: messageOf(error) });
+        }
+      }
+    }
+    await this.settle(worktree, null);
   }
 
   // --- Nộp và tích hợp (D75) ---
@@ -504,6 +540,11 @@ export class Work {
     return this.settling.get(worktree.id) ?? this.alone(worktree.id, () => this.settleNow(worktree.id, askedBy));
   }
 
+  /** Worktree này đang được xét hoặc gỡ ngay lúc này. */
+  isRetiring(worktreeId: number): boolean {
+    return this.settling.has(worktreeId);
+  }
+
   /** Chạy một việc trên một worktree khi không việc nào khác đang chạy trên nó. Người gọi đã kiểm `settling` ngay trước, không `await` ở giữa. */
   private alone(id: number, run: () => Promise<Retirement>): Promise<Retirement> {
     const next = run().finally(() => this.settling.delete(id));
@@ -520,13 +561,20 @@ export class Work {
       return outcome;
     };
     // Điều thứ nhất của phép chứng minh: không phiên nào còn mở trong thư mục.
-    const inside = this.ledger.listOpenSessions().filter((session) => session.cwd === worktree.path || session.cwd.startsWith(`${worktree.path}${path.sep}`));
-    if (inside.length > 0) {
-      const sessions = inside.map((session) => session.handle ?? session.id);
-      return later({ state: "busy", sessions }, `sessions are still open in it: ${sessions.join(", ")}`);
-    }
+    const busy = () => {
+      const sessions = this.ledger
+        .listOpenSessions()
+        .filter((session) => session.cwd === worktree.path || session.cwd.startsWith(`${worktree.path}${path.sep}`))
+        .map((session) => session.handle ?? session.id);
+      return sessions.length === 0 ? null : later({ state: "busy", sessions }, `sessions are still open in it: ${sessions.join(", ")}`);
+    };
+    const occupied = busy();
+    if (occupied) return occupied;
     try {
       const findings = await this.inspect(worktree);
+      // Một agent được cho làm tiếp trong lúc Git đang xét thư mục: nó lại có người ở.
+      const reoccupied = busy();
+      if (reoccupied) return reoccupied;
       const losing = blockers(findings);
       const waiting = this.store.openApprovalFor(REMOVE_WORKTREE, subjectOf(worktree));
       if (losing.length === 0) {
@@ -548,7 +596,8 @@ export class Work {
 
   private async inspect(worktree: WorktreeRow): Promise<RemovalFindings> {
     // Danh sách "dựng lại được" đọc ở nhánh đích lúc này, như mọi thứ người khai (D74).
-    const tip = worktree.target === null ? null : await resolveCommit(worktree.project, worktree.target);
+    // Worktree của agent mà chủ không đứng trên nhánh nào: commit riêng của nó là thứ nằm sau commit nó mọc ra.
+    const tip = worktree.target === null ? worktree.base : await resolveCommit(worktree.project, worktree.target);
     const declared = tip === null ? null : await this.declared(worktree.project, tip);
     return inspectRemoval(worktree.project, { path: worktree.path, branch: worktree.branch, target: tip, rebuildable: declared?.ok ? declared.declaration.worktree.rebuildable : [] });
   }
@@ -570,7 +619,7 @@ export class Work {
   /** Nội dung của một mục chờ duyệt: dựng từ thứ Git báo, không từ lời của agent nào. */
   private describeLoss(worktree: WorktreeRow, findings: RemovalFindings, losing: string[]): string {
     const assignment = this.store.assignmentOfWorktree(worktree.id);
-    const whose = assignment ? `the work of ${assignment.handle} ("${assignment.title}")` : `the worktree ${worktree.name}`;
+    const whose = assignment ? `tropero ended the work of ${assignment.handle} ("${assignment.title}")` : `The agent ${worktree.name} has finished, and tropero`;
     const shown = losing.slice(0, LOSING_LINES).map((line) => `- ${line}`);
     if (losing.length > shown.length) shown.push(`- … and ${losing.length - shown.length} more`);
     const commits =
@@ -578,7 +627,7 @@ export class Work {
         ? `Commits of branch ${worktree.branch} that are not in ${worktree.target === null ? "any other branch" : shortRef(worktree.target)} are not at stake: on approval tropero first keeps them under refs/tropero/kept/${worktree.name}.`
         : "";
     return [
-      `tropero ended ${whose} and wants to remove its worktree at ${worktree.path}. These things exist only there and would be deleted with it:`,
+      `${whose} ${assignment ? "and " : ""}wants to remove its worktree at ${worktree.path}. These things exist only there and would be deleted with it:`,
       ...shown,
       commits,
       "Approve: the worktree and these files are deleted. Deny: the worktree and its branch stay as they are, and tropero does not touch them again.",
@@ -613,7 +662,7 @@ export class Work {
       title: assignment?.title ?? "",
       what: `Removing the worktree of ${who} would delete files that exist nowhere else`,
       text: approval.body,
-      done: `Closed ${who} and left its worktree in place. tropero removes nothing there until you decide.`,
+      done: `${assignment ? `Closed ${who} and left its worktree in place` : `${who} has finished, and its worktree was left in place`}. tropero removes nothing there until you decide.`,
       next: [`tropero approve ${approval.id}${approval.confirm ? ` ${approval.confirm}` : ""}`, `tropero deny ${approval.id}`],
       since: approval.createdAt,
       waitingMs: this.clock.now() - approval.createdAt,

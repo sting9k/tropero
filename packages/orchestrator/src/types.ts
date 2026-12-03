@@ -587,6 +587,8 @@ export interface Delegation {
   unsupported: Array<{ field: string; reason: string }>;
   /** Làn ghi agent đang giữ; `null`: agent không ghi file. */
   writes: string[] | null;
+  /** Agent làm việc trong worktree riêng (D78): nhánh, commit nó mọc ra, và số thay đổi chưa commit của chủ không có trong đó. */
+  place?: { branch: string; base: string; ownerDirty: number } | null;
 }
 
 export const DEFAULT_LIMITS: OrchestratorLimits = {

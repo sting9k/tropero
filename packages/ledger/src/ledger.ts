@@ -262,6 +262,33 @@ export interface ResultRow {
   reason: string | null;
   /** Lời khai theo từng tiêu chí, khi agent báo cáo bằng tool. */
   claims: Claims | null;
+  /** Số đo trên nhánh của agent; `null`: agent không có worktree riêng, hoặc kết quả chưa được đo. */
+  work: ResultWork | null;
+}
+
+/**
+ * Thứ tropero đọc được trên nhánh của một agent làm việc trong worktree riêng (D78, D90), lúc kết quả được giao cho chủ.
+ * Đường dẫn tính từ thư mục làm việc của agent, cùng toạ độ với làn. Mỗi danh sách bị cắt; trường `…Count` là tổng thật.
+ */
+export interface ResultWork {
+  branch: string;
+  /** Thư mục làm việc của agent. */
+  path: string;
+  /** Commit worktree mọc ra: nơi chủ đang đứng lúc giao việc. */
+  base: string;
+  /** Đầu nhánh lúc đo. `null`: không đọc được, và `error` nói vì sao. */
+  head: string | null;
+  commits: number;
+  /** File khác đi giữa `base` và `head`. */
+  changed: string[];
+  changedCount: number;
+  /** Trong số đó, file nằm ngoài làn của nhiệm vụ. */
+  outside: string[];
+  outsideCount: number;
+  /** Thay đổi chưa commit và file chưa theo dõi còn trong worktree: chúng không nằm trên nhánh. */
+  uncommitted: string[];
+  uncommittedCount: number;
+  error: string | null;
 }
 
 /**
@@ -390,7 +417,7 @@ const SESSION_COLUMNS =
 const REQUEST_COLUMNS = "id, kind, owner_id, target_id, title, body, state, created_at, settled_at, report_mode, ticket, report, report_at, nudges, brief, intent_id, turns, tokens, cache_tokens, task_at, active_ms, active_at, expired_at";
 const TREE_COLUMNS = "id, turns, tokens, cache_tokens, tokens_added, warned_at, stopped_at, nudges, rejections, alerts, budget_stops, reanchors";
 const TREE_COUNTER_COLUMNS: Record<TreeCounter, string> = { nudges: "nudges", rejections: "rejections", alerts: "alerts", budgetStops: "budget_stops", reanchors: "reanchors" };
-const RESULT_COLUMNS = "id, request_id, session_id, result_index, status, body, detail, message_id, inline, created_at, context_tokens, reason, claims";
+const RESULT_COLUMNS = "id, request_id, session_id, result_index, status, body, detail, message_id, inline, created_at, context_tokens, reason, claims, work";
 const NOTICE_COLUMNS =
   "id, kind, session_id, owner_id, request_id, body, state, answer, message_id, created_at, closed_at, reminders, reminded_at, escalations, escalated_at, human_at, answered_by, subject, ref";
 const OUTBOX_COLUMNS = "id, recipient_id, kind, body, behavior, state, attempts, attempts_base, ref_id, created_at, last_attempt_at, last_error";
@@ -489,6 +516,7 @@ function toResult(row: Row): ResultRow {
     contextTokens: (row.context_tokens as number | null) ?? null,
     reason: (row.reason as string | null) ?? null,
     claims: row.claims ? (JSON.parse(row.claims as string) as Claims) : null,
+    work: row.work ? (JSON.parse(row.work as string) as ResultWork) : null,
   };
 }
 

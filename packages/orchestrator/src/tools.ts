@@ -57,8 +57,11 @@ const READ_EVIDENCE = {
   inputSchema: { type: "object", additionalProperties: false, required: ["ref"], properties: EVIDENCE_PARAMS },
 } as const;
 
-/** `models`: các model được chọn cho từng lần giao (D52); rỗng thì lược đồ không có `model` và `thinking`. */
-export function delegateTool(roster: string, maxActive: number, models: readonly string[]): ToolDefinition {
+/**
+ * `models`: các model được chọn cho từng lần giao (D52); rỗng thì lược đồ không có `model` và `thinking`.
+ * `isolation`: thư mục của người gọi nằm trong một repo Git, nên agent có thể được cho worktree riêng (D78).
+ */
+export function delegateTool(roster: string, maxActive: number, models: readonly string[], isolation = false): ToolDefinition {
   return {
     name: "delegate_agent",
     description:
@@ -80,6 +83,16 @@ export function delegateTool(roster: string, maxActive: number, models: readonly
         },
         ...TERMS_PARAMS,
         files: FILES_PARAM,
+        ...(isolation
+          ? {
+              isolation: {
+                type: "string",
+                enum: ["worktree"],
+                description:
+                  "Give the agent a Git worktree of its own, on a branch of its own that starts from the commit your directory is at. Your uncommitted changes are not in it. It cannot disturb your files or another agent's, so it may be given a lane that another agent holds; tropero reads its branch when it reports and tells you which files it changed and which of them are outside its lane. Nothing reaches your directory until you merge that branch. Leave it out to start the agent in your own directory.",
+              },
+            }
+          : {}),
         ...(models.length > 0
           ? {
               model: { type: "string", enum: [...models], description: "Run this agent on this model instead of its type's own. Leave it out unless the task calls for a particular model." },
@@ -579,6 +592,19 @@ export function optionalCount(input: Record<string, unknown>, tool: string, fiel
 }
 
 /** Đọc `status` của `report_result`. */
+/** Đọc `isolation` của `delegate_agent`: `true` khi agent được cho worktree riêng (D78). */
+export function parseIsolation(input: Record<string, unknown>, tool: string): boolean {
+  const value = input.isolation;
+  if (value === undefined || value === null) return false;
+  if (value === "worktree") return true;
+  throw new TroperoError({
+    category: "invalid_request",
+    operation: `tool.${tool}`,
+    message: '"isolation" can only be "worktree".',
+    nextAction: "Leave it out to start the agent in your own directory.",
+  });
+}
+
 export function parseOutcome(input: Record<string, unknown>, tool: string): AgentOutcome {
   const value = input.status;
   if (typeof value === "string" && (AGENT_OUTCOMES as readonly string[]).includes(value)) return value as AgentOutcome;

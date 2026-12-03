@@ -1,6 +1,6 @@
 import type { SQLInputValue } from "node:sqlite";
 import { TroperoError, asMessageId, asSessionId, type MessageId, type SessionId } from "@tropero/core";
-import type { Brief, Claims, LeadMode } from "./ledger.ts";
+import type { Brief, Claims, LeadMode, ResultWork } from "./ledger.ts";
 
 type Row = Record<string, unknown>;
 
@@ -344,6 +344,18 @@ export class WorkStore {
   /** Thư mục đã sẵn và phiên của nó đã mở. */
   readyWorktree(id: number, sessionId: SessionId): void {
     this.sql.run("UPDATE worktrees SET state = 'ready', session_id = ? WHERE id = ? AND state = 'preparing'", sessionId, id);
+  }
+
+  /** Kết quả chưa được đo của các phiên có worktree riêng (D90), cũ trước. */
+  unmeasuredResults(): Array<{ id: string; sessionId: SessionId }> {
+    return this.sql
+      .all("SELECT r.id, r.session_id FROM results r JOIN worktrees w ON w.session_id = r.session_id WHERE r.work IS NULL ORDER BY r.result_index")
+      .map((row) => ({ id: row.id as string, sessionId: asSessionId(row.session_id as string) }));
+  }
+
+  /** Ghi số đo trên nhánh vào một kết quả, một lần: kết quả đã có số đo thì giữ nguyên. */
+  setResultWork(resultId: string, work: ResultWork): void {
+    this.sql.run("UPDATE results SET work = ? WHERE id = ? AND work IS NULL", JSON.stringify(work), resultId);
   }
 
   /** Worktree rời khỏi tay tropero: đã gỡ (`removed`, kèm ref lưu nếu có), hoặc người không cho gỡ (`kept`). */

@@ -642,4 +642,9 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX work_reports_undelivered ON work_reports(assignment_id) WHERE message_id IS NULL;
   CREATE INDEX work_reports_by_message ON work_reports(message_id) WHERE message_id IS NOT NULL;
   `,
+  // 18: số đo trên nhánh của một agent làm việc trong worktree riêng (D78, D90).
+  `
+  -- Thứ tropero đọc được trên nhánh của agent lúc giao kết quả, dạng JSON. NULL: agent không có worktree riêng, hoặc chưa được đo.
+  ALTER TABLE results ADD COLUMN work TEXT;
+  `,
 ];
