@@ -143,7 +143,7 @@ export class TriggerStore {
   /**
    * Ghế nhận vừa bị đóng. Các lần giao đã tới nó như một tin (loại `kind`, `ref_id` là id của lần giao) mà tin đó chưa có biên
    * nhận, hoặc host đã từ chối hẳn, trở thành bị giữ với lý do `reason`: không có dấu hiệu nào là ai đã đọc chúng. `opening`: ghế
-   * chưa xong lượt nào, nên lần giao đã mở nó cũng chưa được đọc. Mỗi dòng nhận id mới, như ở `accept`; giờ nhận giữ nguyên.
+   * chưa làm gì cả, nên lần giao đã mở nó cũng chưa được đọc. Mỗi dòng nhận id mới, như ở `accept`; giờ nhận giữ nguyên.
    */
   giveBack(seatId: SessionId, kind: string, reason: string, opening: boolean): TriggerDeliveryRow[] {
     const now = this.sql.now();
@@ -175,6 +175,11 @@ export class TriggerStore {
         return this.find(row.source, row.delivery) as TriggerDeliveryRow;
       });
     });
+  }
+
+  /** Ghế này được mở bởi một lần giao còn tính là đã chuyển cho nó. */
+  opened(seatId: SessionId): boolean {
+    return this.sql.get("SELECT 1 AS n FROM trigger_deliveries WHERE seat_id = ? AND state = 'acted' AND opened = 1 LIMIT 1", seatId) !== undefined;
   }
 
   /** Các lần giao đã chuyển cho một ghế từ `since`, mới trước: thứ bản bàn giao của ghế đó kể lại. */

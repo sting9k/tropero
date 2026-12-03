@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { describe, it } from "node:test";
 import type { SessionRow } from "@tropero/ledger";
-import type { InboxItem, TriggerReply, TriggerSource } from "@tropero/orchestrator";
+import { describeHalt, type InboxItem, type TriggerReply, type TriggerSource } from "@tropero/orchestrator";
 import { MINUTE, NO_INTENT, TOOLS, WORK, hold, project, quiesce, repo, seeded, toNoon, until, world, type Tuning } from "./world.ts";
 
 const HOUR = 60 * MINUTE;
@@ -71,6 +71,7 @@ async function desk(options: { source?: Partial<TriggerSource>; tuning?: Tuning;
 }
 
 const TAKEN: TriggerReply = { status: 202, result: "taken", reason: null };
+const HALTED: TriggerReply = { status: 200, result: "held", reason: "halted" };
 const eventBlock = (text: string, attributes = `trigger="issues" source="GitHub repository acme/shop" type="issues.opened" author="alice (OWNER)" url="${URL}"`) =>
   [
     "# The event",
@@ -347,7 +348,24 @@ describe("what an event of a trigger sets off", () => {
     await quiesce(d.w);
   });
 
-  it("gives the event that opened a Manager back to the user when that Manager is closed before it ended a turn", async () => {
+  it("does not give back the event that opened a Manager once that Manager has answered, also when tropero was not running as its first turn ended", async () => {
+    const d = await desk({ source: { say: `[[sleep:200]] ${SAY}` } });
+    assert.deepEqual(d.post(issue(), { delivery: "r1" }), TAKEN);
+    await d.done();
+    const manager = d.seat("manager-1").hostSessionId;
+    d.w.crash();
+    await until(async () => (await d.w.host.readTranscript(manager, { limit: 5 })).some((entry) => entry.role === "assistant"), "the Manager to answer while tropero is down");
+    await d.w.boot();
+    await d.done();
+    assert.equal(d.seat("manager-1").turns, 0);
+    const report = await d.w.orchestrator.closeSeat({ session: "manager-1" });
+    assert.deepEqual(report.events, []);
+    assert.equal(d.w.ledger.triggers.find("issues", "r1")?.state, "acted");
+    assert.deepEqual(d.inbox().filter((item) => item.kind === "trigger"), []);
+    await quiesce(d.w);
+  });
+
+  it("gives the event that opened a Manager back to the user when that Manager is closed before it answered or called a tool", async () => {
     // Lượt đầu của Manager kéo dài: nó bị đóng khi chưa có dấu hiệu gì là đã đọc lời mở.
     const d = await desk({ source: { say: `[[sleep:60000]] ${SAY}` } });
     assert.deepEqual(d.post(issue(), { delivery: "o1" }), TAKEN);
@@ -584,11 +602,11 @@ describe("events that reach one project at the same moment", () => {
     await until(() => gate.reached(), "the agent host to be asked for the Manager");
     const mine = d.w.orchestrator.openSeat({ role: "manager", provider: "fake/model", cwd: d.dir }).then((seat) => seat.handle, (error: Error) => error.message);
     gate.release();
-    await mine;
+    const theirs = await mine;
     await d.done();
-    const managers = d.w.ledger.openSeats().filter((seat) => seat.role === "manager");
-    assert.equal(managers.length, 1);
-    assert.equal(d.w.ledger.triggers.find("issues", "delivery-1")?.state, "acted");
+    assert.deepEqual(d.w.ledger.openSeats().filter((seat) => seat.role === "manager").map((seat) => seat.handle), [theirs]);
+    const row = d.w.ledger.triggers.find("issues", "delivery-1");
+    assert.deepEqual([row?.state, row?.opened, (await d.events(String(theirs))).length], ["acted", false, 1]);
     assert.deepEqual(d.inbox().filter((item) => item.kind === "trigger"), []);
     await quiesce(d.w);
   });
@@ -761,7 +779,7 @@ describe("what holds a trigger back", () => {
     d.sources.push(asks);
     d.secrets.site = SECRET;
     await d.w.orchestrator.haltSeats({ all: true });
-    assert.deepEqual(d.post(issue(), { delivery: "h1" }), TAKEN);
+    assert.deepEqual(d.post(issue(), { delivery: "h1" }), HALTED);
     await d.done();
     assert.deepEqual(d.seats(), ["lead-1"]);
     assert.deepEqual(d.inbox().filter((item) => item.kind === "trigger").map((item) => [item.subject, why(item), item.next]), [
@@ -780,6 +798,44 @@ describe("what holds a trigger back", () => {
     assert.deepEqual(d.post(issue(), { delivery: "h1" }), TAKEN);
     await d.done();
     assert.deepEqual(d.seats().sort(), ["lead-1", "manager-1", "manager-2"]);
+    await quiesce(d.w);
+  });
+
+  it("holds every event of a burst with the reason that the user halted every session, not with a daily limit the trigger did not reach", async () => {
+    const d = await desk({ source: { perDay: 2 } });
+    await d.w.orchestrator.haltSeats({ all: true });
+    assert.deepEqual([1, 2, 3, 4].map((n) => d.post(issue({ title: `Event ${n}` }), { delivery: `b${n}` })), [HALTED, HALTED, HALTED, HALTED]);
+    await d.done();
+    assert.deepEqual(d.inbox().filter((item) => item.kind === "trigger").map((item) => item.subject), ["halted"]);
+    await quiesce(d.w);
+  });
+
+  it("holds what triggers would open after the user halts every session while none is open", async () => {
+    const d = await desk();
+    await d.w.orchestrator.closeSeat({ session: "lead-1" });
+    const report = await d.w.orchestrator.haltSeats({ all: true });
+    assert.equal(describeHalt(report, true), "No session is open, so none was halted.");
+    assert.equal(d.w.orchestrator.triggerOverview().stopped, true);
+    assert.deepEqual(d.post(issue(), { delivery: "n1" }), HALTED);
+    await d.done();
+    assert.deepEqual(d.seats(), []);
+    await quiesce(d.w);
+  });
+
+  it("goes on holding events when the user's resume of every session is refused because a halt is still under way", async () => {
+    const d = await desk();
+    const gate = hold(d.w, "cancelTurn");
+    const halting = d.w.orchestrator.haltSeats({ all: true });
+    await until(() => gate.reached(), "the halt to reach the agent host");
+    assert.throws(() => d.w.orchestrator.resumeSeats({ all: true }), /lead-1 is still being halted\./);
+    assert.equal(d.w.orchestrator.triggerOverview().stopped, true);
+    assert.deepEqual(d.post(issue(), { delivery: "u1" }), HALTED);
+    gate.release();
+    await halting;
+    assert.deepEqual(d.w.orchestrator.resumeSeats({ all: true }), { resumed: ["lead-1"] });
+    assert.equal(d.w.orchestrator.triggerOverview().stopped, false);
+    await d.done();
+    assert.deepEqual(d.seats(), ["lead-1"]);
     await quiesce(d.w);
   });
 

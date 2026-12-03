@@ -735,13 +735,14 @@ export class Orchestrator implements ToolSurface {
   async haltSeats(input: { session: string } | { staff: true } | { all: true }): Promise<HaltReport> {
     const operation = "orchestrator.haltSeats";
     const scope: HaltScope = "session" in input ? { scope: "target", seat: this.requireSeat(input.session, operation).id } : "staff" in input ? { scope: "staff" } : { scope: "all" };
-    if (this.halts.seatsIn(scope).length === 0) {
+    // Dừng tất cả khi chưa ghế nào mở vẫn có việc để làm: đặt mốc giữ các trigger tự chạy (D119).
+    if (scope.scope !== "all" && this.halts.seatsIn(scope).length === 0) {
       const chief = this.ledger.openSeats().some((seat) => seat.role === "chief");
       throw new TroperoError({
         category: "invalid_request",
         operation,
-        message: scope.scope === "staff" ? (chief ? "No session is open under the Chief." : "No Chief is open, so no session is under one.") : "No session is open.",
-        nextAction: scope.scope === "staff" && !chief ? 'Name a session, or halt every session with "tropero halt --all".' : 'Run "tropero status" to see the sessions.',
+        message: chief ? "No session is open under the Chief." : "No Chief is open, so no session is under one.",
+        nextAction: chief ? 'Run "tropero status" to see the sessions.' : 'Name a session, or halt every session with "tropero halt --all".',
       });
     }
     return this.halts.halt(scope, { since: this.clock.now(), asker: null, operation });
@@ -1121,6 +1122,9 @@ export class Orchestrator implements ToolSurface {
   /** Đóng một ghế đã được xác định. `by`: ghế đã ra lệnh đóng, `null` khi là người. `onClose` chạy trong cùng giao dịch đóng phiên trong sổ cái. */
   private async retireSeat(seat: Seat, operation: string, by: SessionId | null = null, onClose?: () => void): Promise<CloseReport> {
     const handle = seat.handle ?? seat.id;
+    // Sổ cái chỉ đếm lượt nó thấy kết thúc. Ghế do một sự kiện mở ra mà chưa có lượt nào được hỏi lại ở host trước khi gì được
+    // đóng: phiên đã trả lời hay đã gọi tool thì nó đã đọc sự kiện, dù lượt đầu còn chạy hay tropero đã lỡ lúc lượt đó kết thúc.
+    const idle = seat.turns === 0 && this.triggers.openedSeat(seat.id) && !(await this.hasActed(seat));
     if (this.renewing.has(seat.id)) throw new TroperoError({ category: "agent_busy", operation, message: `${handle} is being renewed.`, nextAction: "Wait for that renewal to finish." });
     const working = this.atWork(seat.id);
     if (working.length > 0) {
@@ -1146,7 +1150,7 @@ export class Orchestrator implements ToolSurface {
       onClose?.();
       // Ghế đã gửi thư mà ghế này chưa đọc: nó được báo, để không chờ một câu trả lời sẽ không tới (D108). Sự kiện của trigger mà
       // ghế này chưa đọc trở về hàng chờ của người (D116).
-      return { told: this.supervision.tellSenders(seat, by), events: this.triggers.seatClosed(seat.id, seat.turns === 0) };
+      return { told: this.supervision.tellSenders(seat, by), events: this.triggers.seatClosed(seat.id, idle && this.ledger.getSession(seat.id)?.turns === 0) };
     });
     this.forget(seat.id);
     // Cổng đang chạy cho các nhóm ứng viên của ghế này không còn ai chờ.
@@ -1176,6 +1180,15 @@ export class Orchestrator implements ToolSurface {
       staffNow: above ? (above.handle ?? above.id) : null,
       standing: seat.role === "manager" && seat.project !== null ? this.work.standing(seat.project) : [],
     };
+  }
+
+  /** Phiên host của một ghế đã nói hay đã gọi tool lần nào chưa. Host không trả lời thì không có dấu hiệu nào: `false`. */
+  private async hasActed(seat: Seat): Promise<boolean> {
+    try {
+      return (await this.host.readTranscript(seat.hostSessionId, { limit: 20 })).some((entry) => entry.role !== "user");
+    } catch {
+      return false;
+    }
   }
 
   /** Hỏi phiên host sắp bị thay một ghi chú bàn giao. Không có ghi chú thì `text` là `null` kèm lý do, và việc đổi phiên vẫn đi tiếp. */

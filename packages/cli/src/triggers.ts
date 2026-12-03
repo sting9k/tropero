@@ -101,13 +101,16 @@ export class TriggerFiles {
     return this.load().problem ?? this.readSecrets().problem;
   }
 
-  /** File bí mật hỏng không được đọc như file rỗng: lệnh kế sẽ ghi đè nó và xoá bí mật của mọi nguồn. */
+  /**
+   * File bí mật hỏng không được đọc như file rỗng: lệnh kế sẽ ghi đè nó và xoá bí mật của mọi nguồn. Mọi mục là chuỗi được giữ
+   * nguyên, kể cả mục quá ngắn để dùng: lệnh sửa một nguồn không xoá mục của nguồn khác.
+   */
   private readSecrets(): { secrets: Record<string, string>; problem: string | null } {
     if (!existsSync(this.secretsFile)) return { secrets: {}, problem: null };
     try {
       const parsed = JSON.parse(readFileSync(this.secretsFile, "utf8")) as unknown;
       if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw invalid("it must hold one object");
-      return { secrets: Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].length >= SECRET_MIN)), problem: null };
+      return { secrets: Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === "string")), problem: null };
     } catch (error) {
       return {
         secrets: {},
@@ -120,8 +123,15 @@ export class TriggerFiles {
     return this.readSecrets().secrets;
   }
 
+  /** Bí mật dùng được của một nguồn. `null`: không có, hoặc quá ngắn để là một bí mật. */
   secretOf(name: string): string | null {
-    return this.secrets()[name] ?? null;
+    const secret = this.secrets()[name];
+    return secret !== undefined && secret.length >= SECRET_MIN ? secret : null;
+  }
+
+  /** File đang giữ các bí mật, để chỉ người tới đúng chỗ. */
+  get secretsPath(): string {
+    return this.secretsFile;
   }
 
   private write(file: string, value: unknown, mode: number): void {

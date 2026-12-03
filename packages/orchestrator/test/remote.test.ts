@@ -637,6 +637,37 @@ describe("what lies in a mailbox is data, whoever put it there", () => {
     assert.equal(t.a.ledger.remote.counts().queued, 0);
   });
 
+  it("keeps the name the user gave a machine they registered while the connection to it is down and only the card it pushed can be read", async () => {
+    const t = await pair({ b: { remote: { enabled: true, everyMs: 24 * HOUR, name: "bself" } } });
+    t.b.host.link(t.a.host, "laptop");
+    await rounds(t, 2);
+    t.a.host.cutLink(t.b.host.serverId, true);
+    await rounds(t, 2);
+    assert.match(await t.a.ok(t.a.lead, "list_peers"), /^You have 1 peer:\n- lead-1@devbox \(Lead\) on another machine$/);
+    await send(t.a, "lead-1@devbox", "Under the name my user gave your machine.");
+    await rounds(t);
+    await until(async () => (await arrivals(t.b, "Under the name my user gave your machine.")) === 1, "the message to arrive");
+  });
+
+  it("keeps the newer list of sessions it read on a machine itself when the connection drops and an older card that machine once pushed is all that is left: the machine goes quiet instead", async () => {
+    const t = await pair();
+    // Một thời gian `b` cũng gọi được `a` và đẩy thẻ sang; rồi đường đó mất, thẻ đã đẩy nằm lại trong hộp thư của `a`.
+    t.b.host.link(t.a.host, "laptop");
+    await rounds(t, 2);
+    t.b.host.cutLink(t.a.host.serverId, true);
+    await t.b.orchestrator.closeSeat({ session: "lead-1" });
+    await t.b.orchestrator.openSeat({ role: "lead", provider: "fake/model", cwd: project() });
+    t.a.advance(3 * HOUR);
+    t.b.advance(3 * HOUR);
+    await rounds(t, 2);
+    assert.match(await t.a.ok(t.a.lead, "list_peers"), /^You have 1 peer:\n- lead-2@devbox \(Lead\) on another machine$/);
+    t.a.host.cutLink(t.b.host.serverId, true);
+    t.a.advance(20 * MINUTE);
+    await t.a.orchestrator.carryRemote();
+    assert.match(await t.a.ok(t.a.lead, "list_peers"), /^You have 1 peer:\n- lead-2@devbox \(Lead\) on another machine, last heard from 20m ago: /);
+    assert.deepEqual(t.a.orchestrator.remoteLinks().machines.map(({ name, quiet, seats }) => ({ name, quiet, seats })), [{ name: "devbox", quiet: true, seats: 1 }]);
+  });
+
   it("tells a sender only that its message was refused when the reason given is not one tropero knows", async () => {
     const t = await pair();
     await send(t.a, "lead-1@devbox", "Hello there.");

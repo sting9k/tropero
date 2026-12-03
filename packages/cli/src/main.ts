@@ -185,6 +185,9 @@ async function trigger(args: Parsed, io: CliIo): Promise<number> {
       const place = placeOf(source.project);
       io.out(`${source.name}  http://127.0.0.1:${port}/hooks/${source.name}`);
       for (const line of describeTrigger(source, place.trusted, place.root)) io.out(line);
+      if (!files.problem && files.secretOf(source.name) === null) {
+        io.out(`  Secret:      none that can be used in ${files.secretsPath} (missing, or shorter than 16 characters), so every delivery is refused. Run "tropero trigger remove ${source.name}", add the trigger again, and set its new secret in the webhook.`);
+      }
       const seen = overview?.sources.find((entry) => entry.source.name === source.name);
       if (seen) {
         const { today } = seen;

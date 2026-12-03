@@ -914,7 +914,6 @@ export const MIGRATIONS: readonly string[] = [
   `
   CREATE INDEX mail_by_remote_sender ON mail(remote_sender) WHERE remote_sender IS NOT NULL;
   CREATE INDEX mail_by_remote_recipient ON mail(remote_recipient) WHERE remote_recipient IS NOT NULL;
-  DROP INDEX remote_outbox_queued;
   CREATE INDEX remote_outbox_by_seat ON remote_outbox(to_seat, state);
   CREATE INDEX approvals_by_subject ON approvals(kind, subject);
   -- Băm của đúng các byte đã ký: cùng thân tới dưới một id khác là một bản chép lại, không phải một sự kiện mới.

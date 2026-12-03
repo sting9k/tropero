@@ -442,7 +442,12 @@ export class Remote {
         // Host mà máy này gọi sang được thì đọc thẳng ở hộp thư của nó.
         if (!theirs || theirs.server !== key.slice(CARD_PREFIX.length) || theirs.server === me.server || reachable(theirs.server) || this.twin(theirs, me)) continue;
         pushed.add(theirs.server);
-        this.meet(theirs, { routed: false, mailbox: null, label: theirs.label });
+        // Thẻ đẩy cũ hơn danh bạ máy này đã tự đọc ở hộp thư của máy kia (đường đẩy của nó đứt từ trước): danh bạ mới hơn ở lại,
+        // và máy kia thành im lặng thay vì được ghi là vừa nghe.
+        const known = this.ledger.remote.host(theirs.server);
+        if (known && known.ledger === theirs.ledger && known.beat !== null && theirs.beat < known.beat) continue;
+        // Host đã đăng ký mà đường sang đang đứt vẫn mang tên người đã đặt cho nó, không đổi sang tên nó tự xưng.
+        this.meet(theirs, { routed: false, mailbox: null, label: directory.hosts.find((host) => host.serverId === theirs.server)?.label ?? "" });
       }
       // Tropero đã rút thẻ, hoặc host không còn được đăng ký: ghế của nó thôi được kể. Dòng và thư đang chờ ở lại.
       for (const host of this.ledger.remote.hosts()) {

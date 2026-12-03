@@ -45,7 +45,9 @@ export function describeHalt(report: HaltReport, forUser: boolean): string {
   const fresh = report.nodes.filter((node) => node.state === "halted").length;
   const running = report.nodes.flatMap((node) => node.running);
   const head =
-    fresh === 0
+    report.nodes.length === 0
+      ? "No session is open, so none was halted."
+      : fresh === 0
       ? "Nothing new was halted: every session in that scope was halted already."
       : `Halted ${plural(fresh, "session", "sessions")}: nothing in ${fresh === 1 ? "it" : "them"} runs until ${forUser ? 'you run "tropero resume <name>", or "tropero resume --all"' : `the user resumes ${fresh === 1 ? "it" : "them"}, and only the user can`}. Nothing was deleted.`;
   const line = (node: HaltNode) => {
@@ -272,12 +274,14 @@ export class Halts {
     const { ledger } = this.deps;
     const refuse = (message: string, nextAction: string, category: "invalid_request" | "agent_busy" = "invalid_request") => new TroperoError({ category, operation, message, nextAction });
     const seats = ("all" in target ? this.seatsIn({ scope: "all" }) : this.seatsIn({ scope: "target", seat: target.seat })).filter((seat) => seat.haltedAt !== null);
-    if ("all" in target && haltedAll(ledger)) {
-      ledger.setConfig(HALT_ALL_KEY, "");
-      // Mọi ghế bị dừng đã được đóng hoặc cho chạy lại từng cái: chỉ còn mốc của lần dừng tất cả để gỡ.
-      if (seats.length === 0) return { resumed: [] };
-    }
+    // Mốc của lần dừng tất cả chỉ được gỡ khi lệnh này thật sự cho chạy lại: một lệnh bị từ chối không được để trigger tự chạy.
+    const mark = "all" in target && haltedAll(ledger);
     if (seats.length === 0) {
+      // Mọi ghế bị dừng đã được đóng hoặc cho chạy lại từng cái: chỉ còn mốc của lần dừng tất cả để gỡ.
+      if (mark) {
+        ledger.setConfig(HALT_ALL_KEY, "");
+        return { resumed: [] };
+      }
       const halted = ledger.haltedSeats().map(handleOf);
       const top = "seat" in target ? ledger.getSession(target.seat) : null;
       throw refuse(
@@ -290,6 +294,7 @@ export class Halts {
     const busy = seats.filter((seat) => underWay.has(seat.id));
     if (busy.length > 0) throw refuse(`${busy.map(handleOf).join(", ")} ${busy.length === 1 ? "is" : "are"} still being halted.`, "Run this again in a moment.", "agent_busy");
     ledger.transaction(() => {
+      if (mark) ledger.setConfig(HALT_ALL_KEY, "");
       const open = ledger.openSeats();
       const resumed = new Set(ledger.resumeSessions(seats.map((seat) => seat.id)));
       const byBoss = new Map<SessionId, SessionRow[]>();

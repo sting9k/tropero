@@ -281,7 +281,8 @@ describe("tropero halt, typed by the user", () => {
     assert.equal(await refused(w, chief, "stop_hierarchy", { scope: "staff", reason: WHY }), "You supervise no session right now, so there is nothing to halt.\nlist_staff shows who is under you.");
     assert.equal(await failure(w.orchestrator.haltSeats({ staff: true })), 'No session is open under the Chief.\nRun "tropero status" to see the sessions.');
     await w.orchestrator.closeSeat({ session: "chief-1" });
-    assert.equal(await failure(w.orchestrator.haltSeats({ all: true })), 'No session is open.\nRun "tropero status" to see the sessions.');
+    // Dừng tất cả thì không bị từ chối: nó còn giữ thứ chưa mở (ca của trigger kiểm điều đó).
+    assert.equal(describeHalt(await w.orchestrator.haltSeats({ all: true }), true), "No session is open, so none was halted.");
     await quiesce(w);
   });
 

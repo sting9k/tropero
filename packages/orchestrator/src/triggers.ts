@@ -280,6 +280,13 @@ export class Triggers {
     };
     const day = dayOf(clock.now());
     const taken = { source: source.name, delivery, digest, day, event, rule: ruleOf(source) };
+    // Người đã dừng tất cả: giữ ngay ở cửa với đúng lý do đó. Một đợt sự kiện tới lúc này không được tính vào trần mỗi ngày rồi bị
+    // giữ vì trần, với lời khuyên nới một trần không phải là nguyên nhân.
+    if (source.auto && haltedAll(this.deps.ledger)) {
+      store.accept({ ...taken, state: "held", reason: "halted" });
+      this.deps.callHuman();
+      return reply(200, "held", "halted");
+    }
     // Lần giao đang được xét lại mà dòng cũ của nó còn tính vào hôm nay thì không tự đếm mình hai lần.
     if (store.countOn(source.name, day) - (known?.state === "asked" && known.day === day ? 1 : 0) >= source.perDay) {
       store.accept({ ...taken, state: "held", reason: "per_day" });
@@ -488,13 +495,18 @@ export class Triggers {
   /**
    * Một ghế vừa bị đóng; gọi trong giao dịch đóng nó. Sự kiện đã gửi cho nó mà chưa có dấu hiệu đã đọc không được coi là đã
    * chuyển: mỗi cái thành một lần giao bị giữ, người thấy nó trong hàng chờ, và bên gửi giao lại thì nó được xét lại. `unread`:
-   * ghế chưa xong lượt nào, nên sự kiện đã mở nó cũng chưa được đọc.
+   * ghế chưa làm gì cả (xem `openedSeat`), nên sự kiện đã mở nó cũng chưa được đọc.
    */
   seatClosed(seatId: SessionId, unread: boolean): CloseReport["events"] {
     return this.store.giveBack(seatId, TRIGGER_EVENT_KIND, "closed", unread).map((row) => {
       const event = row.event as TriggerEvent;
       return { trigger: row.source, type: event.type, author: event.author, title: event.title, url: event.url };
     });
+  }
+
+  /** Ghế này do một sự kiện mở ra, và sự kiện đó còn được tính là đã chuyển cho nó. */
+  openedSeat(seatId: SessionId): boolean {
+    return this.store.opened(seatId);
   }
 
   /** Sự kiện các trigger đã đưa cho một ghế gần đây, cho bản bàn giao của nó: phiên mới không có gì của phiên cũ ngoài sổ cái. */

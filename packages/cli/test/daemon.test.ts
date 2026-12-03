@@ -1111,6 +1111,29 @@ describe("tropero daemon", () => {
     }
   });
 
+  it("leaves a secret too short to use in the file when another trigger is added, and says which trigger has no secret that can be used", async () => {
+    const s = await sandbox();
+    try {
+      const repo = realpathSync(mkdtempSync(path.join(os.tmpdir(), "tropero-trigger-")));
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
+      const add = (name: string) => s.cli("trigger", "add", name, "--repo", "acme/shop", "--project", repo, "--on", "issues", "--say", "Reproduce each new issue.", "--provider", "fake/model");
+      assert.equal((await add("issues")).code, 0);
+      const secrets = path.join(s.home, "trigger-secrets.json");
+      // Người sửa tay và để lại một bí mật 15 ký tự.
+      writeFileSync(secrets, JSON.stringify({ issues: "fifteen-chars-x" }));
+      assert.equal((await add("pulls")).code, 0);
+      const now = JSON.parse(readFileSync(secrets, "utf8")) as Record<string, string>;
+      assert.deepEqual([now.issues, Object.keys(now).sort()], ["fifteen-chars-x", ["issues", "pulls"]]);
+      const listed = (await s.cli("trigger", "list")).out;
+      const hint = (name: string) => `  Secret:      none that can be used in ${secrets} (missing, or shorter than 16 characters), so every delivery is refused. Run "tropero trigger remove ${name}", add the trigger again, and set its new secret in the webhook.`;
+      assert.ok(listed.includes(hint("issues")), listed);
+      assert.ok(!listed.includes(hint("pulls")), listed);
+      rmSync(repo, { recursive: true, force: true });
+    } finally {
+      await s.cleanup();
+    }
+  });
+
   it("takes a signed delivery over HTTP at /hooks/<name>: refuses a wrong signature and a body over 1 MB, puts the event to the user, and passes it on when they approve, with no secret in the log", async () => {
     const s = await sandbox();
     try {
