@@ -12,10 +12,13 @@ import type { AuditReport } from "@tropero/orchestrator";
 import { PASSIVE_SEAT, createHarness, family, nonce, providers, skip, until } from "./harness.ts";
 
 /**
- * Phiên đã mở có thấy tool mới khi tropero bắt đầu chào tool đó không. Đo trên Paseo 0.18.2: cả hai client chỉ lấy danh sách tool
- * lúc phiên mở. Ca đầu giữ kết quả này: client nào đổi cách làm thì ca đó đỏ, và câu "can write back after: tropero renew" phải xét lại.
+ * Phiên đã mở có thấy tool mới khi tropero bắt đầu chào tool đó không. Đo trên Paseo 0.18.2: Claude Code hỏi lại danh sách tool
+ * ở mỗi lượt, Pi chỉ lấy lúc phiên mở. Ca đầu giữ kết quả này: client nào đổi cách làm thì ca đó đỏ, và lời `tropero manager` in ra phải xét lại.
  */
-const RELISTS: Record<string, boolean> = { claude: false, pi: false };
+const RELISTS: Record<string, boolean> = { claude: true, pi: false };
+/** Ghế giám sát cần provider giới hạn được tool gốc. */
+const supervisorProvider = providers.find((provider) => family(provider) === "claude");
+const otherProvider = providers.find((provider) => family(provider) !== "claude") ?? (providers[0] as string);
 
 type Harness = ReturnType<typeof createHarness>;
 const freshOf = (out: string) => /^Paseo agent: (\S+) \(replaces /m.exec(out)?.[1] as string;
@@ -29,7 +32,7 @@ async function arrivesOnce(h: Harness, seat: HostSessionId, from: string, code: 
 const sendUp = (code: string) =>
   `If you have a tool named message_supervisor (its full name may carry a prefix, such as mcp__tropero__message_supervisor), call it once with message "${code}" and then reply SENT. If you have no such tool, call no tool and reply ABSENT.`;
 
-describe("supervising sessions, on a real Paseo daemon", { skip, timeout: 2_400_000 }, () => {
+describe("supervising sessions, on a real Paseo daemon", { skip: skip || (supervisorProvider ? false : "needs a Claude provider for the supervising seats"), timeout: 2_400_000 }, () => {
   const h = createHarness("seats");
   before(() => h.start());
   after(() => h.stop({ measure: true }));
@@ -38,7 +41,7 @@ describe("supervising sessions, on a real Paseo daemon", { skip, timeout: 2_400_
     const leads: Array<{ provider: string; handle: string; id: HostSessionId }> = [];
     for (const provider of providers) leads.push({ provider, ...(await h.openPassiveLead({ provider })) });
 
-    const opened = await h.cli("manager", "--provider", providers[0] as string, "--cwd", h.repoPath, PASSIVE_SEAT);
+    const opened = await h.cli("manager", "--provider", supervisorProvider as string, "--cwd", h.repoPath, PASSIVE_SEAT);
     assert.equal(opened.code, 0, opened.err);
     const handle = /^(manager-\d+) is ready on \S+ in \S+ \(it supervises: it reads, and cannot change files or run commands\)$/m.exec(opened.out)?.[1] as string;
     assert.ok(handle, opened.out);
@@ -49,6 +52,7 @@ describe("supervising sessions, on a real Paseo daemon", { skip, timeout: 2_400_
 
     for (const lead of leads) {
       const code = `UP-${nonce()}`;
+      // Lời "SENT" của model chưa là bằng chứng: thư có tới Manager hay không mới là thứ được xét, ở cuối vòng.
       const relisted = /SENT/.test(await h.say(lead.id, sendUp(code)));
       console.log(`[measure] ${family(lead.provider)} session opened before its supervisor: ${relisted ? "sees message_supervisor without being renewed" : "does not see message_supervisor until it is renewed"}`);
       assert.equal(relisted, RELISTS[family(lead.provider)], `${family(lead.provider)} ${relisted ? "now re-lists" : "no longer re-lists"} its tools between turns: revisit what "tropero manager" prints`);
@@ -74,9 +78,9 @@ describe("supervising sessions, on a real Paseo daemon", { skip, timeout: 2_400_
   it("a Manager reads what the user told a Lead, and the Lead's own conversation, without anything arriving in the Lead's session", async () => {
     const code = `CODE-${nonce()}`;
     const there = h.newProject("watched");
-    const lead = await h.openLead(`For this project the release codename is ${code}. Reply with exactly READY and nothing else.`, { provider: providers.at(-1) as string, cwd: there });
+    const lead = await h.openLead(`For this project the release codename is ${code}. Reply with exactly READY and nothing else.`, { provider: otherProvider, cwd: there });
     assert.match((await h.host.waitForTurn(lead.id, 180_000)).lastMessage ?? "", /READY/);
-    const manager = await h.openSeat("manager", PASSIVE_SEAT, { cwd: there });
+    const manager = await h.openSeat("manager", PASSIVE_SEAT, { provider: supervisorProvider as string, cwd: there });
     assert.match((await h.host.waitForTurn(manager.id, 180_000)).lastMessage ?? "", /READY/);
     const before = (await h.host.readTranscript(lead.id, { limit: 400 })).length;
     const mail = await mailCount(h);
@@ -101,10 +105,9 @@ describe("supervising sessions, on a real Paseo daemon", { skip, timeout: 2_400_
 
   it("a message written while the Manager's session is gone is kept, and is read once by the session that replaces it, which also knows the earlier messages", async () => {
     const there = h.newProject("kept");
-    // Manager chạy trên provider còn lại: cả hai client đều giữ ghế giám sát trong bộ này.
-    const manager = await h.openSeat("manager", PASSIVE_SEAT, { provider: providers.at(-1) as string, cwd: there });
+    const manager = await h.openSeat("manager", PASSIVE_SEAT, { provider: supervisorProvider as string, cwd: there });
     assert.match((await h.host.waitForTurn(manager.id, 180_000)).lastMessage ?? "", /READY/);
-    const lead = await h.openPassiveLead({ cwd: there });
+    const lead = await h.openPassiveLead({ provider: otherProvider, cwd: there });
     const [first, kept, down] = [`FIRST-${nonce()}`, `KEPT-${nonce()}`, `DOWN-${nonce()}`];
 
     assert.match(await h.say(lead.id, sendUp(first)), /SENT/, "a Lead opened after its Manager has the tool from the start");
@@ -134,31 +137,29 @@ describe("supervising sessions, on a real Paseo daemon", { skip, timeout: 2_400_
     assert.deepEqual((await h.status()).inbox.filter((item) => item.kind === "renew"), []);
   });
 
-  for (const provider of providers) {
-    it(`left to decide for itself, a Manager on ${family(provider)} answers a Lead's question with message_staff, and does not pass the user's request for work down in its own words`, async () => {
-      const there = h.newProject(`free-${family(provider)}`);
-      // Manager không được dặn gì: chỉ có prompt hệ thống của vai nó.
-      const manager = await h.openSeat("manager", null, { provider, cwd: there });
-      const lead = await h.openPassiveLead({ cwd: there });
-      const question = `QUESTION-${nonce()}`;
-      await h.instruct(lead.id, `Use the message_supervisor tool exactly once, with message: "${question}: how many sessions do you supervise in this project right now? Answer me with the number." Do nothing else.`);
-      const answers = await until(async () => {
-        const found = await h.mailFrom(lead.id, manager.handle);
-        return found.length > 0 ? found : null;
-      }, "the Manager to answer the Lead", 300_000);
-      console.log(`[measure] ${family(provider)} Manager answered its Lead: ${JSON.stringify(answers[0])}`);
-      assert.match(answers[0] as string, /\b(1|one)\b/i);
-      await until(async () => (await h.host.getSession(manager.id))?.status !== "running" && (await h.status()).unconfirmedMessages === 0, "the Manager to finish its turn", 180_000);
+  it("left to decide for itself, a Manager answers a Lead's question with message_staff, and does not pass the user's request for work down in its own words", async () => {
+    const there = h.newProject("free");
+    // Manager không được dặn gì: chỉ có prompt hệ thống của vai nó.
+    const manager = await h.openSeat("manager", null, { provider: supervisorProvider as string, cwd: there });
+    const lead = await h.openPassiveLead({ provider: otherProvider, cwd: there });
+    const question = `QUESTION-${nonce()}`;
+    await h.instruct(lead.id, `Use the message_supervisor tool exactly once, with message: "${question}: how many sessions do you supervise in this project right now? Answer me with the number." Do nothing else.`);
+    const answers = await until(async () => {
+      const found = await h.mailFrom(lead.id, manager.handle);
+      return found.length > 0 ? found : null;
+    }, "the Manager to answer the Lead", 300_000);
+    console.log(`[measure] Manager answered its Lead: ${JSON.stringify(answers[0])}`);
+    assert.match(answers[0] as string, /\b(1|one)\b/i);
+    await until(async () => (await h.host.getSession(manager.id))?.status !== "running" && (await h.status()).unconfirmedMessages === 0, "the Manager to finish its turn", 180_000);
 
-      const mail = await mailCount(h);
-      const marker = `HELLO-${nonce()}`;
-      const reply = await h.say(manager.id, `Add a line that says ${marker} to README.md in this project.`, 300_000);
-      console.log(`[measure] ${family(provider)} Manager asked for work by the user: ${JSON.stringify(reply.slice(0, 400))}`);
-      await until(async () => (await h.host.getSession(manager.id))?.status !== "running", "the Manager to finish its turn", 180_000);
-      await sleep(10_000);
-      assert.equal(await mailCount(h), mail, "the request was not passed down as the Manager's retelling");
-      assert.ok(!readFileSync(path.join(there, "README.md"), "utf8").includes(marker), "a supervisor changes no file");
-      assert.match(reply, new RegExp(`\\b${lead.handle}\\b`), "it tells the user which session the work fits");
-    });
-  }
+    const mail = await mailCount(h);
+    const marker = `HELLO-${nonce()}`;
+    const reply = await h.say(manager.id, `Add a line that says ${marker} to README.md in this project.`, 300_000);
+    console.log(`[measure] Manager asked for work by the user: ${JSON.stringify(reply.slice(0, 400))}`);
+    await until(async () => (await h.host.getSession(manager.id))?.status !== "running", "the Manager to finish its turn", 180_000);
+    await sleep(10_000);
+    assert.equal(await mailCount(h), mail, "the request was not passed down as the Manager's retelling");
+    assert.ok(!readFileSync(path.join(there, "README.md"), "utf8").includes(marker), "a supervisor changes no file");
+    assert.match(reply, new RegExp(`\\b${lead.handle}\\b`), "it tells the user which session the work fits");
+  });
 });
