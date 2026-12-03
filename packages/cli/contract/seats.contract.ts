@@ -127,8 +127,9 @@ describe("supervising sessions, on a real Paseo daemon", { skip: skip || (superv
 
     // Xoá hẳn phiên trên host: phiên chỉ bị archive thì Paseo mở lại nó ở lần giao kế tiếp, nên chưa phải là mất.
     await promisify(execFile)(paseoBin, ["delete", manager.id, "--home", daemonHome as string], { timeout: 120_000 });
-    await until(async () => (await h.status()).inbox.some((item) => item.kind === "renew" && item.session === manager.handle && item.subject === "gone"), "the user to be told that the Manager's session is gone", 180_000);
+    // tropero thấy phiên đã mất ở lần đầu có thứ cần giao cho nó: thư được nhận, nằm lại, và người được báo.
     assert.match(await h.say(lead.id, sendUp(kept)), /WROTE-IT/);
+    await until(async () => (await h.status()).inbox.some((item) => item.kind === "renew" && item.session === manager.handle && item.subject === "gone"), "the user to be told that the Manager's session is gone", 180_000);
     const audit = async () => (JSON.parse((await h.cli("audit", manager.handle, "--json")).out) as AuditReport).mail.map((entry) => [entry.from, entry.to, entry.read, entry.text]);
     assert.deepEqual(await audit(), [[lead.handle, manager.handle, true, first], [lead.handle, manager.handle, false, kept]]);
 
