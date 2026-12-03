@@ -124,6 +124,8 @@ export interface OrchestratorLimits {
   mailMaxWaiting: number;
   /** Số thư một ghế gửi được trong một giờ. */
   mailPerHour: number;
+  /** Token vào cộng ra mà mọi phiên cùng được dùng trong một ngày theo giờ máy (D107); 0 là tắt. Chạm trần thì không việc mới nào được nhận. */
+  environmentTokensPerDay: number;
   /** Số câu một ghế giám sát được để mở với người cùng lúc (D104); câu kế tiếp bị từ chối. */
   askMaxOpen: number;
   /**
@@ -138,9 +140,25 @@ export interface OrchestratorLimits {
  * Một thứ đang chờ được xử lý, nhìn từ phía người (D39): một câu hỏi hay một cảnh báo trên thang, trần token của một cây, hoặc một Lead nên đổi phiên.
  * Ví dụ: `{ kind: "question", session: "scout-1", tree: "lead-1", what: "scout-1 is waiting for an answer from lead-1", … }`.
  */
+/**
+ * Trần token theo ngày của cả môi trường (D107). `limit`: trần của hôm nay kể cả phần người cho thêm; `null` khi tắt.
+ * `closed`: cửa nhận việc đang đóng tới `reopensAt`. `exposure`: phần các agent đang làm còn có thể dùng thêm theo trần của chính
+ * chúng; `null` khi không trần nào chặn.
+ */
+export interface DayBudgetView {
+  day: string;
+  limit: number | null;
+  added: number;
+  used: number;
+  state: "open" | "warned" | "closed";
+  reopensAt: number;
+  exposure: number | null;
+}
+
 export interface InboxItem {
   /**
-   * `budget`: cây gần chạm trần token (`subject` là `warned`) hoặc đã chạm và bị dừng (`stopped`).
+   * `budget`: cây gần chạm trần token (`subject` là `warned`) hoặc đã chạm và bị dừng (`stopped`); hoặc cả môi trường gần chạm
+   * hay đã chạm trần ngày (`environment_warned`, `environment_closed`; khi đó `session` và `tree` là `environment`).
    * `renew`: context của phiên gốc đã lớn tới mức nên đổi phiên (D50).
    * `approval`: một việc chỉ người quyết được (D73); `subject` là loại việc, ví dụ `remove_worktree`.
    * `ask`: câu hỏi một Manager hay Chief gửi người bằng `ask_user` (D104).
@@ -687,6 +705,7 @@ export const DEFAULT_LIMITS: OrchestratorLimits = {
   mailMaxWaiting: 5,
   mailPerHour: 20,
   askMaxOpen: 3,
+  environmentTokensPerDay: 100_000_000,
   activeStepMaxMs: 5 * 60_000,
 };
 export const DEFAULT_HEALTH_EVERY_MS = 5 * 60_000;

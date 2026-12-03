@@ -9,7 +9,7 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 ## Đang đứng ở đâu
 
 - **Đang làm:** G10. G9 đã đóng: khối trạng thái kèm số đo nằm ở mục G9 của ROADMAP.
-- **Bước kế tiếp:** G10, hạng mục 4 (trần ngày của môi trường, D107), rồi theo thứ tự ở mục G10 bên dưới. Thiết kế đã chốt (D98–D108, mục G10 của ROADMAP viết lại sau lượt đo trên Paseo thật); hạng mục 1, 2 và 3 đã commit.
+- **Bước kế tiếp:** G10, hạng mục 5 (ghế và workspace, D99), rồi theo thứ tự ở mục G10 bên dưới. Thiết kế đã chốt (D98–D108, mục G10 của ROADMAP viết lại sau lượt đo trên Paseo thật); hạng mục 1, 2, 3 và 4 đã commit.
 - **G6, G7, G8 và G9 đã đóng**: khối trạng thái kèm số đo nằm ở mục tương ứng của ROADMAP.
 - **Daemon Paseo thử** (`.g0/home`, cổng 6790): bật khi chạy các bộ kiểm thật (`scratchpad/real/run-at2.sh` trong phiên làm việc, hoặc lệnh ở mục 5 của ROADMAP); tắt khi không dùng. Mỗi lần chỉ chạy một bộ.
 - **Chạy bộ kiểm thật trên đúng một commit**: dùng một `git worktree` riêng trỏ vào commit đó, để cây làm việc chính vẫn sửa được trong lúc bộ kiểm chạy.
@@ -197,7 +197,7 @@ Thiết kế: D98–D108 và mục G10 của ROADMAP (viết lại ngày 2026-12
 | 1 | Bảng tool × vai (D106): `roles.ts`, `toolsOf`/`call`/`callAsUser` đọc bảng, năm ca kiểm, `tool-table.md` | Xong |
 | 2 | Luồng duyệt chung (D103): sổ đăng ký loại, sổ cái bản 20, nhịp nhắc thưa dần | Xong (phần của mục do một phiên xin, gồm hết hạn, tin kết cục, luật xin lại và làm nốt sau khi chết, vào cùng hạng mục 8) |
 | 3 | `ask_user` (D104): bảng `asks` (sổ cái bản 21), mục inbox, `tropero answer <ghế>` | Xong (7 ca, 10 phép đột biến đều bị bắt; bề mặt: `ask_user` thêm khoảng 160 token, trần Manager 1 420 và 2 420, Chief 1 150) |
-| 4 | Trần ngày của môi trường (D107): `usage_days`, cửa nhận việc, mục inbox, `tropero budget --environment` | Chờ |
+| 4 | Trần ngày của môi trường (D107): `usage_days`, cửa nhận việc, mục inbox, `tropero budget --environment` | Xong (sổ cái bản 22; `day-budget.ts`; `day-budget.test.ts` 10 ca và một ca CLI, 25 phép đột biến: 24 bị bắt, một tương đương; `interrupt_agent` cũng bị chặn; lệnh người gõ thay ghế nhận lời từ chối dành cho người) |
 | 5 | Ghế và workspace (D99): workspace của ghế trong sổ cái, `renew` dùng lại, tên ghế trên workspace | Chờ |
 | 6 | `list_environment`; `tropero status --environment` | Chờ |
 | 7 | `start_coordinator` (D100) | Chờ |

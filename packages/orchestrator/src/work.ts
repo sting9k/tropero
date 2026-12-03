@@ -64,6 +64,8 @@ export interface WorkDeps {
   onError(error: unknown): void;
   /** Ném lỗi khi một Lead với provider và chế độ này không mở được trên host. */
   checkLead(input: { provider: string; mode: LeadMode; cwd: string; project: string }): void;
+  /** Ném lỗi khi cả môi trường đã chạm trần token của hôm nay (D107). */
+  requireDay(caller: SessionRow, operation: string): void;
   /** Mở ghế Lead của một phân công. `onCommit` chạy trong giao dịch ghi phiên; nó ném lỗi thì phiên host bị dừng. */
   openLead(input: { handle: string; provider: string; mode: LeadMode; cwd: string; project: string; title: string; prompt: string; onCommit(row: SessionRow): void }): Promise<SessionRow>;
   /** Đóng một ghế theo đường của `tropero close`. `onClose` chạy trong cùng giao dịch đóng phiên. */
@@ -262,6 +264,7 @@ export class Work {
     if (!facts) throw refuse("Your working directory is not inside a Git repository, so there is no branch a Lead could work on.", "Tell the user: work can be delegated only inside a Git repository.");
     const project = facts.commonDir;
     this.requireRoom(project, operation);
+    this.deps.requireDay(caller, operation);
     const branch = await currentBranch(caller.cwd);
     if (branch === null) {
       throw refuse("Your working directory is not on a branch (detached HEAD), so there is no branch for the finished work to go into.", "Tell the user to check out the branch the work should go into.");

@@ -738,4 +738,22 @@ export const MIGRATIONS: readonly string[] = [
   ) STRICT;
   CREATE INDEX asks_session ON asks(session_id);
   `,
+  // 22: trần token theo ngày của cả môi trường (D107).
+  `
+  -- Token vào cộng ra của mọi phiên trong một ngày theo giờ máy ('YYYY-MM-DD'), cộng trong cùng giao dịch với usage của phiên.
+  CREATE TABLE usage_days (
+    day       TEXT PRIMARY KEY,
+    tokens    INTEGER NOT NULL DEFAULT 0,
+    -- Người cho thêm vào trần của riêng ngày này.
+    added     INTEGER NOT NULL DEFAULT 0,
+    warned_at INTEGER,
+    -- Lúc cửa nhận việc đóng vì chạm trần. NULL: đang mở.
+    closed_at INTEGER
+  ) STRICT;
+  -- Ghế gốc đã bị từ chối việc mới vì trần ngày: được báo một lần khi cửa mở lại, rồi dòng bị xoá.
+  CREATE TABLE budget_refusals (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id),
+    day        TEXT NOT NULL
+  ) STRICT;
+  `,
 ];

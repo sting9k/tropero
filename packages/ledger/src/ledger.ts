@@ -331,6 +331,22 @@ export interface AskRow {
   createdAt: number;
 }
 
+/** Ngày theo giờ máy của một thời điểm, ví dụ `2026-12-03`: khoá của trần token theo ngày (D107). */
+export function dayOf(ms: number): string {
+  const at = new Date(ms);
+  const two = (value: number) => String(value).padStart(2, "0");
+  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`;
+}
+
+/** Mức dùng của cả môi trường trong một ngày (D107). `added`: người cho thêm vào trần của ngày đó. */
+export interface UsageDay {
+  day: string;
+  tokens: number;
+  added: number;
+  warnedAt: number | null;
+  closedAt: number | null;
+}
+
 /** Tin từ một agent gửi lên chủ của nó. */
 export interface NoticeRow {
   id: string;
@@ -1049,6 +1065,7 @@ export class Ledger {
     this.transaction(() => {
       if (requestId) this.run("UPDATE requests SET turns = turns + ?, tokens = tokens + ?, cache_tokens = cache_tokens + ? WHERE id = ?", ...amounts, requestId);
       this.run("UPDATE sessions SET turns = turns + ?, tokens = tokens + ?, cache_tokens = cache_tokens + ? WHERE id = ?", ...amounts, sessionId);
+      if (amounts[1] !== 0) this.run("INSERT INTO usage_days (day, tokens) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET tokens = tokens + excluded.tokens", dayOf(this.clock.now()), amounts[1] as number);
       this.run(
         "INSERT INTO trees (id, turns, tokens, cache_tokens) SELECT tree_id, ?, ?, ? FROM sessions WHERE id = ? " +
           "ON CONFLICT(id) DO UPDATE SET turns = turns + excluded.turns, tokens = tokens + excluded.tokens, cache_tokens = cache_tokens + excluded.cache_tokens",
@@ -1915,6 +1932,38 @@ export class Ledger {
   keepHumanCalls(waiting: readonly string[]): void {
     const keep = new Set(waiting);
     for (const row of this.all("SELECT item FROM human_calls")) if (!keep.has(String(row.item))) this.run("DELETE FROM human_calls WHERE item = ?", String(row.item));
+  }
+
+  // --- Trần token theo ngày của môi trường (D107) ---
+
+  /** Mức dùng của một ngày; ngày chưa dùng gì thì mọi số là 0. */
+  usageDay(day: string): UsageDay {
+    const row = this.get("SELECT tokens, added, warned_at, closed_at FROM usage_days WHERE day = ?", day);
+    return { day, tokens: Number(row?.tokens ?? 0), added: Number(row?.added ?? 0), warnedAt: (row?.warned_at as number | null | undefined) ?? null, closedAt: (row?.closed_at as number | null | undefined) ?? null };
+  }
+
+  /** Người cho một ngày thêm token vào trần. Các mốc không tự gỡ: người gọi xét lại theo trần mới. */
+  addDayTokens(day: string, tokens: number): void {
+    this.run("INSERT INTO usage_days (day, added) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET added = added + excluded.added", day, tokens);
+  }
+
+  /** Ghi hoặc gỡ một mốc của ngày: `warned` (gần chạm trần), `closed` (cửa nhận việc đã đóng). */
+  markDay(day: string, what: "warned" | "closed", on: boolean): void {
+    const column = what === "warned" ? "warned_at" : "closed_at";
+    this.run("INSERT INTO usage_days (day) VALUES (?) ON CONFLICT(day) DO NOTHING", day);
+    this.run(`UPDATE usage_days SET ${column} = ? WHERE day = ?`, on ? this.clock.now() : null, day);
+  }
+
+  /** Ghi rằng một ghế gốc vừa bị từ chối việc mới vì trần ngày. Một ghế một dòng. */
+  noteBudgetRefusal(sessionId: SessionId, day: string): void {
+    this.run("INSERT INTO budget_refusals (session_id, day) VALUES (?, ?) ON CONFLICT(session_id) DO NOTHING", sessionId, day);
+  }
+
+  /** Lấy ra, và quên, các ghế đã bị từ chối: gọi lúc cửa mở lại, trong giao dịch xếp tin báo cho chúng. */
+  takeBudgetRefusals(): Array<{ sessionId: SessionId; day: string }> {
+    const rows = this.all("SELECT session_id, day FROM budget_refusals ORDER BY rowid").map((row) => ({ sessionId: asSessionId(row.session_id as string), day: row.day as string }));
+    if (rows.length > 0) this.run("DELETE FROM budget_refusals");
+    return rows;
   }
 
   // --- Câu hỏi của một ghế gửi người (D104) ---

@@ -116,6 +116,24 @@ npm run tropero -- budget lead-1 --add 5M
 
 The Lead is told, and can start agents again. The agents that were stopped stay stopped, with their work kept: the Lead continues one with `resume_agent` and the reference of its result.
 
+### The daily token limit of everything
+
+The limit of a tree does not limit how many trees there are. All sessions tropero knows, in every project, also share one limit per day (`limits.environmentTokensPerDay`, 100 million input plus output tokens by default; `0` turns it off). The day is the calendar day of this machine's clock.
+
+| At | What happens |
+| --- | --- |
+| 80% | You get an entry in `tropero inbox`. Nothing is refused. |
+| The limit | No new work is taken until midnight: no agent is started, continued or given a different task, no work is given to a Lead, and no Lead, Manager or Chief is opened. Nothing is stopped. Work already running goes on and its results are delivered, so the day can end above the limit; the entry says by how much at most, from the limits of the tasks and trees still at work. |
+
+Each refusal says when work is taken again. To allow more for today only:
+
+```bash
+npm run tropero -- budget --environment            # what was used today, against the limit
+npm run tropero -- budget --environment --add 20M
+```
+
+When work is taken again, at midnight or because you allowed more, each Lead, Manager or Chief that was refused is told once. What was refused is not kept: the session gives it again if it is still needed.
+
 ### Giving a Lead a fresh session
 
 A Lead that has worked for a long time carries a large context: it loses track of what it was told early on, and each turn costs more. When a Lead's context passes `limits.retireContextTokens`, an entry appears in `tropero inbox`. tropero never replaces a Lead's session on its own; you do:

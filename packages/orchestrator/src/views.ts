@@ -19,6 +19,8 @@ export interface ViewDeps {
   approvals(): InboxItem[];
   /** Câu hỏi các ghế giám sát đang chờ người trả lời (D104). */
   asks(): InboxItem[];
+  /** Mục của trần token theo ngày, khi hôm nay đã gần chạm hoặc đã chạm (D107). */
+  day(): InboxItem[];
 }
 
 /**
@@ -189,7 +191,7 @@ export class Views {
     }
     for (const root of this.ledger.renewAdvised()) items.push(this.deps.roots.item(root));
     for (const item of this.ledger.openLadder()) items.push(this.ladderItem(item));
-    items.push(...this.deps.approvals(), ...this.deps.asks());
+    items.push(...this.deps.day(), ...this.deps.approvals(), ...this.deps.asks());
     return items.sort((a, b) => Number(b.needsYou) - Number(a.needsYou) || a.since - b.since);
   }
 

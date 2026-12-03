@@ -715,6 +715,12 @@ export function budgetWarningMessage(input: { root: string; spent: string }): st
   return `${SYSTEM_PREFIX} Automated system notice. You and the agents working for you have used ${input.spent}. At the limit tropero stops every agent in the tree and starts no new ones until the user raises the limit; you yourself keep running. Put what is left into what matters most. If the work needs more, tell the user now: they raise the limit with \`tropero budget ${input.root} --add <tokens>\`.`;
 }
 
+/** Tin báo một ghế từng bị từ chối vì trần ngày (D107): cửa nhận việc đã mở lại. `newDay`: vì sang ngày mới, không phải vì người cho thêm. */
+export function dayReopenedMessage(input: { newDay: boolean }): string {
+  const why = input.newDay ? "a new day began, and the daily token limit of this environment counts from zero" : "the user raised today's token limit of this environment";
+  return `${SYSTEM_PREFIX} Automated system notice. New work is taken again: ${why}. What was refused at the limit was not kept: give it again if it is still needed.`;
+}
+
 /**
  * Tin báo phiên gốc: trần token của cây vừa được nới. `added`: số token người cho thêm, đã định dạng; `null` khi trần đổi
  * trong cấu hình. `was`, `now`: trạng thái của cây trước và sau khi nới.

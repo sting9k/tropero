@@ -576,8 +576,69 @@ describe("tropero daemon", () => {
       assert.match((await s.cli("inbox")).out, /^1\. The tree of lead-1 is close to its token limit \(budget: warned\)\n/);
       assert.match(textOf(await lead.callTool({ name: "delegate_agent", arguments: { ...task, title: "Look again" } })), /^Accepted: scout-2 /);
       assert.match((await s.cli("stats", "lead-1")).out, /\nToken limit of the tree: 21k of 26k used, 6\.0k of the limit added by you\. The tree is close to the limit\.\nReminders to report: 0\. Reports refused: 0\. Alerts: 0\. Tasks stopped at a limit: 1\./);
-      assert.match((await s.cli("budget")).err, /^error: budget needs a session, for example: tropero budget lead-1, or tropero budget lead-1 --add 5M$/);
+      assert.match((await s.cli("budget")).err, /^error: budget needs a session or --environment, for example: tropero budget lead-1, tropero budget lead-1 --add 5M, or tropero budget --environment$/);
       await s.cli("stop", "lead-1");
+      assert.deepEqual(s.log.filter((line) => line.startsWith("error")), []);
+    } finally {
+      await s.cleanup();
+    }
+  });
+
+  it("shows what all sessions used today against the daily limit, refuses a new Lead at the limit, and lets the user allow more for today from the CLI", async () => {
+    // Trần đếm theo ngày của máy và daemon chạy bằng đồng hồ thật: ca này không được vắt qua nửa đêm.
+    const now = new Date();
+    const toMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime() - now.getTime();
+    if (toMidnight < 30_000) await sleep(toMidnight + 1_000);
+    const s = await sandbox();
+    try {
+      await s.start(0, { orchestrator: { ...TUNING.orchestrator, limits: { environmentTokensPerDay: 20_000, intentMaxChars: 0 } } });
+      await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
+      assert.match((await s.cli("budget", "--environment")).out, /^All sessions together have used 0 of 20k tokens allowed for today \(\d{4}-\d\d-\d\d\)\.$/);
+
+      await s.host.deliver(asHostSessionId("fake_1"), { messageId: "user-1", text: "[[tokens:21000]] Reply with exactly OK and nothing else.", behavior: "queue" });
+      await until(async () => (await controlRequest<StatusReport>(s.home, "GET", "status")).day.state === "closed", "the day is closed");
+      const TODAY = String.raw`\(\d{4}-\d\d-\d\d\)`;
+      const UNTIL = String.raw`midnight \(in \d+[smh]\)`;
+      assert.match(
+        s.log.join("\n"),
+        new RegExp(`^needs you: The daily token limit of this environment is reached: All sessions together have used 21k of the 20k tokens allowed for today ${TODAY}\\. No agent is at work\\. \\(next: tropero budget --environment --add <tokens>\\)$`, "m"),
+      );
+      const closed = new RegExp(
+        `All sessions together have used 21k of 20k tokens allowed for today ${TODAY}\\.\nNo new work is taken until ${UNTIL}\\. No agent is at work\\. Allow more for today with: tropero budget --environment --add <tokens>`,
+      );
+      const status = (await s.cli("status")).out;
+      assert.match(status, new RegExp(`\n${closed.source}\n1 item\\(s\\) need you \\(environment\\): run "tropero inbox"\n`));
+      assert.match((await s.cli("budget", "--environment")).out, new RegExp(`^${closed.source}$`));
+      assert.match(
+        (await s.cli("inbox")).out,
+        new RegExp(
+          [
+            String.raw`^1\. The daily token limit of this environment is reached \(budget: environment_closed\)`,
+            `   All sessions together have used 21k of the 20k tokens allowed for today ${TODAY}\\. No agent is at work\\.`,
+            `   So far: No new work is taken until ${UNTIL}: no agent is started or continued, no work is given to a Lead, no Lead, Manager or Chief is opened\\. Work already running goes on and its results are delivered\\.`,
+            "   Next:   tropero budget --environment --add <tokens>",
+            "      or:  tropero budget --environment",
+            "$",
+          ].join("\n"),
+        ),
+      );
+
+      const refused = await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
+      assert.equal(refused.code, 1);
+      assert.match(
+        refused.err,
+        new RegExp(`^error: All sessions together have used 21k of the 20k tokens allowed for today, so no new work is taken until ${UNTIL}\\.\nWait until then, or allow more for today with "tropero budget --environment --add <tokens>"\\.$`),
+      );
+
+      assert.match((await s.cli("budget", "--environment", "--add", "lots")).err, /^error: "lots" is not a number of tokens; write for example 5000000, 500k or 5M$/);
+      const small = await s.cli("budget", "--environment", "--add", "1000");
+      assert.equal(small.code, 1, "still at the limit");
+      assert.match(small.out, new RegExp(`^Limit raised for today\\.\nAll sessions together have used 21k of 21k tokens allowed for today ${TODAY}, 1\\.0k of that limit added by you\\.\nNo new work is taken until ${UNTIL}\\.`));
+      const raised = await s.cli("budget", "--environment", "--add", "9k");
+      assert.equal(raised.code, 0);
+      assert.match(raised.out, new RegExp(`^Limit raised for today\\.\nAll sessions together have used 21k of 30k tokens allowed for today ${TODAY}, 10k of that limit added by you\\.$`));
+      assert.equal((await s.cli("lead", "--provider", "fake/model", "--cwd", s.home)).code, 0);
+      assert.equal((await s.cli("inbox")).out, "Nothing is waiting for you, and no question or alert is open.");
       assert.deepEqual(s.log.filter((line) => line.startsWith("error")), []);
     } finally {
       await s.cleanup();

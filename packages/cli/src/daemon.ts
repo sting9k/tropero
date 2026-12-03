@@ -10,7 +10,7 @@ import { MIN_GIT, gitVersion } from "@tropero/git";
 import type { HostAdapter } from "@tropero/host";
 import { Ledger, SEAT_ROLES, type LeadMode, type SeatRole } from "@tropero/ledger";
 import { createMcpHandler } from "@tropero/mcp";
-import { Orchestrator, type InboxItem, type OrchestratorOptions, type ProjectWorkView, type TreeView, type WorkOptions } from "@tropero/orchestrator";
+import { Orchestrator, type DayBudgetView, type InboxItem, type OrchestratorOptions, type ProjectWorkView, type TreeView, type WorkOptions } from "@tropero/orchestrator";
 import { Rooms } from "@tropero/rooms";
 import { Runtime } from "@tropero/runtime";
 
@@ -81,6 +81,8 @@ export interface StatusReport {
   workOff: string | null;
   /** Việc các Manager đã giao và chưa kết thúc, theo dự án. */
   work: ProjectWorkView[];
+  /** Mức dùng hôm nay của cả môi trường so với trần ngày (D107). */
+  day: DayBudgetView;
 }
 
 const infoFile = (home: string) => path.join(home, "daemon.json");
@@ -260,6 +262,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         },
         workOff,
         work: orchestrator.workOverview(),
+        day: orchestrator.environmentBudget(),
       };
     };
     const control = async (req: http.IncomingMessage, res: http.ServerResponse, route: string, query: URLSearchParams): Promise<void> => {
@@ -289,6 +292,14 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           });
           log(`${report.role} ${report.handle} renewed on ${report.provider} in ${report.mode} mode (${report.hostSessionId} replaces ${report.replaced}; handoff note: ${report.note ? "yes" : `no, ${report.noteMissing}`})`);
           return send(200, report);
+        }
+        if (req.method === "GET" && route === "budget/environment") return send(200, orchestrator.environmentBudget());
+        if (req.method === "POST" && route === "budget/environment") {
+          const body = (await readBody(req)) as { add?: unknown };
+          if (typeof body.add !== "number") throw new TroperoError({ category: "invalid_request", operation: "control.budget", message: 'A number of tokens in "add" is required.' });
+          const raised = orchestrator.addEnvironmentBudget(body.add);
+          log(`the user added ${body.add} tokens to today's limit of the environment (now ${raised.used} of ${raised.limit} used)`);
+          return send(200, raised);
         }
         if (req.method === "GET" && route === "budget") return send(200, orchestrator.budgetOfTree(query.get("session") ?? ""));
         if (req.method === "POST" && route === "budget") {

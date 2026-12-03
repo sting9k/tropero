@@ -75,6 +75,7 @@ import {
   type IntentView,
 } from "./messages.ts";
 import { Asks } from "./asks.ts";
+import { DayBudget } from "./day-budget.ts";
 import { rowOf, toolNames, type Condition } from "./roles.ts";
 import { Supervision, staffOf, supervisorOf } from "./supervision.ts";
 import type { Place } from "./isolation.ts";
@@ -116,6 +117,7 @@ import {
   type OrchestratorOptions,
   type ProjectWorkView,
   type CloseReport,
+  type DayBudgetView,
   type Decision,
   type RenewReport,
   type StopReport,
@@ -145,6 +147,8 @@ const WORKER_TOOLS = new Set(["report_result", "await_owner", "notify_owner", "a
 const WORK_TOOLS = new Set(["delegate_work", "integrate_branch", "stop_lead", "end_work"]);
 /** `kind` của tin báo một ghế giám sát rằng người vừa gọi một tool của nó từ dòng lệnh. */
 const OPERATOR_KIND = "operator";
+/** Tool nhận việc mới: trần ngày của môi trường (D107) chặn chúng. Người gọi thay từ dòng lệnh thì nghe lời từ chối dành cho người. */
+const TAKES_WORK = new Set(["delegate_agent", "resume_agent", "interrupt_agent", "delegate_work"]);
 /**
  * Tool của chủ làm thay đổi cây, và phần lời mà người gõ khi gọi nó từ dòng lệnh: tham số nào, và lời đó là gì đối với agent được nhắc tới.
  * Tool không có ở đây chỉ đọc: gọi thay thì không ai cần được báo.
@@ -238,6 +242,7 @@ export class Orchestrator implements ToolSurface {
   private readonly work: Work;
   private readonly approvals: Approvals;
   private readonly asks: Asks;
+  private readonly day: DayBudget;
   private readonly calls: HumanCalls;
   private readonly evidence: Evidence;
   private readonly audit: Audit;
@@ -318,6 +323,7 @@ export class Orchestrator implements ToolSurface {
     });
     const callHuman = () => this.calls.sweep();
     this.approvals = new Approvals({ ledger: this.ledger, callHuman });
+    this.day = new DayBudget({ ledger: this.ledger, limits: this.limits, clock: this.clock, callHuman, touch: (id) => this.touch(id), exposure: () => this.exposure() });
     this.roots = new RootHealth({
       host: this.host,
       ledger: this.ledger,
@@ -347,6 +353,7 @@ export class Orchestrator implements ToolSurface {
       toolsFor: (id) => this.toolsFor(id),
       approvals: () => this.approvals.items(),
       asks: () => this.asks.items(),
+      day: () => this.day.items(),
     });
     this.evidence = new Evidence({ ledger: this.ledger, limits: this.limits, modelChoices: this.modelChoices, oversees: (callerId, treeId) => this.supervision.oversees(callerId, treeId) });
     this.intents = new Intents({ host: this.host, ledger: this.ledger, limits: this.limits, transcriptLimit: this.transcriptLimit });
@@ -380,6 +387,7 @@ export class Orchestrator implements ToolSurface {
       approvals: this.approvals,
       onError: (error) => this.options.onError?.(error),
       checkLead: (lead) => void this.seatSetup("lead", lead.provider, lead.cwd, lead.project, lead.mode, "tool.delegate_work", true),
+      requireDay: (caller, operation) => this.day.requireOpen(caller, operation),
       openLead: (lead) =>
         this.launchSeat({
           role: "lead",
@@ -455,6 +463,7 @@ export class Orchestrator implements ToolSurface {
    */
   async openSeat(input: { role: SeatRole; provider: string; cwd: string; prompt?: string; title?: string; mode?: LeadMode }): Promise<SessionRow> {
     const operation = "orchestrator.openSeat";
+    this.day.requireOpen(null, operation);
     const project = projectOf(input.cwd);
     const setup = this.seatSetup(input.role, input.provider, input.cwd, project, input.mode ?? DEFAULT_MODE[input.role], operation);
     this.requireVacant(input.role, project, operation);
@@ -949,6 +958,36 @@ export class Orchestrator implements ToolSurface {
   // Trần token của cây (D35): xem `TreeBudgets`.
 
   /** Mức dùng và trần của cây chứa `handle`. */
+  /** Mức dùng hôm nay của cả môi trường so với trần ngày (D107). */
+  environmentBudget(): DayBudgetView {
+    this.day.sync();
+    return this.day.view();
+  }
+
+  /** Người cho hôm nay thêm token vào trần ngày. */
+  addEnvironmentBudget(tokens: number): DayBudgetView {
+    return this.day.add(tokens);
+  }
+
+  /** Phần các agent đang làm còn có thể dùng thêm theo trần nhiệm vụ và trần cây của chính chúng (D107); `null`: không trần nào chặn. */
+  private exposure(): number | null {
+    const { taskMaxTokens, treeMaxTokens } = this.limits;
+    const open = this.ledger.openRequests();
+    if (open.length === 0) return 0;
+    if (taskMaxTokens <= 0 && treeMaxTokens <= 0) return null;
+    const tasks = new Map<SessionId, number>();
+    for (const request of open) {
+      const treeId = this.ledger.getSession(request.targetId)?.treeId;
+      if (treeId) tasks.set(treeId, (tasks.get(treeId) ?? 0) + (taskMaxTokens > 0 ? Math.max(0, taskMaxTokens - request.tokens) : Number.POSITIVE_INFINITY));
+    }
+    let total = 0;
+    for (const [treeId, left] of tasks) {
+      const tree = this.ledger.getTree(treeId);
+      total += Math.min(left, treeMaxTokens > 0 ? Math.max(0, treeMaxTokens + tree.tokensAdded - tree.tokens) : Number.POSITIVE_INFINITY);
+    }
+    return total;
+  }
+
   budgetOfTree(handle: string): { root: string; budget: TreeBudget } {
     return this.budgets.ofTree(handle);
   }
@@ -1241,6 +1280,8 @@ export class Orchestrator implements ToolSurface {
         nextAction: offered.length > 0 ? `Use one of: ${offered.join(", ")}.` : 'Name the session that owns the agents; "tropero status" shows it.',
       });
     }
+    // Chính người bị từ chối, không phải ghế: ghế không được ghi là đang chờ cửa mở, và không nhận tin "nhận việc lại được".
+    if (TAKES_WORK.has(input.tool)) this.day.requireOpen(null, `tool.${input.tool}`);
     let result: ToolResult;
     try {
       result = await this.run(session, input.tool, input.args, "human");
@@ -1443,6 +1484,8 @@ export class Orchestrator implements ToolSurface {
         nextAction: "Use steer_agent to add guidance, or stop_agent to take it out of the comparison.",
       });
     }
+    // Một nhiệm vụ mới là việc mới, kể cả khi agent nhận nó đang chạy: nó mang một trần nhiệm vụ mới (D107).
+    this.day.requireOpen(caller, operation);
     const attached = this.evidence.attach(caller, input.files ?? [], operation, this.requireOpenTask(target, operation).reportMode === "tool");
     const own = this.ledger.openRequestOf(caller.id);
     const intent = await this.intents.capture(caller, own);
@@ -2062,6 +2105,8 @@ export class Orchestrator implements ToolSurface {
 
     if (full) await this.recoverStops();
     if (full) await this.guarded(() => this.budgets.hold());
+    // Ngày có thể vừa đổi: cửa nhận việc mở lại và các ghế từng bị từ chối được báo (D107).
+    if (full) await this.guarded(async () => this.day.sync());
     for (const request of this.ledger.openRequests()) {
       if (!full && !targets.has(request.targetId)) continue;
       await this.guarded(() => this.settle(request));
@@ -2240,7 +2285,10 @@ export class Orchestrator implements ToolSurface {
         turns: 1,
         ...(perTurn ? { tokens: (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0), cacheTokens: usage.cachedInputTokens ?? 0 } : {}),
       });
-      if (perTurn) this.budgets.sync(row.treeId);
+      if (perTurn) {
+        this.budgets.sync(row.treeId);
+        this.day.sync();
+      }
       if (request && usage?.contextWindowUsedTokens !== undefined) this.observeContext(row.id, usage.contextWindowUsedTokens);
       if (isSeat(row.role)) {
         if (event.outcome.kind === "failed" && event.turnId !== null) this.roots.noteCut(row.id, event.turnId);
@@ -2499,6 +2547,7 @@ export class Orchestrator implements ToolSurface {
       this.ledger.setUsageMark(row.id, { tokens, cacheTokens });
     });
     this.budgets.sync(row.treeId);
+    this.day.sync();
   }
 
   /** Mức dùng của một nhiệm vụ so với từng trần đang bật. Thời gian là thời gian hoạt động đã cộng dồn (`addActive`). */
@@ -2977,6 +3026,7 @@ export class Orchestrator implements ToolSurface {
    */
   private requireDelegator(caller: SessionRow, operation: string): RequestRow | null {
     this.budgets.requireOpen(caller, operation);
+    this.day.requireOpen(caller, operation);
     if (caller.role !== "agent") return null;
     const own = this.ledger.openRequestOf(caller.id);
     const refuse = (message: string, nextAction: string) => new TroperoError({ category: "invalid_request", operation, message, nextAction });

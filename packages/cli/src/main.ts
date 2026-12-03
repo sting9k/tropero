@@ -33,6 +33,7 @@ Commands:
   deny <item>                          Deny it: what it asked to delete stays as it is
   answer <session> <text...>           Answer an agent's question in place of its owner, or a question a Manager or the Chief asked you
   budget <session> [--add <tokens>]    Show the token limit of a session's tree, or raise it (for example --add 5M)
+  budget --environment [--add <tokens>]  Show what all sessions used today against the daily limit, or raise it for today
   room [--json]                        Show the rooms: the agent configuration tropero's agents run with
   room login <claude|pi> [args...]     Give a room its own login, using the agent's own login command
   definitions [--cwd <dir>] [--json]   Show the effective agent definitions
@@ -392,6 +393,8 @@ async function status(args: Parsed, io: CliIo): Promise<number> {
   io.out(`up ${age(report.uptimeMs)}, memory ${report.memory.rssMb} MB`);
   io.out(`${report.openRequests} task(s) in progress, ${report.unconfirmedMessages} message(s) awaiting receipt`);
   if (report.workOff) io.out(`Managers cannot give work to Leads on this machine: ${report.workOff}.`);
+  // Trần ngày chỉ đáng một dòng khi nó sắp chặn hoặc đang chặn việc mới.
+  if (report.day.state !== "open") for (const line of dayBudgetLines(report.day)) io.out(line);
   const yours = report.inbox.filter((item) => item.needsYou);
   const others = report.inbox.length - yours.length;
   if (yours.length > 0) io.out(`${yours.length} item(s) need you (${[...new Set(yours.map((item) => item.session))].join(", ")}): run "tropero inbox"`);
@@ -446,6 +449,7 @@ function tokens(count: number): string {
 const used = (row: { turns: number; tokens: number }) => `${row.turns} turn${row.turns === 1 ? "" : "s"}, ${tokens(row.tokens)} tokens`;
 
 type TreeBudget = import("@tropero/orchestrator").TreeBudget;
+type DayBudgetView = import("@tropero/orchestrator").DayBudgetView;
 
 /** Phần nối vào dòng đầu của một cây trong `status`. Ví dụ `, limit 20.0M (close)`. */
 function limitNote(root: string, budget: TreeBudget): string {
@@ -466,8 +470,17 @@ function parseTokens(text: string): number {
 async function budget(args: Parsed, io: CliIo): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
   const session = args.positional[1];
-  if (!session) throw new Error("budget needs a session, for example: tropero budget lead-1, or tropero budget lead-1 --add 5M");
   const add = args.flags.get("add");
+  if (args.flags.has("environment")) {
+    const now =
+      add === undefined
+        ? await controlRequest<DayBudgetView>(troperoHome(), "GET", "budget/environment")
+        : await controlRequest<DayBudgetView>(troperoHome(), "POST", "budget/environment", { add: parseTokens(String(add)) });
+    if (add !== undefined) io.out("Limit raised for today.");
+    for (const line of dayBudgetLines(now)) io.out(line);
+    return add !== undefined && now.state === "closed" ? 1 : 0;
+  }
+  if (!session) throw new Error("budget needs a session or --environment, for example: tropero budget lead-1, tropero budget lead-1 --add 5M, or tropero budget --environment");
   if (add === undefined) {
     const { root, budget: now } = await controlRequest<{ root: string; budget: TreeBudget }>(troperoHome(), "GET", `budget?session=${encodeURIComponent(session)}`);
     if (now.limit === null) {
@@ -488,6 +501,17 @@ async function budget(args: Parsed, io: CliIo): Promise<number> {
   io.out(`${root} can start and continue agents. An agent that was stopped at the limit stays stopped until ${root} continues it.`);
   if (now.state === "warned") io.out("The tree is still close to the new limit.");
   return 0;
+}
+
+/** Trần token theo ngày của cả môi trường (D107), như `tropero budget --environment` và `tropero status` in nó. */
+function dayBudgetLines(now: DayBudgetView): string[] {
+  if (now.limit === null) return [`All sessions together have used ${tokens(now.used)} tokens today (${now.day}). There is no daily limit (limits.environmentTokensPerDay is 0).`];
+  const lines = [`All sessions together have used ${tokens(now.used)} of ${tokens(now.limit)} tokens allowed for today (${now.day})${now.added > 0 ? `, ${tokens(now.added)} of that limit added by you` : ""}.`];
+  const running = now.exposure === null ? "Agents already at work have no token limit of their own." : now.exposure === 0 ? "No agent is at work." : `Agents already at work may still use up to ${tokens(now.exposure)} more.`;
+  const midnight = `midnight (in ${age(Math.max(0, now.reopensAt - Date.now()))})`;
+  if (now.state === "closed") lines.push(`No new work is taken until ${midnight}. ${running} Allow more for today with: tropero budget --environment --add <tokens>`);
+  else if (now.state === "warned") lines.push(`That is close to the limit; at the limit no new work is taken until ${midnight}. ${running}`);
+  return lines;
 }
 
 /** `tropero stats [lead-1]`: mức dùng của từng cây, kể cả agent đã xong; và các bộ đếm hành vi của cây. */
