@@ -8,10 +8,17 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
-import { asHostSessionId, sleep } from "@tropero/core";
+import { asHostSessionId, sleep, type HostSessionId } from "@tropero/core";
 import { ACCEPTANCE, createHarness, family, nonce, providers, skip, until, workerFor, type AgentStatus } from "./harness.ts";
 
 const askWaitMs = Number(process.env.TROPERO_ASK_WAIT_MS ?? 45_000);
+
+/**
+ * Số lần một câu hỏi mang `word` đã tới Lead, tính trên các tin Lead đã thật sự đọc. Đếm khối câu hỏi, không đếm tin:
+ * tin báo "người dùng đã giao việc thay bạn" chép lại cả lời giao, trong đó có chính từ này.
+ */
+const asked = async (h: ReturnType<typeof createHarness>, lead: HostSessionId, word: string) =>
+  (await h.inbox(lead)).flatMap((entry) => entry.text.match(/<agent-question [\s\S]*?<\/agent-question>/g) ?? []).filter((block) => block.includes(word)).length;
 
 describe("control on a real Paseo daemon", { skip, timeout: askWaitMs + 1_500_000 }, () => {
   const h = createHarness("control");
@@ -42,7 +49,7 @@ describe("control on a real Paseo daemon", { skip, timeout: askWaitMs + 1_500_00
 
     await until(async () => (await h.agentsOf(lead.handle)).every((agent) => agent.state === "blocked"), "every agent is paused on its question", 180_000);
     for (const [i, agent] of agents.entries()) {
-      await until(async () => (await h.delivered(lead.id, questions[i] as string)) === 1, `the question of ${agent.handle} reaches the lead`, 120_000);
+      await until(async () => (await asked(h, lead.id, questions[i] as string)) === 1, `the question of ${agent.handle} reaches the lead`, 120_000);
       const live = await until(async () => {
         const session = await h.host.getSession(asHostSessionId(agent.hostSessionId));
         return session?.status === "idle" ? session : null;
@@ -119,8 +126,9 @@ describe("control on a real Paseo daemon", { skip, timeout: askWaitMs + 1_500_00
     // Lượt cũ, nếu còn sống, sẽ kết thúc trong quãng này và không được tạo thêm kết quả.
     await sleep(Math.max(0, 90_000 - (Date.now() - started)));
     for (const [i, agent] of agents.entries()) {
-      assert.equal((await resultBlocks(lead, agent.handle as string)).length, 1, `${agent.handle} delivered exactly one result`);
-      assert.equal(await h.delivered(lead.id, old[i] as string), 0, "the replaced task reported nothing");
+      const blocks = await resultBlocks(lead, agent.handle as string);
+      assert.equal(blocks.length, 1, `${agent.handle} delivered exactly one result`);
+      assert.match(blocks[0] as string, new RegExp(`task="Replacement ${i + 1}"`), "the one result is that of the new task, not of the replaced one");
     }
     assert.equal((await h.agentsOf(lead.handle)).length, 0);
   });
@@ -181,7 +189,7 @@ describe("an unanswered question on a real Paseo daemon", { skip, timeout: 900_0
     const agents = await h.agentsOf(lead.handle);
 
     // Nhắc: câu hỏi được giao lại và mở một lượt mới của Lead.
-    for (const question of questions) await until(async () => (await h.delivered(lead.id, question)) >= 2, `the question ${question} is repeated to the lead`, 120_000);
+    for (const question of questions) await until(async () => (await asked(h, lead.id, question)) >= 2, `the question ${question} is repeated to the lead`, 120_000);
     assert.ok((await h.inbox(lead.id)).some((entry) => /<agent-question [^>]* waiting="\d+[sm]" reminder="1">/.test(entry.text)));
 
     // Leo thang: phía trên Lead không còn ai, nên câu hỏi tới người.

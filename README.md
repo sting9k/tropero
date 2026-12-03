@@ -29,9 +29,39 @@ The mode is the set of tools the session is created with, not an instruction it 
 
 Talk to the Lead in the Paseo app. Results, questions and notes from its agents come back to it as messages that start with `[tropero]`.
 
-Other commands: `status` shows the daemon and its sessions, `inbox` lists what is waiting for you, `answer` answers an agent's question yourself, `budget` shows or raises the token limit of a tree, `renew` gives a Lead a fresh session, `definitions` lists the agents a Lead can delegate to, `trust` lets a project add its own, `room` shows the rooms.
+Other commands, each described below: `status`, `stats` and `intent` show what a tree is doing, `call` and `stop` let you step in, `inbox` lists what is waiting for you, `answer` answers an agent's question yourself, `budget` shows or raises the token limit of a tree, `renew` gives a Lead a fresh session, `config` shows and changes settings, `room` shows the rooms. `definitions` lists the agents a Lead can delegate to, and `trust` lets a project add its own.
 
 Every agent tropero starts runs unattended: it never asks for permission, it gets only the tool groups its definition allows, and on Claude Code it loads no MCP servers other than tropero's own.
+
+### Watching a tree, and stepping in
+
+A Lead and every agent under it form a tree. Three commands show a tree without asking any agent:
+
+- `tropero status` draws each tree: every open session with its state, its task, how long it has been at it, what it has used, the paths it may change, its model, and whether it has an open question or alert.
+- `tropero stats [lead-1]` adds the sessions that have finished: turns, tokens (input plus output; tokens read from cache are counted apart), and the estimated size of tropero's tool descriptions that the session carries on every turn. Below each tree it counts how often an agent had to be reminded to report, how many reports were refused, and how many tasks were stopped at a limit.
+- `tropero intent lead-1` prints your own words as every agent in that tree receives them. tropero copies what you said to the Lead into each assignment unchanged, so an agent three levels down reads your request, not a retelling of it.
+
+You can act in a session's place without going through it:
+
+```bash
+npm run tropero -- call lead-1 delegate_agent '{"agent_type":"scout","title":"Map the callers","task":"List every caller of parseConfig.","acceptance":["Every caller is listed with file and line"]}'
+npm run tropero -- call lead-1 steer_agent '{"agent":"builder-1","message":"Leave the tests alone."}'
+npm run tropero -- stop builder-1 wrong branch
+```
+
+`call` runs one of the tools that session has for its agents (`delegate_agent`, `steer_agent`, `interrupt_agent`, `reply_agent`, `resume_agent`, `list_agents`, ...) exactly as if the session had called it. `stop` stops an agent and every agent it started; with a Lead's name it stops all of that Lead's agents. Either way the session whose agents you touched is told what you did, so it does not repeat or undo it, and the text you typed for an agent becomes part of your words on record, which later assignments in that tree carry too.
+
+### Settings
+
+Settings live in `config.json` in the data directory (`~/.tropero`, or `TROPERO_HOME`):
+
+```bash
+npm run tropero -- config                               # every setting, its value, and where the value comes from
+npm run tropero -- config set limits.taskMaxTurns 80
+npm run tropero -- config unset limits.taskMaxTurns
+```
+
+A setting can also come from an environment variable or a flag of `serve`; `tropero config` names the variable for each setting that has one, and shows which source is in effect: a flag wins over a variable, and a variable over the file. The daemon reads its settings when it starts. A setting it does not know, or a value of the wrong kind, stops it from starting, with the name of the setting in the message.
 
 ### How a task ends
 
@@ -57,9 +87,9 @@ npm run tropero -- answer scout-1 "Compare against main."
 
 The agent continues its task, and its owner is told that you answered.
 
-`tropero inbox` is the one list of what waits for you: questions and alerts that reached you, and trees at their token limit. Each entry says what is to be decided, what tropero already did, and the command to type next. `tropero inbox --all` adds the questions and alerts that are still with the agents' owners.
+`tropero inbox` is the one list of what waits for you: questions and alerts that reached you, trees close to or at their token limit, and Leads whose session should be renewed. Each entry says what is to be decided, what tropero already did, and the command to type next. `tropero inbox --all` adds the questions and alerts that are still with the agents' owners.
 
-To be notified, give `serve` a shell command. It runs each time something enters that list, with the details in `TROPERO_EVENT` (`question`, `alert` or `budget`), `TROPERO_SESSION`, `TROPERO_TREE`, `TROPERO_OWNER`, `TROPERO_TITLE`, `TROPERO_WHAT`, `TROPERO_TEXT`, `TROPERO_NEXT` and `TROPERO_WAITING_SECONDS`:
+To be notified, give `serve` a shell command. It runs each time something enters that list, with the details in `TROPERO_EVENT` (`question`, `alert`, `budget` or `renew`), `TROPERO_SUBJECT` (what kind of alert, budget or renew entry it is), `TROPERO_SESSION`, `TROPERO_TREE`, `TROPERO_OWNER`, `TROPERO_TITLE`, `TROPERO_WHAT`, `TROPERO_TEXT`, `TROPERO_NEXT` and `TROPERO_WAITING_SECONDS`:
 
 ```bash
 npm run tropero -- serve --notify "osascript -e 'display notification (system attribute \"TROPERO_TEXT\") with title (system attribute \"TROPERO_WHAT\")'"
@@ -90,11 +120,11 @@ A Lead that has worked for a long time carries a large context: it loses track o
 npm run tropero -- renew lead-1
 ```
 
-`lead-1` stays the same Lead, with the same agents, results and counters; only the session on the agent host is new. The new session starts from tropero's own records, not from the earlier session's memory: your messages word for word, the agents still working, and the references of the latest results. The earlier session is asked once for a handoff note (its plan, what you decided in conversation, what it found out), which is passed on marked as that session's own account. Agents that are working keep working, and their results arrive in the new session.
+`lead-1` stays the same Lead, with the same agents, results and counters; only the session on the agent host is new. The new session starts from tropero's own records, not from the earlier session's memory: your messages word for word, the agents still working, and the references of the latest results. The earlier session is asked once for a handoff note (its plan, what you decided in conversation, what it found out), which is passed on marked as that session's own account. Agents that are working keep working, and their results arrive in the new session. On the agent host they are cut loose from the earlier session before it is stopped, so in the Paseo app they no longer appear under the Lead.
 
 `--mode orchestrate` or `--mode flexible` changes the Lead's mode at the same time. `--no-note` skips the note, for a session that is stuck; tropero also goes on without one when the earlier session does not answer within `limits.renewNoteWaitSeconds`.
 
-The same command is the way out when a Lead's session breaks. If the agent host cuts short a turn in which the Lead was reading a message from tropero (an API error, a host restart), tropero delivers that message again, once, and says so in its first line. A turn you stopped yourself is left alone. If the second reading is cut short too, or the Lead's session is gone from the host, tropero stops sending and puts a `renew` entry in `tropero inbox` (`renew: failing` or `renew: gone`); its agents keep working and their results are kept for the fresh session.
+The same command is the way out when a Lead's session breaks. If the agent host cuts short a turn in which the Lead was reading a message from tropero (an API error, a host restart), tropero delivers that message again, once, and says so in its first line. A turn you stopped yourself is left alone. If the second reading is cut short too, or the Lead's session is gone from the host, tropero does not send that message a third time, and puts a `renew` entry in `tropero inbox` (`renew: failing` or `renew: gone`); its agents keep working and their results are kept for the fresh session.
 
 ### Passing results on
 
@@ -107,7 +137,7 @@ Every result has a reference, such as `result:scout-1#4`, shown on the result me
 
 ### Choosing a model for one agent
 
-Every agent runs on the model of its type, or on the Lead's model when the type names none. To let a Lead pick another model for a single delegation, list the models it may pick:
+Every agent runs on the model of its type or, when the type names none, on the model of the session that delegated it. To let a Lead pick another model for a single delegation, list the models it may pick:
 
 ```bash
 npm run tropero -- config set delegate.models claude/claude-opus-5-5,pi/zai/glm-5.3-flash

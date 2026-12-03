@@ -8,9 +8,9 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 
 ## Đang đứng ở đâu
 
-- **Đang làm:** G7. Xong mã và ca kiểm host giả cho hạng mục 1 (file cấu hình), 2 (usage theo phiên và theo cây, `tropero stats`, sổ cái bản 9), 3 (`tropero status` dạng cây, `tropero intent`), 4 (`tropero call`, `tropero stop`, lời gõ ở CLI vào bản ghi lời), 5 (`tropero inbox`), 6 (trần token theo cây, `tropero budget`), 8 (chế độ Lead, nhóm tool `skills`), 9 (`tropero renew`: phiên kế nhiệm của Lead, bản bàn giao dựng từ sổ cái, mục `renew` trong inbox; kèm sửa một lỗi cũ: bộ đối soát chạy giữa lúc tạo phiên thì dừng nhầm phiên đang tạo). Hạng mục 7 và 11 còn phần của ghi đè model. 281 ca host giả xanh.
-- **Bước kế tiếp:** 14 (nợ trên Paseo thật, bộ kiểm thật dùng `tropero call`; ca cây chạm trần; Lead `orchestrate` trên Claude thật không có tool sửa và bị từ chối trên Pi; Lead nạp playbook bằng `Skill`; agent không giao việc có tự nạp playbook không; `tropero renew` trên Claude thật: Lead mới trả lời đúng một dữ kiện chỉ có trong lời của người gửi cho phiên cũ, agent đang chạy không bị dừng khi phiên host cũ bị archive) → tách `orchestrator.ts` (mục 8 của ROADMAP) → làm lại README cho trọn các lệnh của G7 → ca chạy dài giả lập → hai lượt review độc lập → khối trạng thái.
-- **G6 đã đóng**: khối trạng thái kèm số đo nằm ở mục G6 của ROADMAP.
+- **Đang làm:** G8. G7 đã đóng: khối trạng thái kèm số đo nằm ở mục G7 của ROADMAP.
+- **Bước kế tiếp:** G8 theo đúng thứ tự hạng mục trong ROADMAP (thiết kế D56–D65 đã ghi): (1) hộp thư đi có trần và nhả mục (D62); (2) ghế: `project`, `manager`, `chief`, `close`, `renew` cho mọi ghế, sức khoẻ cho mọi ghế, xoá token của người giữ cũ (D56, D57, D63); (3) `tropero status` theo dự án (D58); (4) thư (D59); (5) tool giám sát và khung chống tiêm (D60); (6) peer tắt mặc định (D61); (7) niêm phong (D64); (8) `tropero audit` (D65); (9) prompt Manager, Chief và review câu chữ; (10) đo, ca chạy dài, Paseo thật, hai lượt review, khối trạng thái, commit, push.
+- **G6 và G7 đã đóng**: khối trạng thái kèm số đo nằm ở mục tương ứng của ROADMAP.
 - **Daemon Paseo thử** (`.g0/home`, cổng 6790): bật khi chạy các bộ kiểm thật (`scratchpad/real/run.sh` trong phiên làm việc, hoặc lệnh ở mục 5 của ROADMAP); tắt khi không dùng.
 - **Chạy bộ kiểm thật trên đúng một commit**: dùng một `git worktree` riêng trỏ vào commit đó, để cây làm việc chính vẫn sửa được trong lúc bộ kiểm chạy.
 
@@ -20,8 +20,8 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 | --- | --- | --- | --- |
 | G5 | Bằng chứng và tiếp tục | Xong | 184 ca host giả, 40 ca Paseo thật (chạy lại sau khi sửa lỗi review). Review độc lập: 10 lỗi đã sửa, phần còn lại ghi ở mục 8 của ROADMAP |
 | G6 | Uỷ quyền lồng nhau và sức khoẻ | Xong | 235 ca host giả, 49 ca Paseo thật (chạy lại sau khi sửa lỗi review). Thiết kế: D22–D29, D42, D43. Hai lượt review độc lập: 17 phát hiện về logic, 25 về câu chữ |
-| G7 | Chế độ Lead và giao diện người dùng | Đang làm | Thiết kế: D30–D41, D44–D53 |
-| G8 | Sổ đăng ký, giám sát, peer cục bộ | Chờ | |
+| G7 | Chế độ Lead và giao diện người dùng | Xong | 300 ca host giả, 68 ca Paseo thật (chạy lại toàn bộ sau lần sửa cuối). Thiết kế: D30–D41, D44–D55. Hai lượt review độc lập: 9 phát hiện về logic (sửa 8), 23 về câu chữ (nhận 20). `orchestrator.ts` được tách thành lớp chính và chín module |
+| G8 | Sổ đăng ký, giám sát, peer cục bộ | Đang làm | Nghiên cứu xong (`research/g8-*.md`). Thiết kế: D56–D65, mục G8 của ROADMAP đã viết lại |
 | G9 | Manager | Chờ | |
 | G10 | Chief | Chờ | |
 | G11 | Liên máy và trigger từ ngoài | Chờ | |
@@ -98,23 +98,40 @@ Số hạng mục khớp với mục G7 của ROADMAP.
 | 11 | Playbook dạng skill (D37) | Xong |
 | 12 | Model theo lần giao: danh sách do người đặt, đối chiếu với host (D38, D52) | Xong |
 | 13 | Phép đo sandbox (D41, D53): đã đo, không bật mặc định, README chỉ cách tự bật | Xong |
-| 14 | Nợ từ G6: nén context và dừng vì trần trên Paseo thật; bộ giám sát trên Paseo thật; bộ kiểm thật dùng `tropero call`; Lead khai làn dự định | Chờ |
-| – | Chạy dài giả lập, Paseo thật, review độc lập (logic và câu chữ), khối trạng thái, commit, push | Chờ |
+| 14 | Nợ từ G6: nén context và dừng vì trần trên Paseo thật; bộ giám sát trên Paseo thật; bộ kiểm thật dùng `tropero call`; Lead khai làn dự định (playbook chia làn, bước 1 và 6) | Xong |
+| – | Chạy dài giả lập, Paseo thật, review độc lập (logic và câu chữ), tách `orchestrator.ts`, khối trạng thái, commit, push | Xong |
+
+Rà khi đóng G7:
+
+- **Nợ đã trả** (mục 8 của ROADMAP): tách `orchestrator.ts`; `thinking` trên agent thật; tool `Skill`; lượt đọc kết quả của Lead bị host giết; bộ kiểm thật dựa vào Lead là model; bộ giám sát trên Paseo thật; nén context và trần lượt trên Paseo thật; Lead khai làn; khoá `activeStepMaxSeconds`.
+- **Nợ chuyển đi**: sức khoẻ phiên gốc và luật giữ thư cho mọi vai nhận tin → G8; tổng của cây khi dòng phiên bị xoá → G8; `SIGINT` kép → G12; agent của Lead rời cây Subagents của app sau `renew` → G12; Pi không giới hạn được tool gốc → xét lại ở G12.
+- **Lỗi chấp nhận mới** (mục 9): B19 (agent Pi tạo ngay trước khi tropero chết mất tool của tropero), B20 (host kiểu Pi giữ tin xếp hàng thành mục mồ côi, tin bị cắt không được gửi lại), B21 (một agent trên model nhỏ làm theo câu người dặn riêng cho Lead, vì D24 chép nguyên văn lời người cho mọi agent).
+- **Bài học mang sang G8:**
+  1. Host giả phải làm đúng những gì host thật làm với phiên **khác** phiên đang thao tác (dừng dây chuyền, tin xếp hàng sống hay chết qua khởi động lại). D54 và D55 đều là lỗi nằm ở chỗ host giả hiền hơn Paseo. Mỗi hành vi mới của host mà G8 dựa vào: thêm vào hợp đồng host trước, chạy trên cả hai host.
+  2. Thứ tự giữa lớp runtime và lớp điều phối là một phần của thiết kế: hộp thư đi được gửi lại bởi bộ đối soát **trước** khi lớp điều phối kịp xét phiên. Luật nào quyết định "tin này chưa được đi" phải nằm ở chỗ hộp thư đi hỏi được (luật `holdWhile`), không nằm ở một bước chạy sau.
+  3. Viết ca kiểm cho một bản sửa là cách review bản sửa: hai trong tám bản sửa của lượt review logic sai ở lần viết đầu, và chỉ ca kiểm (đỏ khi gỡ bản sửa) mới cho thấy.
+  4. Ca dùng `until` với thời hạn bằng đúng một quãng ngủ giả trong kịch bản thì chập chờn; quãng ngủ trong tin của người bị chép sang phiên kế nhiệm. Giữ quãng ngủ giả ngắn hơn hẳn thời hạn chờ.
+  5. Bước nâng cấp sổ cái phải được đo trên sổ cái lớn (vài chục nghìn phiên) ngay lúc viết: chỉ mục một phần không phục vụ được phép nối thiếu điều kiện của nó, và ca kiểm nhỏ không thấy.
+  6. Bộ kiểm thật dùng Lead thụ động và `tropero call` ổn định hơn hẳn; ca nào cần Lead tự quyết thì nói rõ trong tên ca, và giữ số ca đó nhỏ.
 
 ## G8. Sổ đăng ký, giám sát, peer cục bộ
 
-| Việc | Trạng thái |
-| --- | --- |
-| Nghiên cứu: hộp thư theo vai, fencing theo thế hệ, giám sát chỉ đọc | Chờ |
-| Sổ đăng ký điều phối viên; thế hệ của người giữ vai | Chờ |
-| Hộp thư theo vai, dựng trên hộp thư đi sẵn có | Chờ |
-| Sức khoẻ phiên gốc (D51) hiện chỉ xét vai `lead`: mở cho mọi vai nhận tin khi có Manager, Chief | Chờ |
-| Tool giám sát `list_staff`, `inspect_staff`, `read_staff_transcript`, `message_staff` | Chờ |
-| Tool hướng lên `message_manager`, `message_chief` | Chờ |
-| Peer cùng vai: `list_peers`, `message_peer` | Chờ |
-| Chính sách lưu trữ sổ cái (trả nợ "giữ dòng mãi") | Chờ |
-| Chốt câu hỏi worker nhắn worker | Chờ |
-| Chạy dài giả lập, Paseo thật, review, khối trạng thái, commit, push | Chờ |
+Số hạng mục khớp với mục G8 của ROADMAP.
+
+| # | Việc | Trạng thái |
+| --- | --- | --- |
+| – | Nghiên cứu (hai agent phụ) và quyết định D56–D65; viết lại mục G8 của ROADMAP trước khi viết mã | Xong |
+| 1 | Hộp thư đi có trần: `limits.deliveryMaxAttempts`, tin hỏng nhả mục, người nhận không giao được (agent: `failed` / `undeliverable`; ghế: lời khuyên `undeliverable`) (D62) | Chờ |
+| 2 | Ghế: cột `project` và điền cho ghế cũ; `tropero manager`, `tropero chief`, `tropero close`; `renew` cho mọi ghế; sức khoẻ và luật giữ thư cho mọi ghế; xoá token của người giữ cũ; sổ cái bản 11 (D56, D57, D63) | Chờ |
+| 3 | Sổ đăng ký trong `tropero status`: ghế theo dự án, ai giám sát ai (D58) | Chờ |
+| 4 | Thư: bảng `mail`, đi trong lô cập nhật, `message_supervisor`, `message_staff`, hàng rào, thư trong bản bàn giao (D59) | Chờ |
+| 5 | Tool giám sát: `list_staff`, `inspect_staff`, `read_staff_transcript`, `read_evidence` cho cây của cấp dưới; khung chống tiêm cho mọi transcript (D60) | Chờ |
+| 6 | Peer: `list_peers`, `message_peer`, khoá `peers.enabled` tắt mặc định (D61) | Chờ |
+| 7 | Niêm phong: `retention.days`, `sealed_at`, lời từ chối rõ khi đọc thứ đã niêm (D64) | Chờ |
+| 8 | `tropero audit` (D65) | Chờ |
+| 9 | Prompt của Manager và Chief (dạng chỉ giám sát), đoạn về thư trong prompt của Lead, mô tả tool mới | Chờ |
+| 10 | Đo: bề mặt tool bốn vai; client có nạp lại danh sách tool không; đợt đo theo kịch bản trên Paseo thật | Chờ |
+| – | Chạy dài giả lập, Paseo thật, review độc lập (logic và câu chữ), khối trạng thái, commit, push | Chờ |
 
 ## G9. Manager
 
@@ -208,6 +225,24 @@ Các quyết định tôi đã tự chọn mà chủ có thể muốn đảo. Vi
 | 31 | **D51**: tin mà lượt đọc của Lead bị host cắt được gửi lại **cả tin**, một lần; lượt đọc bản gửi lại cũng bị cắt thì tropero thôi gửi và báo người (`renew: failing`). Lượt bị người huỷ không được gửi lại | Sau khi host khởi động lại không gì bảo đảm tin cũ còn trong context; gửi mãi vào một phiên hỏng chỉ tốn token | Gửi lại nhiều lần hơn, hoặc chỉ gửi một dòng nhắc thay cho cả tin |
 | 32 | **D52**: model theo lần giao là danh sách `delegate.models` do người đặt (rỗng = tắt), thay cho công tắc `allowModelOverrides` của D38; `thinking` là chuỗi tự do được đối chiếu với host | Người quyết chi phí bằng cách nêu tên model; Lead không chọn sai được vì lược đồ chỉ liệt kê đúng các tên đó | Trở lại công tắc và cho Lead chọn mọi model host có |
 | 33 | **D53**: không bật hàng rào nào của Claude Code theo mặc định (đã đo: khoá tool file chặn được; sandbox shell chặn được nhưng cắt mạng); README chỉ cách tự bật trong room | Nửa hàng rào cho cảm giác an toàn giả; hàng rào đủ thì làm agent mất mạng, trái luật "agent chạy đủ quyền" | Bật khoá tool file mặc định trong room Claude (một dòng trong `rooms.ts`) |
+| 34 | **D54**: `tropero renew` cắt các agent đang chạy khỏi phiên host cũ trước khi dừng nó (Paseo dừng một phiên thì dừng luôn các phiên con). Sau khi đổi phiên, các agent đó hiện ở tầng trên cùng trong app Paseo, không còn nằm dưới Lead | Hai cách kia tệ hơn: để lại một phiên Lead chết treo sau mỗi lần đổi, hoặc bỏ hẳn label cha và mất cây Subagents của app | Bỏ bước `detach` trong `settleRenewal` và không dừng phiên host cũ (phương án a của D54) |
+| 35 | **B19** (chấp nhận): agent Pi được tạo trong khoảng một giây rưỡi trước khi tropero chết thì không bao giờ thấy tool của tropero, và kết thúc `failed` / `no_report` | Pi 1.7.0 chỉ nối tới máy chủ MCP lúc khởi động, thử lại hai lần rồi thôi; cửa sổ hẹp, thất bại có báo, chủ giao lại là xong | Cho bộ giám sát giữ cổng lắng nghe qua lần khởi động lại, hoặc ghi vào sổ cái phiên nào đã từng gọi MCP để báo lỗi sớm |
+| 36 | **D52, hệ quả**: Lead chọn một model của provider không giới hạn được tool (Pi) cho một loại agent chỉ đọc thì giới hạn tool của loại đó không còn được ép; câu trả lời của `delegate_agent` nói rõ điều này và lời giao có dòng cấm sửa file. Lượt review đề nghị từ chối; tôi giữ nguyên | Từ chối thì mọi loại chỉ đọc (`scout`, `reviewer`, `validator`) không chạy được trên Pi qua `model`, mất đúng ca dùng chính của D52 (hỏi cùng một câu ở hai model). Người dùng là người đưa model đó vào `delegate.models`; `--strict` vẫn từ chối | Trong `planFor`, từ chối khi `model` được chọn làm mất giới hạn `capabilities` mà cấu hình gốc của loại ép được |
+| 37 | Cảnh báo agent lạ (`untracked_agent`) nay nói "host dừng nó khi agent mở ra nó xong hoặc bị dừng", và không còn báo về agent lạ của một agent đã xong | Đo trên Paseo thật: archive agent cha thì agent lạ bị archive theo, nên câu cũ ("stop_agent sẽ không dừng nó", "có thể vẫn đang chạy") sai | Sửa lại câu trong `findStrangers` |
+| 38 | Lời người gõ qua `tropero call` (`reply_agent`, `steer_agent`, `interrupt_agent`, `stop_agent`) tới agent với tên người nói là "the user, in place of lead-1", không còn mang tên Lead; lời gõ không bị trích dẫn như văn bản của agent | Nguyên tắc 1: lời của người phải tới agent với đúng nguồn. Trước đó chỉ `tropero answer` ghi đúng | Bỏ tham số `by` trong `run()` |
+| 39 | Các khoá `limits.*` mà 0 không có nghĩa "tắt" nay từ chối 0 (ví dụ `batchMaxResults`, `maxActiveAgents`, `retireContextTokens`; `budgetWarnRatio` từ 0,01) | Lượt review chạy thử: `batchMaxResults: 0` làm mọi kết quả kẹt lại mà không báo lỗi nào | Bỏ cột `min` ở bảng `LIMITS` trong `packages/cli/src/config.ts` |
+| 40 | **D55**: thư gửi cho một Lead không đọc được (đang đổi phiên, lượt vừa bị host cắt chưa được xét, phiên host đã mất) nằm yên trong sổ cái thay vì được gửi rồi đánh hỏng; Lead mất phiên host thì người được khuyên `tropero renew` ngay ở tin đầu tiên không giao được | Gửi vào phiên sắp bị dừng là mất tin; đánh hỏng tin vì phiên mất là mất kết quả của agent. Cái giá: thư chờ vô hạn nếu người không đổi phiên (có mục trong `tropero inbox`) | Bỏ luật `holdWhile` trong hàm dựng của `Orchestrator` |
+| 41 | **B20** (chấp nhận): trên host giữ tin xếp hàng qua khởi động lại dưới dạng mục không thuộc lượt nào (kiểu Pi), tin mà lượt đọc bị cắt không được gửi lại nếu đã có tin khác xếp hàng sau nó | Lead trên Pi chưa phải cấu hình được khuyên (không ép được `orchestrate`); sửa đúng cần host báo tin nào đã vào lượt | Xét lại ở G8 cùng sức khoẻ cho mọi vai |
+| 42 | `tropero stop <lead>` bỏ qua agent tự xong trong lúc lệnh đang dừng các agent khác (kết quả của nó tới Lead như thường), thay vì báo lỗi giữa chừng | Người gõ lệnh muốn cây dừng; một agent xong sớm hơn nửa giây không phải lỗi | Ném lại lỗi trong `stopAsUser` |
+| 43 | **D56**: Manager và Chief là "ghế" (một dòng phiên bền, đổi người giữ bằng `tropero renew`), mở bằng `tropero manager` / `tropero chief`, không đổi vai trong cùng một phiên như hệ thống gốc | Paseo đặt system prompt và tool lúc tạo phiên; Lead đã chạy đúng mô hình này từ G7 | Muốn một phiên đổi vai tại chỗ thì phải dựng lại trên một host cho phép đổi tool giữa phiên |
+| 44 | **D59**: một tool hướng lên `message_supervisor` thay cho `message_manager` và `message_chief` | Danh sách tool của một phiên đóng băng lúc nối MCP; tên tool theo vai sẽ sai khi cấp trên đổi | Thêm hai tên cũ làm bí danh trong `tools.ts` |
+| 45 | **D59**: trần thư mặc định: 4 000 ký tự một thư, 5 thư chưa giao cho mỗi cặp gửi–nhận, 20 thư một giờ cho mỗi ghế | Số đo ngoài: trò chuyện xác nhận chiếm 13–22% token đầu vào của điều phối viên | Đổi `limits.mailMaxChars`, `limits.mailMaxWaiting`, `limits.mailPerHour` trong `config.json` |
+| 46 | **D61**: peer cùng vai được làm đủ nhưng **tắt theo mặc định**; worker không nhắn worker | Không nguồn nào đo được lợi ích của kênh ngang; chi phí thì có số | Bật: `peers.enabled: true` |
+| 47 | **D62**: tin không có biên nhận sau 5 lần gửi (khoảng tám phút) thì bị coi là không giao được: agent kết thúc `failed` / `undeliverable`, ghế thì chờ `tropero renew` | Gửi mãi làm một người nhận hỏng chặn mọi kết quả sau nó | Đổi `limits.deliveryMaxAttempts` |
+| 48 | **D64**: sau 90 ngày, phần thân của việc đã xong (lời giao, báo cáo, ghi chú, thư) bị bỏ khỏi sổ cái; dòng và trạng thái ở lại. Không xoá dòng, không `VACUUM` | Sổ cái có trần về phần lớn nhất mà chuỗi kiểm toán vẫn nguyên | `retention.days: 0` để giữ hết; đổi số ngày tuỳ ý |
+| 49 | **D60**: cấp trên chỉ đọc và nhắn được **cấp dưới trực tiếp**; transcript trả về không kèm đầu ra của tool | "Mỗi agent chỉ nghe chủ của nó" (D19); đầu ra tool là bề mặt tiêm lệnh lớn nhất | Mở rộng sau khi có số đo cho thấy cấp trên hay phải đi vòng |
+| 50 | "Đợt dùng thật" giữa G8 và G9 mà phần nghiên cứu khuyên được thay bằng một đợt đo theo kịch bản trên Paseo thật, vì chủ vắng mặt | Không dừng được để chờ người dùng thử | Chủ nên tự dùng Lead vài ngày và đọc `tropero stats`, `tropero audit` trước khi tin vào tầng Manager |
+| 51 | Bộ kiểm `control` trên Paseo thật: ba ca từng đếm "từ khoá xuất hiện trong mọi tin gửi Lead"; nay đếm đúng khối câu hỏi và khối kết quả | Tin "người dùng đã giao việc thay bạn" chép cả lời giao nên từ khoá bị đếm thừa; không phải lỗi của tropero | – |
 
 ## Nhật ký mốc
 
@@ -219,3 +254,5 @@ Các quyết định tôi đã tự chọn mà chủ có thể muốn đảo. Vi
 | 2026-12-03 | Bảy bản nghiên cứu và bản tổng hợp; D22–D29; G6 được viết lại trong ROADMAP |
 | 2026-12-03 | G6 xong mã: lời giao có tiêu chí, báo cáo theo tiêu chí, lời của người nguyên văn, uỷ quyền lồng nhau, làn ghi, ngân sách và cảnh báo sức khoẻ, gửi lại lời giao sau khi nén. 220 ca host giả; sổ cái bản 7 |
 | 2026-12-03 | G6 đóng: hai lượt review độc lập (logic 17 phát hiện, câu chữ 25), D42 và D43, sổ cái bản 8; 235 ca host giả, 49 ca Paseo thật chạy lại sau khi sửa. G7 đã có thiết kế D30–D41 và hạng mục 1 |
+| 2026-12-03 | G7 đóng: hai lượt review độc lập (logic 9 phát hiện, câu chữ 23), D54 và D55, `orchestrator.ts` tách thành mười file; 300 ca host giả, 68 ca Paseo thật chạy lại sau khi sửa |
+| 2026-12-03 | G8 có thiết kế: hai bản nghiên cứu (`research/g8-coordination.md`, `research/g8-paseo-and-code.md`), D56–D65, mục G8 của ROADMAP viết lại |
