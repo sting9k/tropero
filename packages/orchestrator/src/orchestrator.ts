@@ -682,6 +682,11 @@ export class Orchestrator implements ToolSurface {
     return this.triggers.receive(request);
   }
 
+  /** Có nguồn trigger nào mang tên này không. */
+  hasTrigger(name: string): boolean {
+    return this.triggers.has(name);
+  }
+
   /** Các nguồn trigger và việc chúng đã làm, cho `tropero trigger list`. */
   triggerOverview(): TriggerOverview {
     return this.triggers.overview();
@@ -1045,6 +1050,7 @@ export class Orchestrator implements ToolSurface {
         requested: this.requests.openOf(root.id),
         note: note.text,
         standing: root.role === "manager" && root.project !== null ? this.work.standing(root.project) : [],
+        events: root.role === "manager" ? this.triggers.handoff(root.id) : [],
         ...((assignment) => (assignment ? { assignment: this.work.view(assignment), submitted: this.work.submitted(assignment) } : {}))(this.work.assignmentOf(root)),
       });
       // Agent đang được tạo dưới phiên host cũ phải có mặt trên host trước khi phiên đó bị dừng, để được cắt ra kịp (D54).
@@ -1140,7 +1146,7 @@ export class Orchestrator implements ToolSurface {
       onClose?.();
       // Ghế đã gửi thư mà ghế này chưa đọc: nó được báo, để không chờ một câu trả lời sẽ không tới (D108). Sự kiện của trigger mà
       // ghế này chưa đọc trở về hàng chờ của người (D116).
-      return { told: this.supervision.tellSenders(seat, by), events: this.triggers.seatClosed(seat.id) };
+      return { told: this.supervision.tellSenders(seat, by), events: this.triggers.seatClosed(seat.id, seat.turns === 0) };
     });
     this.forget(seat.id);
     // Cổng đang chạy cho các nhóm ứng viên của ghế này không còn ai chờ.

@@ -229,7 +229,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
 
     /** Một mục không còn cấp nào bên dưới xử lý được: ghi ra log và chạy lệnh thông báo của người dùng, nếu có. */
     const needsHuman = (item: InboxItem): void => {
-      const text = item.text.replaceAll(/\s+/g, " ").slice(0, 200);
+      // Mục về một sự kiện từ ngoài mang chữ của sự kiện đó: log chỉ ghi nó là gì, người đọc phần còn lại trong `tropero inbox`.
+      const outside = item.kind === "trigger" || (item.kind === "approval" && item.subject === "trigger");
+      const text = outside ? '"tropero inbox" shows it' : item.text.replaceAll(/\s+/g, " ").slice(0, 200);
       // Mục của cả cây vừa xảy ra: không có quãng chờ nào đáng nêu.
       const waited = item.kind === "question" || item.kind === "alert" ? `, for ${describeWait(item.waitingMs)}` : "";
       log(`needs you: ${item.what}${waited}: ${text} (next: ${item.next[0] ?? "tropero inbox"})`);
@@ -292,14 +294,21 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
      */
     const hook = async (req: http.IncomingMessage, res: http.ServerResponse, name: string): Promise<void> => {
       if (req.method !== "POST") return void res.writeHead(405, { allow: "POST" }).end();
+      const header = (key: string) => (typeof req.headers[key] === "string" ? (req.headers[key] as string) : undefined);
       const chunks: Buffer[] = [];
       let size = 0;
-      for await (const chunk of req) {
-        size += (chunk as Buffer).length;
-        if (size <= TRIGGER_BODY_MAX) chunks.push(chunk as Buffer);
-        else chunks.length = 0;
+      // Tên lạ hoặc không có chữ ký: câu trả lời đã rõ, nên thân không được gom vào bộ nhớ.
+      const heard = orchestrator.hasTrigger(name) && header("x-hub-signature-256") !== undefined;
+      try {
+        for await (const chunk of req) {
+          size += (chunk as Buffer).length;
+          if (heard && size <= TRIGGER_BODY_MAX) chunks.push(chunk as Buffer);
+          else chunks.length = 0;
+        }
+      } catch {
+        // Bên gửi bỏ dở: không có gì để trả lời, và không phải lỗi của tiến trình này.
+        return void res.destroy();
       }
-      const header = (key: string) => (typeof req.headers[key] === "string" ? (req.headers[key] as string) : undefined);
       const reply = orchestrator.receiveTrigger({
         name,
         event: header("x-github-event"),
@@ -395,7 +404,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             throw new TroperoError({ category: "invalid_request", operation: "control.decide", message: 'A whole number in "id" and true or false in "approve" are required.' });
           }
           const decided = await orchestrator.decide({ id: body.id, approve: body.approve, ...(typeof body.confirm === "string" ? { confirm: body.confirm } : {}), ...(body.yes === true ? { yes: true } : {}), ...(typeof body.note === "string" ? { note: body.note } : {}) });
-          const did = decided.kind === "integrate" ? `${decided.what} (${decided.landing.state})` : decided.kind === "request" ? `${decided.what}, asked by ${decided.askedBy} (${decided.state})` : `removing ${decided.what} (${decided.outcome.state})`;
+          const did = decided.kind === "integrate" ? `${decided.what} (${decided.landing.state})` : decided.kind === "request" ? `${decided.what}${decided.askedBy === null ? "" : `, asked by ${decided.askedBy}`} (${decided.state})` : `removing ${decided.what} (${decided.outcome.state})`;
           log(`the user ${decided.approved ? "approved" : "denied"} item ${decided.id}: ${did}`);
           return send(200, decided);
         }

@@ -195,7 +195,7 @@ export class Supervision {
     const elsewhere = far.filter((entry) => entry.seat.handle === name).map((entry) => entry.name);
     const why =
       elsewhere.length > 0 && !target
-        ? `No session here is called "${name}". On another machine there is ${elsewhere.join(" and ")}: write the name in full.`
+        ? `No session here is called "${name}". On another machine ${elsewhere.length === 1 ? "there is" : "there are"} ${elsewhere.join(" and ")}: write the name in full.`
         : !target
           ? `No session is called "${name}".`
           : target.id === caller.id
@@ -224,7 +224,7 @@ export class Supervision {
       ...far.map((entry) => {
         const waiting = this.ledger.remote.queuedFrom(caller.id, entry.seat.id).length;
         const parts = [
-          entry.quietMs === null ? "on another machine" : `on another machine, last heard from ${describeAge(entry.quietMs)} ago: a message to it waits until the two machines are connected again`,
+          entry.quietMs === null ? "on another machine" : `on another machine, last heard from ${describeAge(entry.quietMs)} ago: a message to it waits until tropero there is heard from again`,
           ...(waiting > 0 ? [`${plural(waiting, "message", "messages")} from you not delivered there yet`] : []),
           ...(entry.seat.writes ? [] : ["has no tool to write back to you"]),
         ];
@@ -270,9 +270,9 @@ export class Supervision {
     const hours = this.limits.remoteMailNoticeHours;
     const link =
       peer.quietMs === null
-        ? "The tropero on that machine takes it within seconds, and you are told if it refuses the message."
-        : `The tropero on that machine was last heard from ${describeAge(peer.quietMs)} ago: the message is delivered when the two machines are connected again, and you are told if that has not happened after ${plural(hours, "hour", "hours")}. Do not wait for an answer.`;
-    const mute = seat.writes ? "" : ` ${name} has no tool to write back to you: it can tell only its own user.`;
+        ? `The tropero on that machine usually takes it within seconds. You are told if it refuses the message, or has not taken it after ${plural(hours, "hour", "hours")}.`
+        : `The tropero on that machine was last heard from ${describeAge(peer.quietMs)} ago: the message is delivered when it is heard from again, and you are told if that has not happened after ${plural(hours, "hour", "hours")}. Do not wait for an answer.`;
+    const mute = seat.writes ? "" : ` ${name} has no tool to write back to you: it cannot answer you, and can only tell the user in its own session.`;
     return `Queued for ${name}, a ${SEAT_TITLE[sender.role as SeatRole]} on another machine. ${link}${mute}`;
   }
 

@@ -154,7 +154,10 @@ export class RemoteStore {
 
   // --- Ghế ở máy khác ---
 
-  /** Danh bạ mới nhất của tropero ở một host thay danh bạ cũ: ghế không còn trong đó thôi được kể, nhưng dòng của nó ở lại. */
+  /**
+   * Danh bạ mới nhất của tropero ở một host thay danh bạ cũ: ghế không còn trong đó thôi được kể. Dòng của nó ở lại chừng nào còn
+   * một thư hay một bản ghi gửi đi trỏ tới; không thì bị xoá, để danh bạ đổi liên tục không làm sổ cái lớn mãi.
+   */
   syncSeats(server: string, ledger: string, seats: ReadonlyArray<{ seat: string; handle: string; role: string; writes: boolean }>): void {
     this.sql.transaction(() => {
       this.sql.run("UPDATE remote_seats SET listed = 0 WHERE server = ? AND listed = 1", server);
@@ -170,7 +173,18 @@ export class RemoteStore {
           entry.writes ? 1 : 0,
         );
       }
+      this.sql.run(
+        "DELETE FROM remote_seats WHERE server = ?1 AND listed = 0 " +
+          "AND NOT EXISTS (SELECT 1 FROM mail m WHERE m.remote_sender = remote_seats.id) AND NOT EXISTS (SELECT 1 FROM mail m WHERE m.remote_recipient = remote_seats.id) " +
+          "AND NOT EXISTS (SELECT 1 FROM remote_outbox o WHERE o.to_seat = remote_seats.id)",
+        server,
+      );
     });
+  }
+
+  /** Quên một host không còn ghế nào được nhớ. `false`: còn dòng ghế trỏ về nó, nên tên của nó còn được cần. */
+  forgetHost(server: string): boolean {
+    return this.sql.run("DELETE FROM remote_hosts WHERE server = ?1 AND NOT EXISTS (SELECT 1 FROM remote_seats s WHERE s.server = ?1)", server) === 1;
   }
 
   seat(id: number): RemoteSeatRow | null {
@@ -188,10 +202,13 @@ export class RemoteStore {
     return this.sql.all("SELECT * FROM remote_seats WHERE listed = 1 AND role = ? ORDER BY server, handle", role).map(toSeat);
   }
 
-  /** Một ghế vừa thấy qua một bản ghi mà chưa thấy trong danh bạ nào: ghi lại để thư của nó có người gửi. Không đổi `listed`. */
+  /**
+   * Một ghế vừa thấy qua một bản ghi mà không có trong danh bạ: ghi lại để thư của nó có người gửi. Không đổi `listed`, và không
+   * đổi tên hay vai của một ghế đang trong danh bạ: danh bạ là nguồn của hai thứ đó.
+   */
   metSeat(entry: { server: string; ledger: string; seat: string; handle: string; role: string }): RemoteSeatRow {
     this.sql.run(
-      "INSERT INTO remote_seats (server, ledger, seat, handle, role, writes, listed) VALUES (?1, ?2, ?3, ?4, ?5, 1, 0) ON CONFLICT(ledger, seat) DO UPDATE SET server = ?1, handle = ?4, role = ?5",
+      "INSERT INTO remote_seats (server, ledger, seat, handle, role, writes, listed) VALUES (?1, ?2, ?3, ?4, ?5, 1, 0) ON CONFLICT(ledger, seat) DO UPDATE SET server = ?1, handle = ?4, role = ?5 WHERE listed = 0",
       entry.server,
       entry.ledger,
       entry.seat,
@@ -282,6 +299,11 @@ export class RemoteStore {
       this.sql.now(),
     );
     return this.received(entry.origin, entry.originId) as RemoteInRow;
+  }
+
+  /** Câu trả lời cho một bản ghi vừa phải viết lại vào hộp thư: quãng giữ nó ở đó tính lại từ bây giờ. */
+  answeredAgain(origin: string, originId: number): void {
+    this.sql.run("UPDATE remote_inbox SET at = ? WHERE origin = ? AND origin_id = ?", this.sql.now(), origin, originId);
   }
 
   /** Bản ghi gốc (của máy kia) đã mang một thư tới đây. */

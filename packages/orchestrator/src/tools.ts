@@ -632,7 +632,7 @@ export const MESSAGE_PEER: ToolDefinition = {
  */
 export const FAR_PEER_TOOLS: ReadonlyMap<string, ToolDefinition> = new Map(
   [
-    { ...LIST_PEERS, description: `${LIST_PEERS.description} A peer on another machine of the same user is named with that machine, for example lead-1@devbox.` },
+    { ...LIST_PEERS, description: `${LIST_PEERS.description} A peer on another machine of the same user is named with that machine, for example lead-1@devbox; its line says when that machine was last heard from, not where the peer works or whether it is in a turn.` },
     {
       ...MESSAGE_PEER,
       description:

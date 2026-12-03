@@ -76,6 +76,8 @@ export interface HarnessSetup {
   supervise?: boolean;
   /** Định nghĩa agent thêm cho bộ kiểm: tên file (không đuôi) → nội dung, nhận danh sách provider đang dùng. */
   agents?: (providers: string[]) => Record<string, string>;
+  /** Daemon Paseo mà tropero của bộ này nối tới, khi không phải `TROPERO_PASEO_URL`: tropero thứ hai của bộ kiểm hai máy. */
+  paseoUrl?: string;
 }
 
 export function createHarness(name: string, env: Record<string, string> = {}, setup: HarnessSetup = {}) {
@@ -83,6 +85,7 @@ export function createHarness(name: string, env: Record<string, string> = {}, se
   let repoPath = "";
   let port = 0;
   let daemon: ChildProcess | null = null;
+  const paseo = setup.paseoUrl ?? (url as string);
   const leads: HostSessionId[] = [];
   /** Thư mục bộ kiểm dựng ngoài thư mục của nó. */
   const outside: string[] = [];
@@ -93,6 +96,10 @@ export function createHarness(name: string, env: Record<string, string> = {}, se
     },
     get repoPath() {
       return repoPath;
+    },
+    /** Cổng HTTP của tropero của bộ này. */
+    get port() {
+      return port;
     },
 
     async start(): Promise<void> {
@@ -123,7 +130,7 @@ export function createHarness(name: string, env: Record<string, string> = {}, se
       }
       for (const [file, text] of Object.entries(setup.agents?.(providers) ?? {})) writeFileSync(path.join(home, "agents", `${file}.md`), text);
       port = await freePort();
-      h.host = new PaseoHost({ url: url as string, clientId: `tropero-${name}-contract` });
+      h.host = new PaseoHost({ url: paseo, clientId: `tropero-${name}-contract` });
       await h.host.connect();
       await h.startTropero();
     },
@@ -143,7 +150,7 @@ export function createHarness(name: string, env: Record<string, string> = {}, se
     /** Chạy `tropero serve` thành tiến trình riêng và chờ nó sẵn sàng. */
     async startTropero(): Promise<void> {
       const mode = setup.supervise ? [] : ["--no-supervise"];
-      const child = spawn(process.execPath, [path.join(repoRoot, "packages/cli/src/main.ts"), "serve", ...mode, "--paseo", url as string, "--port", String(port)], {
+      const child = spawn(process.execPath, [path.join(repoRoot, "packages/cli/src/main.ts"), "serve", ...mode, "--paseo", paseo, "--port", String(port)], {
         env: { ...process.env, TROPERO_HOME: home, ...env },
         stdio: ["ignore", "pipe", "pipe"],
       });

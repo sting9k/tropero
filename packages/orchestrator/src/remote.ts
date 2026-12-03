@@ -37,6 +37,11 @@ const LOOK_AGAIN_MS = MINUTE_MS;
 /** Mỗi vòng, mỗi hộp thư: nhiều nhất chừng này bản ghi được nhận, và chừng này được đặt. */
 const BATCH = 50;
 const MAX_SEATS = 200;
+/** Số thẻ đẩy sang nhiều nhất được đọc mỗi vòng: mỗi thẻ là một máy đã đăng ký máy này. Thẻ thừa bị bỏ qua, theo thứ tự khoá. */
+const MAX_PUSHED = 32;
+const LABEL_MAX = 64;
+/** Giờ lớn nhất `Date` biểu diễn được. */
+const TIME_MAX = 8.64e15;
 
 /** Thẻ của một tropero: nó là ai, còn chạy không (`beat` đổi mỗi phút), và ghế nào của nó nhận thư peer. */
 interface Card {
@@ -49,7 +54,7 @@ interface Card {
 }
 
 /** Một bản ghi trên đường. `id`: `<sổ cái gửi>.<số>`. `after`: bản ghi phải được nhận trước nó. */
-interface Envelope {
+export interface Envelope {
   v: 1;
   id: string;
   kind: "peer" | "unread";
@@ -81,13 +86,17 @@ const parseId = (text: unknown): { ledger: string; n: number } | null => {
   return match ? { ledger: match[1] as string, n: Number(match[2]) } : null;
 };
 const isText = (value: unknown, max: number): value is string => typeof value === "string" && value.length > 0 && value.length <= max;
+/** Tên ghế đi vào prompt của agent ở máy này, và agent gõ lại nó: chỉ chữ, số, `.`, `_`, `-`. Ví dụ `lead-12`. */
+const isHandle = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value);
+/** Một mốc giờ in ra được: máy kia gửi gì cũng không làm `Date` ném lỗi ở đây. */
+const isTime = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= TIME_MAX;
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
 function readCard(value: unknown): Card | null {
-  if (!isRecord(value) || value.v !== 1 || !isText(value.server, 200) || !isText(value.ledger, 64) || typeof value.label !== "string" || !Number.isSafeInteger(value.beat) || !Array.isArray(value.seats)) return null;
+  if (!isRecord(value) || value.v !== 1 || !isText(value.server, 200) || !isText(value.ledger, 64) || typeof value.label !== "string" || value.label.length > LABEL_MAX || !Number.isSafeInteger(value.beat) || !Array.isArray(value.seats)) return null;
   const seats: Card["seats"] = [];
   for (const seat of value.seats.slice(0, MAX_SEATS)) {
-    if (!isRecord(seat) || !isText(seat.id, 200) || !isText(seat.handle, 64) || !PEER_ROLES.includes(seat.role as string)) continue;
+    if (!isRecord(seat) || !isText(seat.id, 200) || !isHandle(seat.handle) || !PEER_ROLES.includes(seat.role as string)) continue;
     seats.push({ id: seat.id, handle: seat.handle, role: seat.role as string, writes: seat.writes === true });
   }
   return { v: 1, server: value.server, ledger: value.ledger, label: value.label, beat: value.beat as number, seats };
@@ -98,10 +107,10 @@ function readEnvelope(value: unknown): Envelope | null {
   const { from, to } = value;
   const id = parseId(value.id);
   if (!id || !isText(from.server, 200) || from.ledger !== id.ledger || !isText(to.server, 200) || !isText(to.ledger, 64) || !isText(to.seat, 200)) return null;
-  if (!isText(value.hash, 64) || !Number.isSafeInteger(value.sent) || !(value.after === null || parseId(value.after)?.ledger === id.ledger)) return null;
+  if (!isText(value.hash, 64) || !isTime(value.sent) || !(value.after === null || parseId(value.after)?.ledger === id.ledger)) return null;
   const base = { v: 1 as const, id: value.id as string, hash: value.hash, sent: value.sent as number, after: value.after as string | null, to: { server: to.server, ledger: to.ledger, seat: to.seat } };
   if (value.kind === "peer") {
-    if (!isText(from.seat, 200) || !isText(from.handle, 64) || !isText(from.role, 32) || typeof value.body !== "string") return null;
+    if (!isText(from.seat, 200) || !isHandle(from.handle) || !isText(from.role, 32) || typeof value.body !== "string") return null;
     return { ...base, kind: "peer", from: { server: from.server, ledger: id.ledger, seat: from.seat, handle: from.handle, role: from.role }, body: value.body };
   }
   if (value.kind === "unread" && parseId(value.about)) return { ...base, kind: "unread", from: { server: from.server, ledger: id.ledger }, about: value.about as string };
@@ -114,6 +123,26 @@ function readReceipt(value: unknown): Receipt | null {
 }
 
 const digest = (parts: readonly string[]): string => createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 32);
+/**
+ * Mã băm của một bản ghi: phủ mọi trường của nó. Bản ghi mà mã băm không khớp nội dung là bản ghi dở hoặc đã bị sửa: bên nhận
+ * không lấy nó, và bên gửi đặt lại bản thật. Không phải chữ ký (D113): ai sửa được bản ghi cũng tính lại được mã băm.
+ */
+export const sealOf = (envelope: Omit<Envelope, "hash">): string =>
+  digest([
+    envelope.kind,
+    envelope.id,
+    envelope.from.server,
+    envelope.from.ledger,
+    envelope.from.seat ?? "",
+    envelope.from.handle ?? "",
+    envelope.from.role ?? "",
+    envelope.to.server,
+    envelope.to.ledger,
+    envelope.to.seat,
+    envelope.kind === "peer" ? (envelope.body ?? "") : (envelope.about ?? ""),
+    String(envelope.sent),
+    envelope.after ?? "",
+  ]);
 
 /** Tên ngắn của một host khi không ai đặt tên cho nó. Ví dụ `srv_oZE1vbvK1Oqu` → `oZE1vb`. */
 const shortOf = (server: string): string => server.replace(/^srv_/, "").replaceAll(/[^A-Za-z0-9]/g, "").slice(0, 6) || "host";
@@ -132,10 +161,10 @@ function labelsOf(ledger: Ledger): Map<string, string> {
 }
 
 /** Tên một ghế ở máy khác như mọi ghế ở đây thấy nó. Ví dụ `lead-1@devbox`. Đọc sổ cái, nên đúng cả khi kênh liên máy đang tắt. */
-export function farName(ledger: Ledger, seat: RemoteSeatRow | number | null): string {
+export function farName(ledger: Ledger, seat: RemoteSeatRow | number | null, labels: ReadonlyMap<string, string> = labelsOf(ledger)): string {
   const row = typeof seat === "number" ? ledger.remote.seat(seat) : seat;
   if (!row) return "a session on another machine";
-  return `${row.handle}@${labelsOf(ledger).get(row.server) ?? shortOf(row.server)}`;
+  return `${row.handle}@${labels.get(row.server) ?? shortOf(row.server)}`;
 }
 
 /** Tên của một đầu thư: ghế ở đây theo tên của nó, ghế ở máy khác theo `farName`. */
@@ -196,6 +225,8 @@ export class Remote {
   private readonly met = new Map<string, string>();
   /** Danh bạ mà tiến trình trước để lại đã được rà chưa. */
   private swept = false;
+  /** Host mang cùng sổ cái với máy này đã được báo: mỗi host một lần mỗi tiến trình. */
+  private readonly twins = new Set<string>();
   private passes = 0;
   private failures = 0;
 
@@ -276,11 +307,12 @@ export class Remote {
     if (!this.enabled) return [];
     const now = this.clock.now();
     const hosts = new Map(this.ledger.remote.hosts().map((host) => [host.server, host]));
+    const labels = labelsOf(this.ledger);
     return this.ledger.remote.listedSeats(caller.role).flatMap((seat) => {
       const host = hosts.get(seat.server);
       if (!host || host.ledger !== seat.ledger || host.heardAt === null || now - host.heardAt > FORGET_MS) return [];
       const quiet = now - host.heardAt;
-      return [{ seat, name: farName(this.ledger, seat), quietMs: quiet > REMOTE_QUIET_MS ? quiet : null }];
+      return [{ seat, name: farName(this.ledger, seat, labels), quietMs: quiet > REMOTE_QUIET_MS ? quiet : null }];
     });
   }
 
@@ -382,7 +414,7 @@ export class Remote {
 
   /** Ghi vào sổ cái thứ một thẻ nói: tropero đó còn chạy, và ghế nào của nó nhận thư. */
   private meet(card: Card, how: { routed: boolean; mailbox: string | null; label: string }): void {
-    const seen = JSON.stringify([card, how]);
+    const seen = digest([JSON.stringify([card, how])]);
     if (this.met.get(card.server) === seen) return;
     this.met.set(card.server, seen);
     this.ledger.transaction(() => {
@@ -397,16 +429,18 @@ export class Remote {
     const { notes } = box;
     const mine = box.server === null;
     const registered = (server: string) => directory.hosts.some((host) => host.serverId === server);
+    /** Máy này gọi sang được host đó ngay lúc này. Host đã đăng ký mà đường sang đang đứt thì được coi như host không có route. */
+    const reachable = (server: string) => directory.hosts.some((host) => host.serverId === server && host.online);
 
     // Thẻ.
     if (mine) {
       if (!isDeepStrictEqual(notes[MAILBOX_KEY], card)) patch[MAILBOX_KEY] = card;
       const pushed = new Set<string>();
-      for (const [key, value] of Object.entries(notes)) {
-        if (!key.startsWith(CARD_PREFIX)) continue;
-        const theirs = readCard(value);
+      for (const key of Object.keys(notes).filter((key) => key.startsWith(CARD_PREFIX)).sort()) {
+        if (pushed.size >= MAX_PUSHED) break;
+        const theirs = readCard(notes[key]);
         // Host mà máy này gọi sang được thì đọc thẳng ở hộp thư của nó.
-        if (!theirs || theirs.server !== key.slice(CARD_PREFIX.length) || theirs.server === me.server || registered(theirs.server)) continue;
+        if (!theirs || theirs.server !== key.slice(CARD_PREFIX.length) || theirs.server === me.server || reachable(theirs.server) || this.twin(theirs, me)) continue;
         pushed.add(theirs.server);
         this.meet(theirs, { routed: false, mailbox: null, label: theirs.label });
       }
@@ -417,18 +451,21 @@ export class Remote {
         if (pushed.has(host.server) || registered(host.server) || !stale) continue;
         this.met.delete(host.server);
         this.ledger.remote.syncSeats(host.server, host.ledger ?? "", []);
-        if (host.routed) this.ledger.remote.sawHost({ ...host, routed: false, mailbox: null });
+        // Không còn ghế nào của nó được một thư trỏ tới: quên cả host, để thẻ lạ tới rồi đi không làm sổ cái lớn mãi.
+        if (!this.ledger.remote.forgetHost(host.server) && host.routed) this.ledger.remote.sawHost({ ...host, routed: false, mailbox: null });
       }
       this.swept = true;
     } else {
       const theirs = readCard(notes[MAILBOX_KEY]) as Card;
+      // Hai tropero mang cùng một sổ cái sẽ coi bản ghi của nhau là của mình: không gì được chở giữa chúng.
+      if (this.twin(theirs, me)) return;
       this.meet(theirs, { routed: true, mailbox: box.id, label: directory.hosts.find((host) => host.serverId === box.server)?.label ?? "" });
       if (!isDeepStrictEqual(notes[CARD_PREFIX + me.server], card)) patch[CARD_PREFIX + me.server] = card;
     }
 
     const receipts = new Map<string, Receipt>();
     const incoming: Envelope[] = [];
-    /** Bản ghi của sổ cái này đang có trong hộp, và mã băm nó mang ở đó. */
+    /** Bản ghi của sổ cái này đang có trong hộp, nguyên như nó nằm ở đó. */
     const present = new Map<number, unknown>();
     // Biên nhận trước, bản ghi sau: thứ tự khoá trong ghi chú không nói gì.
     for (const [key, value] of Object.entries(notes)) {
@@ -441,10 +478,12 @@ export class Remote {
       const id = parseId(key.slice(MAIL_PREFIX.length));
       if (!id) continue;
       if (id.ledger === me.ledger) {
-        present.set(id.n, isRecord(value) ? value.hash : null);
+        present.set(id.n, value);
         continue;
       }
       const envelope = readEnvelope(value);
+      // Mã băm không khớp nội dung: bản ghi dở hoặc đã bị sửa. Không lấy, không trả lời: bên gửi đặt lại bản thật.
+      if (envelope && envelope.hash !== sealOf(envelope)) continue;
       if (envelope && envelope.id === key.slice(MAIL_PREFIX.length) && envelope.to.server === me.server && (mine || envelope.from.server === box.server)) {
         incoming.push(envelope);
       } else if (mine && isRecord(value) && isText(value.hash, 64) && !(envelope && envelope.to.server !== me.server)) {
@@ -468,6 +507,9 @@ export class Remote {
       for (const envelope of incoming) {
         const id = parseId(envelope.id) as { ledger: string; n: number };
         const known = this.ledger.remote.received(id.ledger, id.n);
+        // Gửi cho một sổ cái trước của máy này, và sổ cái đó đã trả lời: câu trả lời ấy là của nó, không bị thay.
+        const before = receipts.get(envelope.id);
+        if (!known && envelope.to.ledger !== me.ledger && before && before.by !== me.ledger && before.hash === envelope.hash) continue;
         // Trần tính trên thư mới nhận, không trên thư đang phải chờ: một ghế đầy thư không chặn thư của ghế khác.
         if (!known && taken >= BATCH) continue;
         const answer = known ? (known.hash === envelope.hash ? known : { state: "refused" as const, reason: "conflict" }) : envelope.to.ledger !== me.ledger ? this.answer(envelope, "refused", "gone") : this.take(envelope, unread);
@@ -482,6 +524,8 @@ export class Remote {
           patch[ACK_PREFIX + envelope.id] = null;
         } else if (!answered) {
           patch[ACK_PREFIX + envelope.id] = receipt;
+          // Bên gửi vừa đặt lại một bản ghi đã dọn: câu trả lời nằm lại đủ lâu để nó quay lại lấy.
+          if (known) this.ledger.remote.answeredAgain(id.ledger, id.n);
         }
       }
       for (const lost of unread.values()) {
@@ -498,14 +542,14 @@ export class Remote {
       const row = this.ledger.remote.out(n);
       const receipt = receipts.get(id);
       if (row?.state === "queued") {
-        const own = this.hashOf(row, me);
+        const real = this.envelope(row, me);
         // Trong hộp là một bản ghi khác mang cùng id (sổ cái này từng bị lùi lại, hoặc ai đó đã sửa nó): bản ghi thật thay nó bên dưới.
-        const other = present.has(n) && present.get(n) !== own;
+        const other = present.has(n) && !isDeepStrictEqual(present.get(n), real);
         if (other) {
           present.delete(n);
-          if (this.boxOf(row, registered) !== box.server) patch[MAIL_PREFIX + id] = null;
+          if (this.boxOf(row, reachable) !== box.server) patch[MAIL_PREFIX + id] = null;
         }
-        if (other || !receipt || receipt.by === me.ledger || receipt.hash !== own) {
+        if (other || !receipt || receipt.by === me.ledger || receipt.hash !== (real?.hash ?? null)) {
           // Câu trả lời cho bản ghi khác đó thì bỏ. Câu trả lời đang đứng cạnh đúng bản ghi thật thì bên nhận tự thay.
           if (receipt && !present.has(n)) patch[ACK_PREFIX + id] = null;
           continue;
@@ -519,7 +563,7 @@ export class Remote {
     let placed = 0;
     for (const row of this.ledger.remote.queued()) {
       if (placed >= BATCH) break;
-      if (present.has(row.id) || settledNow.has(row.id) || this.boxOf(row, registered) !== box.server) continue;
+      if (present.has(row.id) || settledNow.has(row.id) || this.boxOf(row, reachable) !== box.server) continue;
       const envelope = this.envelope(row, me);
       if (!envelope) continue;
       patch[MAIL_PREFIX + envelope.id] = envelope;
@@ -530,15 +574,21 @@ export class Remote {
   }
 
   /** Hộp thư mà một bản ghi gửi đi phải nằm: của host nhận khi gọi sang được nó (`serverId`), không thì của máy này (`null`). `undefined`: chưa biết. */
-  private boxOf(row: RemoteOutRow, registered: (server: string) => boolean): string | null | undefined {
+  private boxOf(row: RemoteOutRow, reachable: (server: string) => boolean): string | null | undefined {
     const seat = this.ledger.remote.seat(row.toSeat);
     const host = seat ? this.ledger.remote.host(seat.server) : null;
     if (!seat || !host) return undefined;
-    return host.routed && registered(host.server) ? (host.mailbox === null ? undefined : host.server) : null;
+    return host.routed && reachable(host.server) ? (host.mailbox === null ? undefined : host.server) : null;
   }
 
-  private hashOf(row: RemoteOutRow, me: { server: string; ledger: string }): string | null {
-    return this.envelope(row, me)?.hash ?? null;
+  /** Thẻ này mang cùng sổ cái với máy này (một `ledger.db` được chép sang máy khác). Báo một lần, rồi bỏ qua host đó. */
+  private twin(card: Card, me: { server: string; ledger: string }): boolean {
+    if (card.ledger !== me.ledger) return false;
+    if (!this.twins.has(card.server) && this.twins.size < MAX_PUSHED) {
+      this.twins.add(card.server);
+      this.deps.onError(new Error(`The tropero on the machine ${cleanLabel(card.label, card.server)} has the same ledger as this one, as if ledger.db was copied from one machine to the other. No message is carried between the two: start one of them with a new home.`));
+    }
+    return true;
   }
 
   /** Bản ghi trên đường của một dòng gửi đi; dựng lại từ sổ cái mỗi lần, nên luôn như nhau. */
@@ -551,11 +601,13 @@ export class Remote {
       const origin = this.ledger.remote.originOf(mail.id);
       if (!origin) return null;
       const about = `${origin.origin}.${origin.originId}`;
-      return { ...base, kind: "unread", from: me, about, hash: digest(["unread", seat.seat, about]) };
+      const record = { ...base, kind: "unread" as const, from: me, about };
+      return { ...record, hash: sealOf(record) };
     }
     const sender = mail.senderId === null ? null : this.ledger.getSession(mail.senderId);
     if (!sender) return null;
-    return { ...base, kind: "peer", from: { ...me, seat: sender.id, handle: sender.handle ?? sender.id, role: sender.role }, body: mail.body, hash: digest(["peer", sender.id, seat.seat, mail.body]) };
+    const record = { ...base, kind: "peer" as const, from: { ...me, seat: sender.id, handle: sender.handle ?? sender.id, role: sender.role }, body: mail.body };
+    return { ...record, hash: sealOf(record) };
   }
 
   private answer(envelope: Envelope, state: RemoteAnswer, reason: string | null, mailId: number | null = null): { state: RemoteAnswer; reason: string | null } {
@@ -595,8 +647,12 @@ export class Remote {
     const body = envelope.body as string;
     if (body.trim() === "" || body.length > this.deps.limits.mailMaxChars) return this.answer(envelope, "refused", "too_long");
     const from = envelope.from as Required<Envelope["from"]>;
-    const sender = this.ledger.remote.metSeat({ server: from.server, ledger: from.ledger, seat: from.seat, handle: from.handle, role: from.role });
-    if (this.ledger.unreceivedMail(seat.id).filter((mail) => mail.remoteSender === sender.id).length >= this.deps.limits.mailMaxWaiting) return null;
+    // Trần thư chờ tính theo ghế gửi khi ghế đó có trong danh bạ của máy nó. Mọi người gửi ngoài danh bạ (một ghế vừa đóng, hoặc
+    // một tên không ai công bố) chia chung một phần: số tên bịa ra không nới được trần.
+    const listed = ((known) => (known?.listed && known.server === from.server ? known : null))(this.ledger.remote.seatOf(from.ledger, from.seat));
+    const waiting = this.ledger.unreceivedMail(seat.id).filter((mail) => (listed ? mail.remoteSender === listed.id : mail.remoteSender !== null && this.ledger.remote.seat(mail.remoteSender)?.listed !== true));
+    if (waiting.length >= this.deps.limits.mailMaxWaiting) return null;
+    const sender = listed ?? this.ledger.remote.metSeat({ server: from.server, ledger: from.ledger, seat: from.seat, handle: from.handle, role: from.role });
     const mail = this.ledger.insertMail({ remoteSender: sender.id, sentAt: envelope.sent, recipientId: seat.id, relation: "peer", body });
     this.deps.touch(seat.id);
     return this.answer(envelope, "accepted", null, mail.id);
@@ -630,7 +686,8 @@ export class Remote {
         const far = this.ledger.remote.seat(first.toSeat);
         if (!sender || sender.closedAt !== null || !far) continue;
         const heardAt = this.ledger.remote.host(far.server)?.heardAt ?? null;
-        const body = remoteMailWaitingMessage({ to: farName(this.ledger, far), count: rows.length, hours: this.deps.limits.remoteMailNoticeHours, quietMs: heardAt === null ? null : now - heardAt });
+        const heardMs = heardAt === null ? null : now - heardAt;
+        const body = remoteMailWaitingMessage({ to: farName(this.ledger, far), count: rows.length, hours: this.deps.limits.remoteMailNoticeHours, heardMs, quiet: heardMs === null || heardMs > REMOTE_QUIET_MS });
         this.ledger.enqueueMessage({ recipientId: sender.id, kind: REMOTE_MAIL_KIND, body, behavior: "queue", refId: null });
         this.deps.touch(sender.id);
       }

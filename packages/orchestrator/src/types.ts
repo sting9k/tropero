@@ -561,6 +561,8 @@ export interface TriggerSource {
 export interface TriggerOverview {
   /** Số lần giao tới một tên nguồn không có, từ lúc daemon chạy. */
   unknown: number;
+  /** Người đã dừng mọi ghế bằng `halt --all` và chưa cho chạy lại bằng `resume --all` (D119): nguồn tự chạy không mở ghế nào. */
+  stopped: boolean;
   sources: Array<{
     source: TriggerSource;
     root: string;

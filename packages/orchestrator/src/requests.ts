@@ -165,7 +165,8 @@ export class Requests {
       what: `${by} asks for your approval: ${this.whatOf(approval)}`,
       text: approval.body,
       done: `Nothing was done, and nothing is until you approve.${approval.expiresAt === null ? "" : ` Without a decision the request lapses in ${describeAge(approval.expiresAt - now)}, and ${unasked?.onLapse ?? `${by} is told`}.`}`,
-      next: [`tropero approve ${approval.id}`, `tropero deny ${approval.id} "<why>"`],
+      // Mục không phiên nào xin thì không ai nhận lý do từ chối.
+      next: [`tropero approve ${approval.id}`, unasked ? `tropero deny ${approval.id}` : `tropero deny ${approval.id} "<why>"`],
       since: approval.createdAt,
       waitingMs: now - approval.createdAt,
       needsYou: true,
@@ -243,7 +244,7 @@ export class Requests {
         if (this.closing.signal.aborted) return null;
         this.deps.onError(error);
         const why = error instanceof Error ? error.message : String(error);
-        performed = { ok: false, outcome: `Not done: ${why}`, report: why };
+        performed = { ok: false, outcome: `The error: ${why}`, report: why };
       }
       if (!performed.ok && this.closing.signal.aborted) return null;
       const told = this.deps.ledger.transaction(() => {

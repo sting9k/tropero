@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
@@ -632,6 +633,14 @@ describe("tropero daemon", () => {
       const nothing = await s.cli("resume", "--all");
       assert.deepEqual([nothing.code, nothing.err], [1, 'error: No session is halted.\n"tropero status" shows every session.']);
       assert.deepEqual(s.log.filter((line) => line.startsWith("the user halted") || line.startsWith("the user resumed")), ["the user halted lead-1 (1 agent(s) stopped)", "the user resumed lead-1"]);
+
+      // Dừng tất cả cũng dừng thứ chưa mở: lệnh nói điều đó, và "resume --all" gỡ nó kể cả khi từng phiên đã được cho chạy lại.
+      const all = await s.cli("halt", "--all");
+      assert.ok(all.out.endsWith('\nUntil "tropero resume --all", no trigger with --auto opens a session or writes to one: its events are held, and "tropero inbox" says so.'), all.out);
+      for (const seat of ["lead-1", "chief-1"]) assert.equal((await s.cli("resume", seat)).code, 0);
+      const lifted = await s.cli("resume", "--all");
+      assert.deepEqual([lifted.code, lifted.out], [0, "No session was halted any more. Triggers with --auto act on their events again."]);
+      assert.equal((await s.cli("resume", "--all")).code, 1);
       assert.deepEqual(s.log.filter((line) => line.startsWith("error")), []);
     } finally {
       await s.cleanup();
@@ -986,13 +995,13 @@ describe("tropero daemon", () => {
     try {
       const far = (name: string) => ({ orchestrator: { ...TUNING.orchestrator, peers: true, remote: { enabled: true, name, everyMs: 20 } } });
       await a.start(0, far("laptop"));
-      await until(async () => (await a.cli("status")).out.includes('\nother machines (this one is "laptop" to them): none found yet. '), "the laptop to say that it found no other machine");
+      await until(async () => (await a.cli("status")).out.includes('\nother machines (this one calls itself "laptop"): none found yet. '), "the laptop to say that it found no other machine");
       await b.start(0, far("devbox"));
       a.host.link(b.host, "devbox");
       const lead = async (s: typeof a) => /^Paseo agent: (\S+)$/m.exec((await s.cli("lead", "--provider", "fake/model", "--cwd", s.home)).out)?.[1] as string;
       const [here, there] = [await lead(a), await lead(b)];
-      await until(async () => /^other machines \(this one is "laptop" to them\): devbox, 1 session, heard \d+s ago$/m.test((await a.cli("status")).out), "the laptop to list the devbox");
-      await until(async () => /^other machines \(this one is "devbox" to them\): laptop, 1 session, heard \d+s ago$/m.test((await b.cli("status")).out), "the devbox to list the laptop");
+      await until(async () => /^other machines \(this one calls itself "laptop"\): devbox, 1 session, heard \d+s ago$/m.test((await a.cli("status")).out), "the laptop to list the devbox");
+      await until(async () => /^other machines \(this one calls itself "devbox"\): laptop, 1 session, heard \d+s ago$/m.test((await b.cli("status")).out), "the devbox to list the laptop");
       assert.equal((JSON.parse((await a.cli("status", "--json")).out) as StatusReport).remote.machines[0]?.reach, "calls");
 
       const mcp = await a.mcpFor(here);
@@ -1014,19 +1023,19 @@ describe("tropero daemon", () => {
       const add = (...more: string[]) => s.cli("trigger", "add", "issues", "--repo", "acme/shop", "--project", repo, "--on", "issues.opened,issue_comment", "--say", say, "--provider", "fake/model", ...more);
       const added = await add();
       assert.equal(added.code, 0, added.err);
-      const secret = /^  Secret        ([0-9a-f]{64})$/m.exec(added.out)?.[1] as string;
+      const secret = /^Its secret, shown this once: ([0-9a-f]{64})$/m.exec(added.out)?.[1] as string;
       assert.ok(secret, added.out);
       assert.deepEqual(added.out.split("\n").slice(0, 8), [
         'Added the trigger "issues".',
         "  Listens to:  issues.opened, issue_comment in the GitHub repository acme/shop",
-        "  Written by:  an owner, a member or a collaborator of the repository",
-        `  Project:     ${repo} (not trusted: its events are held until you run "tropero trust ${repo}")`,
+        "  Written by:  someone GitHub marks as the owner of the repository, a member of the organization that owns it, or a collaborator invited to it",
+        `  Project:     ${repo} (not trusted: each event is held until you run "tropero trust ${repo}", and an event held before that must be delivered again)`,
         `  You said:    "${say}"`,
         '  Each event:  waits for your approval in "tropero inbox"',
         "  Limits:      20 events a day; 20.0M tokens a day across the project's sessions, counted from the day's first event",
         "  Manager:     the one open in the project; when none is, tropero opens one on fake/model",
       ]);
-      assert.ok(added.out.includes("  Payload URL   the address at which your forwarder exposes http://127.0.0.1:6810/hooks/issues\n  Content type  application/json\n"), added.out);
+      assert.ok(added.out.includes("\n       Payload URL   the address at which your tunnel exposes http://127.0.0.1:6810/hooks/issues\n       Content type  application/json\n       Secret        the secret above\n"), added.out);
       assert.ok(added.out.includes(`--repo=acme/shop --events=issues,issue_comment --url=http://127.0.0.1:6810/hooks/issues --secret=<the secret>`), added.out);
       // Bí mật nằm trong đúng một file, chỉ chủ của nó đọc được; khai báo và lệnh liệt kê không mang nó.
       assert.equal(statSync(path.join(s.home, "trigger-secrets.json")).mode & 0o777, 0o600);
@@ -1048,6 +1057,14 @@ describe("tropero daemon", () => {
         "Its secret and its address (http://127.0.0.1:6810/hooks/issues) are unchanged.",
       ]);
       assert.deepEqual(JSON.parse(readFileSync(path.join(s.home, "trigger-secrets.json"), "utf8")), { issues: secret });
+      // Đổi repo hay thêm loại sự kiện thì webhook cũng phải đổi: lệnh nói điều đó, vì tropero không sửa được webhook.
+      const moved = await s.cli("trigger", "add", "issues", "--replace", "--repo", "acme/site", "--on", "issues.opened,issue_comment,pull_request");
+      assert.deepEqual(moved.out.split("\n").slice(-4), [
+        "Its secret and its address (http://127.0.0.1:6810/hooks/issues) are unchanged.",
+        "Add the webhook to acme/site, with the same secret: deliveries from acme/shop are ignored from now on.",
+        "The webhook must now also send: pull_request (its events in the repository's settings, or --events of your forwarder).",
+        'An event that arrived before this change is not passed on any more: approving it in "tropero inbox" does nothing. Deliver it again from the repository\'s webhook settings if you still want it.',
+      ]);
 
       assert.match((await s.cli("trigger", "add", "pushes", "--repo", "acme/shop", "--project", repo, "--on", "push", "--say", say, "--provider", "fake/model")).err, /^error: "push" is not an event tropero reads\. It reads issues, issue_comment, pull_request, pull_request_review; /);
       assert.match((await s.cli("trigger", "add", "notes", "--repo", "acme/shop", "--project", s.home, "--on", "issues", "--say", say, "--provider", "fake/model")).err, /is not inside a Git repository\. The events of a trigger go to the Manager of a project/);
@@ -1056,6 +1073,38 @@ describe("tropero daemon", () => {
       assert.equal(removed.code, 0, removed.err);
       assert.deepEqual([JSON.parse(readFileSync(path.join(s.home, "triggers.json"), "utf8")), JSON.parse(readFileSync(path.join(s.home, "trigger-secrets.json"), "utf8"))], [{ sources: [] }, {}]);
       assert.equal((await s.cli("trigger", "remove", "issues")).err, 'error: No trigger is called "issues". "tropero trigger list" shows the ones there are.');
+      rmSync(repo, { recursive: true, force: true });
+    } finally {
+      await s.cleanup();
+    }
+  });
+
+  it("changes no trigger while the file of secrets cannot be read, instead of writing over it, and does not wait for ever on the lock of a command that died", async () => {
+    const s = await sandbox();
+    try {
+      const repo = realpathSync(mkdtempSync(path.join(os.tmpdir(), "tropero-trigger-")));
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
+      const add = (name: string, ...more: string[]) => s.cli("trigger", "add", name, "--repo", "acme/shop", "--project", repo, "--on", "issues", "--say", "Reproduce each new issue.", "--provider", "fake/model", ...more);
+      assert.equal((await add("issues")).code, 0);
+      const secrets = path.join(s.home, "trigger-secrets.json");
+      const kept = readFileSync(secrets, "utf8");
+      const torn = kept.slice(0, 40);
+      writeFileSync(secrets, torn);
+      const refused = await add("pulls");
+      assert.equal(refused.code, 1);
+      assert.ok(refused.err.startsWith(`error: ${secrets} cannot be read, so every delivery is refused: `) && refused.err.endsWith('Restore the file, or delete it and add each trigger again with "tropero trigger remove" and "tropero trigger add": each then gets a new secret, to set in its webhook.'), refused.err);
+      assert.equal((await s.cli("trigger", "remove", "issues")).code, 1);
+      assert.equal(readFileSync(secrets, "utf8"), torn);
+      assert.equal((JSON.parse(readFileSync(path.join(s.home, "triggers.json"), "utf8")) as { sources: unknown[] }).sources.length, 1);
+
+      writeFileSync(secrets, kept);
+      // Một lệnh chết giữa chừng để lại khoá: khoá cũ không chặn lệnh sau.
+      const lock = path.join(s.home, "triggers.json.lock");
+      writeFileSync(lock, "");
+      utimesSync(lock, new Date(Date.now() - 5 * 60_000), new Date(Date.now() - 5 * 60_000));
+      assert.equal((await add("pulls")).code, 0);
+      assert.ok(!existsSync(lock));
+      assert.deepEqual(Object.keys(JSON.parse(readFileSync(secrets, "utf8")) as Record<string, string>).sort(), ["issues", "pulls"]);
       rmSync(repo, { recursive: true, force: true });
     } finally {
       await s.cleanup();
@@ -1071,7 +1120,7 @@ describe("tropero daemon", () => {
       git("commit", "-q", "--allow-empty", "-m", "first commit");
       assert.equal((await s.cli("trust", repo)).code, 0);
       const added = await s.cli("trigger", "add", "issues", "--repo", "acme/shop", "--project", repo, "--on", "issues.opened", "--say", "Reproduce each new issue.", "--provider", "fake/model");
-      const secret = /^  Secret        ([0-9a-f]{64})$/m.exec(added.out)?.[1] as string;
+      const secret = /^Its secret, shown this once: ([0-9a-f]{64})$/m.exec(added.out)?.[1] as string;
       const daemon = await s.start();
       const url = `http://127.0.0.1:${daemon.info.port}/hooks/issues`;
       const body = JSON.stringify({
@@ -1095,22 +1144,41 @@ describe("tropero daemon", () => {
       assert.ok(inbox.startsWith(`1. The trigger "issues" asks for your approval: passing an event from GitHub (issues.opened by alice in acme/shop) to the Manager of the project in ${repo} (approval: trigger)\n   issues.opened by alice (OWNER) in the GitHub repository acme/shop:\n     Title: Login fails\n     Press Sign in twice.\n`), inbox);
       assert.deepEqual((await s.cli("approve", "1")).out, `Approved item 1. Opened manager-1, a Manager in ${repo} on fake/model, with your standing instruction and the event.`);
       const listed = (await s.cli("trigger", "list")).out;
-      assert.ok(listed.includes("\n  Today:       1 taken (1 passed on, 0 put to you, 0 in hand), 0 held\n  Next event:  goes to manager-1\n  Deliveries since the daemon started: 1 refused (bad signature), 1 refused (too large), 1 waiting, 1 duplicate\n"), listed);
+      assert.ok(listed.includes("\n  Today:       1 passed the checks (1 passed on to a Manager, 0 put to you, 0 not acted on yet), 0 held\n  Next event:  goes to manager-1\n  Deliveries since the daemon started: 1 refused (bad signature), 1 refused (too large), 1 waiting, 1 duplicate\n"), listed);
       // Manager bị đóng khi một sự kiện gửi cho nó chưa được đọc: lệnh đóng kể tên sự kiện và nói nó không tự đi tiếp.
       assert.equal((await s.cli("halt", "manager-1")).code, 0);
-      assert.deepEqual(await post(body, sign(body), "d-2"), [202, { result: "waiting" }]);
+      // Cùng các byte dưới một id khác là một bản chép lại; một issue khác thì là một sự kiện mới.
+      assert.deepEqual(await post(body, sign(body), "d-2"), [200, { result: "duplicate" }]);
+      const next = body.replace('"Login fails"', '"Signup fails"');
+      assert.deepEqual(await post(next, sign(next), "d-2"), [202, { result: "waiting" }]);
       assert.deepEqual((await s.cli("approve", "2")).out, `Approved item 2. Sent to manager-1, the Manager of the project in ${repo}, with your standing instruction. manager-1 is halted: it reads the event after "tropero resume manager-1".`);
       const closed = (await s.cli("close", "manager-1")).out;
       assert.ok(
         closed.endsWith(
-          "1 event from triggers had been sent to it, with no sign that it read it:\n" +
-            '  issues: issues.opened by alice, "Login fails" (https://github.com/acme/shop/issues/3)\n' +
-            "tropero sends it to no other session by itself. To have it acted on, deliver it again from the webhook's list of deliveries in the repository's settings.",
+          "1 event from triggers had been sent to this session, and there is no sign that it read it:\n" +
+            '  issues: issues.opened by alice, "Signup fails" (https://github.com/acme/shop/issues/3)\n' +
+            'tropero sends it to no other session by itself, and "tropero inbox" lists it as held. To have it acted on, deliver it again from the webhook\'s list of deliveries in the repository\'s settings.',
         ),
         closed,
       );
       assert.deepEqual(s.log.filter((line) => line.startsWith("trigger ")), ["trigger issues: waiting", "trigger issues: waiting"]);
-      assert.ok(!s.log.join("\n").includes(secret));
+      // Chữ của sự kiện do người ngoài viết: nó không vào log của daemon.
+      assert.ok(!s.log.join("\n").includes(secret) && !s.log.join("\n").includes("Login fails"), s.log.join("\n"));
+
+      // Bên gửi bỏ dở giữa chừng: không có gì để trả lời, không phải lỗi của daemon, và daemon vẫn nghe.
+      const before = s.log.length;
+      await new Promise<void>((resolve) => {
+        const socket = net.connect(daemon.info.port, "127.0.0.1", () => {
+          socket.write(`POST /hooks/issues HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 5000\r\nX-Hub-Signature-256: ${sign(body)}\r\n\r\n{"action":`, () => setTimeout(() => socket.destroy(), 50));
+        });
+        socket.on("close", () => resolve());
+      });
+      await sleep(100);
+      assert.deepEqual(s.log.slice(before), []);
+      // Một bí mật rỗng do sửa tay không phải là bí mật: chữ ký bằng khoá rỗng không qua.
+      writeFileSync(path.join(s.home, "trigger-secrets.json"), JSON.stringify({ issues: "" }));
+      const forged = `sha256=${createHmac("sha256", "").update(next).digest("hex")}`;
+      assert.deepEqual(await post(next, forged, "d-3"), [401, { result: "refused", reason: "no_secret" }]);
       rmSync(repo, { recursive: true, force: true });
     } finally {
       await s.cleanup();

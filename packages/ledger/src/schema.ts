@@ -801,7 +801,7 @@ export const MIGRATIONS: readonly string[] = [
     -- Lúc nhịp đếm của nó đổi lần cuối, theo đồng hồ của máy này.
     heard_at INTEGER
   ) STRICT;
-  -- Ghế ở máy khác từng thấy trong một danh bạ. Dòng không bị xoá: thư cũ còn trỏ tới.
+  -- Ghế ở máy khác từng thấy trong một danh bạ. Dòng còn thư trỏ tới thì không bị xoá.
   CREATE TABLE remote_seats (
     id     INTEGER PRIMARY KEY AUTOINCREMENT,
     server TEXT NOT NULL,
@@ -909,5 +909,23 @@ export const MIGRATIONS: readonly string[] = [
     day         TEXT,
     tokens_base INTEGER NOT NULL DEFAULT 0
   ) STRICT;
+  `,
+  // 29: sau lượt review của G11 (D117–D119): dọn ghế ở máy khác không còn ai trỏ tới, khử trùng lần giao theo thân, trần theo ngày chuyển.
+  `
+  CREATE INDEX mail_by_remote_sender ON mail(remote_sender) WHERE remote_sender IS NOT NULL;
+  CREATE INDEX mail_by_remote_recipient ON mail(remote_recipient) WHERE remote_recipient IS NOT NULL;
+  DROP INDEX remote_outbox_queued;
+  CREATE INDEX remote_outbox_by_seat ON remote_outbox(to_seat, state);
+  CREATE INDEX approvals_by_subject ON approvals(kind, subject);
+  -- Băm của đúng các byte đã ký: cùng thân tới dưới một id khác là một bản chép lại, không phải một sự kiện mới.
+  ALTER TABLE trigger_deliveries ADD COLUMN digest TEXT;
+  -- Ngày lần giao được chuyển cho một Manager: trần mỗi ngày đếm lần chuyển theo cột này.
+  ALTER TABLE trigger_deliveries ADD COLUMN acted_day TEXT;
+  CREATE INDEX trigger_deliveries_by_digest ON trigger_deliveries(source, digest) WHERE digest IS NOT NULL;
+  CREATE INDEX trigger_deliveries_held ON trigger_deliveries(settled_at) WHERE state = 'held';
+  CREATE INDEX trigger_deliveries_by_seat ON trigger_deliveries(seat_id) WHERE seat_id IS NOT NULL;
+  CREATE INDEX trigger_deliveries_acted ON trigger_deliveries(source, acted_day) WHERE state = 'acted';
+  -- Dự án mà mốc token của ngày được chụp: nguồn đổi dự án giữa ngày thì mốc được chụp lại.
+  ALTER TABLE trigger_sources ADD COLUMN day_project TEXT;
   `,
 ];

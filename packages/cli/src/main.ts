@@ -47,7 +47,7 @@ Commands:
   definitions [--cwd <dir>] [--json]   Show the effective agent definitions
   prepare <dir> [--clone <url>]        Create a new Git repository at <dir>, or fetch one there over https or ssh
   trigger add <name> --repo <owner/name> --on <event>[,<event>...] --say "<instruction>" [--project <dir>]
-              [--from <login>[,<login>...]] [--auto] [--per-day <n>] [--tokens-per-day <tokens>] [--provider <provider/model>]
+              [--from <login>[,<login>...]] [--auto | --no-auto] [--per-day <n>] [--tokens-per-day <tokens>] [--provider <provider/model>]
                                        Let events of a GitHub repository reach the Manager of a project, with your standing
                                        instruction. Each event waits for your approval unless --auto. Prints the webhook secret once.
                                        With --replace: change a trigger, keeping its secret and every setting you do not name
@@ -140,8 +140,8 @@ const describeAnswers = (answers: Record<string, number>) =>
 function describeTrigger(source: import("@tropero/orchestrator").TriggerSource, trusted: boolean, root: string): string[] {
   return [
     `  Listens to:  ${source.on.join(", ")} in the GitHub repository ${source.repo}`,
-    `  Written by:  ${source.from.length > 0 ? source.from.join(", ") : "an owner, a member or a collaborator of the repository"}`,
-    `  Project:     ${root}${trusted ? "" : ` (not trusted: its events are held until you run "tropero trust ${root}")`}`,
+    `  Written by:  ${source.from.length > 0 ? source.from.join(", ") : "someone GitHub marks as the owner of the repository, a member of the organization that owns it, or a collaborator invited to it"}`,
+    `  Project:     ${root}${trusted ? "" : ` (not trusted: each event is held until you run "tropero trust ${root}", and an event held before that must be delivered again)`}`,
     `  You said:    "${source.say}"`,
     `  Each event:  ${source.auto ? "goes to the project's Manager without asking you (--auto)" : 'waits for your approval in "tropero inbox"'}`,
     `  Limits:      ${source.perDay} ${source.perDay === 1 ? "event" : "events"} a day${source.tokensPerDay > 0 ? `; ${tokens(source.tokensPerDay)} tokens a day across the project's sessions, counted from the day's first event` : ""}`,
@@ -189,8 +189,10 @@ async function trigger(args: Parsed, io: CliIo): Promise<number> {
       if (seen) {
         const { today } = seen;
         const took = today.taken + today.asked + today.acted;
-        io.out(`  Today:       ${took} taken${took > 0 ? ` (${today.acted} passed on, ${today.asked} put to you, ${today.taken} in hand)` : ""}, ${today.held} held${seen.tokensToday > 0 ? `; ${tokens(seen.tokensToday)} tokens used in the project since the first` : ""}`);
-        io.out(`  Next event:  ${seen.manager ? `goes to ${seen.manager}` : "opens a Manager"}`);
+        io.out(
+          `  Today:       ${took} passed the checks${took > 0 ? ` (${today.acted} passed on to a Manager, ${today.asked} put to you, ${today.taken} not acted on yet)` : ""}, ${today.held} held${seen.tokensToday > 0 ? `; ${tokens(seen.tokensToday)} tokens used in the project since today's first event` : ""}`,
+        );
+        io.out(`  Next event:  ${overview?.stopped && source.auto ? 'is held: you halted every session with "tropero halt --all"; "tropero resume --all" lifts that' : seen.manager ? `goes to ${seen.manager}` : "opens a Manager"}`);
         io.out(`  Deliveries since the daemon started: ${describeAnswers(seen.answers) || "none"}`);
       }
       io.out("");
@@ -202,7 +204,7 @@ async function trigger(args: Parsed, io: CliIo): Promise<number> {
 
   if (action === "remove") {
     if (!files.remove(name)) throw new Error(`No trigger is called "${name}". "tropero trigger list" shows the ones there are.`);
-    io.out(`Removed the trigger "${name}" and its secret. Deliveries to its address are refused from now on, and an event of it that still waits in "tropero inbox" is not passed on if you approve it.`);
+    io.out(`Removed the trigger "${name}" and its secret. Deliveries to its address are refused from now on, and an event from it that still waits in "tropero inbox" is not passed on if you approve it.`);
     io.out("Remove the webhook in the repository's settings as well, or stop the forwarder: GitHub keeps sending until then.");
     return 0;
   }
@@ -240,22 +242,28 @@ async function trigger(args: Parsed, io: CliIo): Promise<number> {
   const url = `http://127.0.0.1:${config.get<number>("port")}/hooks/${source.name}`;
   io.out(`${replace ? "Changed" : "Added"} the trigger "${source.name}".`);
   for (const line of describeTrigger(source, place.trusted, place.root)) io.out(line);
+  const types = (entry: { on: string[] }) => [...new Set(entry.on.map((event) => event.split(".")[0] as string))];
   if (secret === null) {
     io.out(`Its secret and its address (${url}) are unchanged.`);
+    if (before && before.repo !== source.repo) io.out(`Add the webhook to ${source.repo}, with the same secret: deliveries from ${before.repo} are ignored from now on.`);
+    const added = before ? types(source).filter((type) => !types(before).includes(type)) : [];
+    if (added.length > 0) io.out(`The webhook must now also send: ${added.join(", ")} (its events in the repository's settings, or --events of your forwarder).`);
     if (before && (before.say !== source.say || before.repo !== source.repo || before.project !== source.project)) {
       io.out('An event that arrived before this change is not passed on any more: approving it in "tropero inbox" does nothing. Deliver it again from the repository\'s webhook settings if you still want it.');
     }
     return 0;
   }
   io.out("");
-  io.out("Webhook to add in the repository (Settings, Webhooks):");
-  io.out(`  Payload URL   the address at which your forwarder exposes ${url}`);
-  io.out("  Content type  application/json");
-  io.out(`  Secret        ${secret}`);
-  io.out(`  Events        ${[...new Set(source.on.map((event) => event.split(".")[0]))].join(", ")}`);
+  io.out(`Its secret, shown this once: ${secret}`);
   io.out("");
-  io.out("The secret is not shown again. tropero listens on this machine only: what carries GitHub's deliveries to that address is yours to run.");
-  io.out(`With GitHub's own forwarder, for example: gh webhook forward --repo=${source.repo} --events=${[...new Set(source.on.map((event) => event.split(".")[0]))].join(",")} --url=${url} --secret=<the secret>`);
+  io.out("tropero listens on this machine only. Carry GitHub's deliveries to that address in one of two ways. Use one, not both: two webhooks deliver each event twice.");
+  io.out("  a. A tunnel or proxy of yours, and a webhook you add in the repository (Settings, Webhooks):");
+  io.out(`       Payload URL   the address at which your tunnel exposes ${url}`);
+  io.out("       Content type  application/json");
+  io.out("       Secret        the secret above");
+  io.out(`       Events        ${types(source).join(", ")}`);
+  io.out("  b. GitHub's own forwarder, which adds a webhook of its own while it runs (an extension of gh, made for trying things out):");
+  io.out(`       gh webhook forward --repo=${source.repo} --events=${types(source).join(",")} --url=${url} --secret=<the secret>`);
   return 0;
 }
 
@@ -546,9 +554,9 @@ async function close(args: Parsed, io: CliIo): Promise<number> {
   }
   if (report.events.length > 0) {
     const one = report.events.length === 1;
-    io.out(`${one ? "1 event" : `${report.events.length} events`} from triggers had been sent to it, with no sign that it read ${one ? "it" : "them"}:`);
+    io.out(`${one ? "1 event" : `${report.events.length} events`} from triggers had been sent to this session, and there is no sign that it read ${one ? "it" : "them"}:`);
     for (const event of report.events) io.out(`  ${event.trigger}: ${event.type} by ${event.author}${event.title === null ? "" : `, "${event.title.replaceAll(/\s+/g, " ")}"`} (${event.url})`);
-    io.out(`tropero sends ${one ? "it" : "them"} to no other session by itself. To have ${one ? "it" : "them"} acted on, deliver ${one ? "it" : "them"} again from the webhook's list of deliveries in the repository's settings.`);
+    io.out(`tropero sends ${one ? "it" : "them"} to no other session by itself, and "tropero inbox" lists ${one ? "it" : "them"} as held. To have ${one ? "it" : "them"} acted on, deliver ${one ? "it" : "them"} again from the webhook's list of deliveries in the repository's settings.`);
   }
   return 0;
 }
@@ -589,11 +597,11 @@ function supervision(tree: import("@tropero/orchestrator").TreeView): string {
 
 /**
  * Đường sang tropero ở các máy khác, khi `peers.remote` bật. Ví dụ:
- * `other machines (this one is "oZE1vb" to them): devbox, 2 sessions, heard 12 seconds ago; B, 1 session, not heard for 3 hours, 1 message waiting for it`.
+ * `other machines (this one calls itself "oZE1vb"): devbox, 2 sessions, heard 12 seconds ago; B, 1 session, not heard for 3 hours, 1 message waiting for it`.
  */
 export function remoteLines(remote: import("@tropero/orchestrator").RemoteLinks): string[] {
   if (!remote.enabled) return [];
-  const self = remote.name === null ? "" : ` (this one is "${remote.name}" to them)`;
+  const self = remote.name === null ? "" : ` (this one calls itself "${remote.name}")`;
   if (remote.machines.length === 0) return [`other machines${self}: none found yet. A tropero with peers.remote on, behind a Paseo host this machine's Paseo is connected with, shows here.`];
   const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
   const machines = remote.machines.map((machine) =>
@@ -925,6 +933,7 @@ async function halt(args: Parsed, io: CliIo): Promise<number> {
   const report = await controlRequest<import("@tropero/orchestrator").HaltReport>(troperoHome(), "POST", "halt", session !== undefined ? { session } : staff ? { staff: true } : { all: true });
   const left = report.nodes.some((node) => node.running.length > 0 || node.turnKept !== null);
   (left ? io.err : io.out)(describeHalt(report, true));
+  if (all) io.out('Until "tropero resume --all", no trigger with --auto opens a session or writes to one: its events are held, and "tropero inbox" says so.');
   return left ? 1 : 0;
 }
 
@@ -935,7 +944,8 @@ async function resume(args: Parsed, io: CliIo): Promise<number> {
   const all = args.flags.has("all");
   if ((session !== undefined) === all) throw new Error("resume needs a session or --all, for example: tropero resume manager-1");
   const { resumed } = await controlRequest<import("@tropero/orchestrator").ResumeReport>(troperoHome(), "POST", "resume", session !== undefined ? { session } : { all: true });
-  io.out(`Resumed ${resumed.join(", ")}. ${resumed.length === 1 ? "It reads" : "Each reads"} first that it was halted, then what was kept for it.`);
+  if (resumed.length === 0) io.out('No session was halted any more. Triggers with --auto act on their events again.');
+  else io.out(`Resumed ${resumed.join(", ")}. ${resumed.length === 1 ? "It reads" : "Each reads"} first that it was halted, then what was kept for it.`);
   return 0;
 }
 

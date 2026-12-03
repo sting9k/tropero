@@ -27,6 +27,8 @@ export interface GithubDelivery {
   action: string | null;
   author: string;
   association: string | null;
+  /** Người đã làm hành động sinh ra lần giao (`sender`), ví dụ người sửa một issue của người khác. `null`: thân không nói. */
+  actor: string | null;
   title: string | null;
   about: { title: string; author: string; association: string | null } | null;
   verdict: string | null;
@@ -50,15 +52,26 @@ function writtenBy(part: unknown): { author: string; association: string | null;
   return { author, association: text(field(part, "author_association")), body: text(field(part, "body")) ?? "", url };
 }
 
+/** Các phần mang văn bản mà thân của mỗi loại phải có, và không được có. Ví dụ thân của `issues` có `issue` và không có `comment`. */
+const SHAPES: Record<string, { has: string[]; lacks: string[] }> = {
+  issues: { has: ["issue"], lacks: ["comment", "review", "pull_request"] },
+  issue_comment: { has: ["issue", "comment"], lacks: ["review", "pull_request"] },
+  pull_request: { has: ["pull_request"], lacks: ["comment", "review", "issue"] },
+  pull_request_review: { has: ["pull_request", "review"], lacks: ["comment", "issue"] },
+};
+
 /**
- * Đọc một lần giao của GitHub. `type`: giá trị của header `X-GitHub-Event`. `null`: loại tropero không đọc, hoặc thân thiếu
- * trường phải có.
+ * Đọc một lần giao của GitHub. `type`: giá trị của header `X-GitHub-Event`. `null`: loại tropero không đọc, thân thiếu trường
+ * phải có, hoặc thân không có dạng của loại đó. Header không nằm trong chữ ký, nên một thân đã ký của loại này không được đọc
+ * như loại khác: tác giả của văn bản sẽ bị lấy nhầm chỗ.
  */
 export function readGithubDelivery(type: string, payload: unknown): GithubDelivery | null {
   const repo = text(field(field(payload, "repository"), "full_name"));
-  if (repo === null) return null;
+  const shape = Object.hasOwn(SHAPES, type) ? SHAPES[type] : undefined;
+  if (repo === null || !shape) return null;
+  if (shape.has.some((key) => field(payload, key) == null) || shape.lacks.some((key) => field(payload, key) != null)) return null;
   const action = text(field(payload, "action"));
-  const base = { repo, type, action, verdict: null, about: null, title: null };
+  const base = { repo, type, action, actor: text(field(field(payload, "sender"), "login")), verdict: null, about: null, title: null };
   const parent = (part: unknown) => {
     const title = text(field(part, "title"));
     const written = writtenBy(part);

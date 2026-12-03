@@ -130,6 +130,8 @@ export class Halts {
    */
   async halt(scope: HaltScope, by: { since: number; asker: SessionId | null; operation: string }): Promise<HaltReport> {
     const { ledger } = this.deps;
+    // Dừng tất cả cũng dừng thứ chưa mở (D119): từ đây không trigger nào tự mở ghế, cho tới khi người cho chạy lại tất cả.
+    if (scope.scope === "all") ledger.setConfig(HALT_ALL_KEY, String(by.since));
     const seen = new Map<SessionId, { seat: SessionRow; turnKept: string | null; running: string[] }>();
     for (let round = 0; round < ROUNDS; round++) {
       const seats = this.seatsIn(scope).filter((seat) => !seen.has(seat.id));
@@ -270,6 +272,11 @@ export class Halts {
     const { ledger } = this.deps;
     const refuse = (message: string, nextAction: string, category: "invalid_request" | "agent_busy" = "invalid_request") => new TroperoError({ category, operation, message, nextAction });
     const seats = ("all" in target ? this.seatsIn({ scope: "all" }) : this.seatsIn({ scope: "target", seat: target.seat })).filter((seat) => seat.haltedAt !== null);
+    if ("all" in target && haltedAll(ledger)) {
+      ledger.setConfig(HALT_ALL_KEY, "");
+      // Mọi ghế bị dừng đã được đóng hoặc cho chạy lại từng cái: chỉ còn mốc của lần dừng tất cả để gỡ.
+      if (seats.length === 0) return { resumed: [] };
+    }
     if (seats.length === 0) {
       const halted = ledger.haltedSeats().map(handleOf);
       const top = "seat" in target ? ledger.getSession(target.seat) : null;
@@ -302,6 +309,10 @@ export class Halts {
     return { resumed: seats.map(handleOf) };
   }
 }
+
+/** Mốc trong sổ cái của lần `halt --all` gần nhất chưa được gỡ bằng `resume --all` (D119). */
+const HALT_ALL_KEY = "halt.all";
+export const haltedAll = (ledger: Ledger): boolean => (ledger.getConfig(HALT_ALL_KEY) ?? "") !== "";
 
 /** Nội dung của mục duyệt cho một lời xin dừng: phạm vi lúc này, do tropero đọc, và lý do của ghế xin, ghi rõ là lời của nó. */
 export function describeStopRequest(by: string, payload: StopPayload, seats: Array<{ seat: SessionRow; agents: number }>): string {

@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { GITHUB_EVENTS, type TriggerSource } from "@tropero/orchestrator";
 
@@ -7,6 +7,11 @@ import { GITHUB_EVENTS, type TriggerSource } from "@tropero/orchestrator";
 const SAY_MAX = 4_000;
 export const DEFAULT_PER_DAY = 20;
 export const DEFAULT_TOKENS_PER_DAY = 20_000_000;
+
+/** Bí mật ngắn hơn chừng này không được coi là bí mật: một chuỗi rỗng do sửa tay sẽ cho mọi chữ ký bằng khoá rỗng đi qua. */
+const SECRET_MIN = 16;
+/** Khoá của hai file khi một lệnh đang sửa chúng; khoá cũ hơn chừng này là của một lệnh đã chết. */
+const LOCK_STALE_MS = 30_000;
 
 const invalid = (message: string) => new Error(message);
 
@@ -22,7 +27,7 @@ export function checkSource(input: Record<string, unknown>): TriggerSource {
   const repo = text("repo");
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw invalid(`--repo names a GitHub repository as owner/name, for example "acme/shop"; got "${repo}".`);
   const project = text("project");
-  if (!path.isAbsolute(project)) throw invalid(`The project of a trigger is an absolute path to a folder; got "${project}".`);
+  if (!path.isAbsolute(project)) throw invalid(`--project names the folder of the project, as an absolute path; got "${project}".`);
   const on = [...new Set(list("on"))];
   if (on.length === 0) throw invalid(`--on names at least one event, for example "issues.opened". tropero reads these events: ${GITHUB_EVENTS.join(", ")}; add ".<action>" to listen to one action only.`);
   for (const event of on) {
@@ -70,11 +75,17 @@ export class TriggerFiles {
       try {
         const parsed = JSON.parse(readFileSync(this.file, "utf8")) as { sources?: unknown };
         if (!Array.isArray(parsed.sources)) throw invalid('it must hold {"sources": [...]}');
-        sources = parsed.sources.map((entry) => checkSource(entry as Record<string, unknown>));
+        sources = parsed.sources.map((entry, at) => {
+          try {
+            return checkSource(entry as Record<string, unknown>);
+          } catch (error) {
+            throw invalid(`entry ${at + 1}: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        });
         if (new Set(sources.map((source) => source.name)).size !== sources.length) throw invalid("two triggers have the same name");
       } catch (error) {
         sources = [];
-        problem = `${this.file} cannot be read, so no trigger is active: ${error instanceof Error ? error.message : String(error)}`;
+        problem = `${this.file} cannot be read, so no trigger is active: ${error instanceof Error ? error.message : String(error)} In the file, each flag is a field of the same name without the dashes (perDay, tokensPerDay). Fix the file, or delete it and add the triggers again.`;
       }
     }
     return (this.cached = { stamp, sources, problem });
@@ -85,18 +96,28 @@ export class TriggerFiles {
     return this.load().sources;
   }
 
+  /** Vì sao không nguồn nào chạy được, hoặc không lệnh nào sửa được hai file: một trong hai file hỏng. `null`: cả hai đọc được. */
   get problem(): string | null {
-    return this.load().problem;
+    return this.load().problem ?? this.readSecrets().problem;
+  }
+
+  /** File bí mật hỏng không được đọc như file rỗng: lệnh kế sẽ ghi đè nó và xoá bí mật của mọi nguồn. */
+  private readSecrets(): { secrets: Record<string, string>; problem: string | null } {
+    if (!existsSync(this.secretsFile)) return { secrets: {}, problem: null };
+    try {
+      const parsed = JSON.parse(readFileSync(this.secretsFile, "utf8")) as unknown;
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw invalid("it must hold one object");
+      return { secrets: Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].length >= SECRET_MIN)), problem: null };
+    } catch (error) {
+      return {
+        secrets: {},
+        problem: `${this.secretsFile} cannot be read, so every delivery is refused: ${error instanceof Error ? error.message : String(error)}. Restore the file, or delete it and add each trigger again with "tropero trigger remove" and "tropero trigger add": each then gets a new secret, to set in its webhook.`,
+      };
+    }
   }
 
   private secrets(): Record<string, string> {
-    if (!existsSync(this.secretsFile)) return {};
-    try {
-      const parsed = JSON.parse(readFileSync(this.secretsFile, "utf8")) as Record<string, unknown>;
-      return Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
-    } catch {
-      return {};
-    }
+    return this.readSecrets().secrets;
   }
 
   secretOf(name: string): string | null {
@@ -116,7 +137,38 @@ export class TriggerFiles {
    * mật cũ (trả về `null`), để người không phải khai lại webhook khi chỉ nới một trần.
    */
   add(source: TriggerSource, options: { replace: boolean }): string | null {
-    const { sources, problem } = this.load();
+    return this.locked(() => this.addLocked(source, options));
+  }
+
+  /** Đọc, sửa rồi ghi hai file dưới một khoá: hai lệnh chạy cùng lúc không ghi đè khai báo hay bí mật của nhau. */
+  private locked<T>(work: () => T): T {
+    const lock = `${this.file}.lock`;
+    mkdirSync(path.dirname(lock), { recursive: true });
+    const until = Date.now() + LOCK_STALE_MS;
+    for (;;) {
+      try {
+        closeSync(openSync(lock, "wx"));
+        break;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        const age = Date.now() - (statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? Date.now());
+        if (age > LOCK_STALE_MS) rmSync(lock, { force: true });
+        else if (Date.now() > until) throw invalid(`Another "tropero trigger" command holds ${lock}. Run this again in a moment.`);
+        else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+      }
+    }
+    try {
+      // Khoá đã cầm: đọc lại từ đĩa, không dùng bản đã nhớ từ trước khi chờ.
+      this.cached = null;
+      return work();
+    } finally {
+      rmSync(lock, { force: true });
+    }
+  }
+
+  private addLocked(source: TriggerSource, options: { replace: boolean }): string | null {
+    const problem = this.problem;
+    const { sources } = this.load();
     if (problem) throw invalid(problem);
     const known = sources.some((entry) => entry.name === source.name);
     if (known && !options.replace) throw invalid(`A trigger called "${source.name}" exists already. To change it and keep its secret, add --replace; to start over, run "tropero trigger remove ${source.name}" first.`);
@@ -131,12 +183,15 @@ export class TriggerFiles {
 
   /** Gỡ một nguồn và bí mật của nó. `false`: không có nguồn nào tên đó. */
   remove(name: string): boolean {
-    const { sources, problem } = this.load();
-    if (problem) throw invalid(problem);
-    if (!sources.some((entry) => entry.name === name)) return false;
-    this.write(this.file, { sources: sources.filter((entry) => entry.name !== name) }, 0o644);
-    const { [name]: _gone, ...rest } = this.secrets();
-    this.write(this.secretsFile, rest, 0o600);
-    return true;
+    return this.locked(() => {
+      const problem = this.problem;
+      const { sources } = this.load();
+      if (problem) throw invalid(problem);
+      if (!sources.some((entry) => entry.name === name)) return false;
+      this.write(this.file, { sources: sources.filter((entry) => entry.name !== name) }, 0o644);
+      const { [name]: _gone, ...rest } = this.secrets();
+      this.write(this.secretsFile, rest, 0o600);
+      return true;
+    });
   }
 }

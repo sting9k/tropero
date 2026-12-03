@@ -83,7 +83,7 @@ const LIMITS: LimitRow[] = [
   ["remoteMailNoticeHours", "remoteMailNoticeHours", "integer", "Hours a message to a session on another machine may wait undelivered before its sender is told, once; the message stays queued", null, 1],
   ["askMaxOpen", "askMaxOpen", "integer", "Questions one Manager or Chief may have waiting for you at once; the next one is refused", null, 1],
   ["approvalMaxOpen", "approvalMaxOpen", "integer", "Things one session may have waiting for your approval at once; the next request is refused", null, 1],
-  ["approvalExpireHours", "approvalExpireHours", "integer", "Hours a request of a session waits for your approval before it lapses with nothing done", null, 1],
+  ["approvalExpireHours", "approvalExpireHours", "integer", "Hours a request of a session, or an event of a trigger, waits for your approval before it lapses with nothing done; also how long an event may wait for the agent host, and how long a note about held events stays in the inbox", null, 1],
   ["maxOpenSeats", "maxOpenSeats", "integer", "Leads, Managers and Chiefs open at once, from which a Chief can open no further one; your own commands are not limited", null, 1],
   // Dưới một phút thì bước cộng dồn có thể ngắn hơn chu kỳ quét, và trần thời gian sẽ đếm thiếu.
   ["activeStepMaxSeconds", "activeStepMaxMs", "seconds", "Longest gap between two checks of an agent that counts as work; a longer one (the machine asleep) counts as this much", null, 60],
@@ -115,9 +115,9 @@ export const SETTINGS: Setting[] = [
     key: "peers.remote",
     kind: "boolean",
     fallback: false,
-    describe: "Also let them write to the Leads and Managers of a tropero on another machine, over the Paseo hosts this machine's Paseo is connected with. Needs peers.enabled, and the same setting on the other machine",
+    describe: "With peers.enabled: let Leads and Managers also write to the Leads and Managers of a tropero on another machine, over the Paseo hosts this machine's Paseo is connected with. Needs the same two settings on the other machine",
   },
-  { key: "peers.name", kind: "string", fallback: "", describe: "Name sessions on other machines see this machine by, as in lead-1@name; empty: a short form of the id of this machine's Paseo" },
+  { key: "peers.name", kind: "string", fallback: "", describe: "Name this machine gives itself to tropero on other machines, as in lead-1@name; a machine that registered this one with \"paseo host add --label\" uses that label instead. Empty: a short form of the id of this machine's Paseo" },
   {
     key: "delegate.models",
     kind: "models",
