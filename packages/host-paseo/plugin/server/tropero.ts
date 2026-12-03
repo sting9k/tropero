@@ -5,7 +5,8 @@ import path from "node:path";
 /** Câu trả lời của tropero cho một lời hỏi: thân JSON, hoặc vì sao không có, bằng câu người đọc được. */
 export type Reply = { ok: true; body: unknown } | { ok: false; why: string };
 
-const NOT_RUNNING = 'The tropero daemon is not running on this machine. Start it with "tropero serve".';
+/** Không tìm thấy tropero ở thư mục dữ liệu này: nó chưa chạy, hoặc nó chạy với một thư mục khác. */
+const notRunning = (home: string) => `No tropero daemon is running with its data in ${home}. Start it with "tropero serve"; if one runs with another data directory, give the Paseo daemon the same TROPERO_HOME.`;
 
 /** Thư mục dữ liệu của tropero, theo đúng luật của dòng lệnh: `$TROPERO_HOME`, mặc định `~/.tropero`. */
 export function troperoHome(env: NodeJS.ProcessEnv = process.env): string {
@@ -22,9 +23,9 @@ export async function ask(home: string, method: "GET" | "POST", route: string, o
   try {
     door = JSON.parse(readFileSync(path.join(home, "daemon.json"), "utf8")) as typeof door;
   } catch {
-    return { ok: false, why: NOT_RUNNING };
+    return { ok: false, why: notRunning(home) };
   }
-  if (typeof door.port !== "number" || typeof door.adminToken !== "string") return { ok: false, why: NOT_RUNNING };
+  if (typeof door.port !== "number" || typeof door.adminToken !== "string") return { ok: false, why: notRunning(home) };
   const timeoutMs = options.timeoutMs ?? 20_000;
   // Tự đếm giờ: lời hỏi không bao giờ treo lâu hơn `timeoutMs`, kể cả khi tropero nhận nối rồi im.
   const limit = new AbortController();
@@ -42,7 +43,7 @@ export async function ask(home: string, method: "GET" | "POST", route: string, o
   } catch {
     if (limit.signal.aborted) return { ok: false, why: `tropero did not answer within ${Math.round(timeoutMs / 1000)} s. Run "tropero status" to see whether it is busy.` };
     // File của một tropero đã chết còn nằm lại: cổng không ai nghe.
-    return { ok: false, why: NOT_RUNNING };
+    return { ok: false, why: notRunning(home) };
   } finally {
     clearTimeout(timer);
   }

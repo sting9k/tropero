@@ -90,7 +90,7 @@ export class DayBudget {
    * Cửa nhận việc: chạm trần ngày thì không agent nào được khởi động hay tiếp tục, không việc nào được giao, không ghế nào được mở.
    * `caller`: phiên xin; `null` khi chính người gõ lệnh. Ghế gốc của phiên bị từ chối được ghi lại để báo khi cửa mở.
    */
-  requireOpen(caller: SessionRow | null, operation: string): void {
+  requireOpen(caller: SessionRow | null, operation: string, reader: "user" | "session" = "user"): void {
     this.sync();
     const view = this.view();
     if (view.state !== "closed") return;
@@ -101,7 +101,9 @@ export class DayBudget {
       operation,
       message: `${this.spent(view)}, so no new work is taken until ${this.until(view)}.`,
       nextAction: !caller
-        ? `Wait until then, or allow more for today with "${more}".`
+        ? reader === "user"
+          ? `Wait until then, or allow more for today with "${more}".`
+          : `Carry on without tropero tools. Only the user can allow more for today, with "${more}": tell them if this work needs other agents.`
         : caller.role === "agent"
           ? "Carry on with your own task without starting or continuing agents, and say in your report what you could not hand on."
           : `Work already running goes on, and its results still reach you. Only the user can allow more for today, with "${more}": tell them what is waiting. tropero tells you when work is taken again.`,

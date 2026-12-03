@@ -65,7 +65,7 @@ function Decide({ theme, draft, close }: { theme: Theme; draft: NonNullable<Draf
       <Modal.Content>
         <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>{item.what}</Text>
         {needs !== null ? <Text selectable style={{ color: theme.colors.foreground }}>{`This cannot be undone. Type ${needs} to approve.`}</Text> : null}
-        {!approve ? <Text style={{ color: theme.colors.foregroundMuted }}>Your reason, if you give one, goes to the session that asked, in your words.</Text> : null}
+        {!approve ? <Text style={{ color: theme.colors.foregroundMuted }}>A Chief that asked for this is told your reason, in your words; for other items no reason is passed on.</Text> : null}
         {needs !== null || !approve ? (
           <TextInput accessibilityLabel={approve ? `Type ${needs} to approve` : "Your reason"} autoCapitalize="none" autoCorrect={false} value={typed} onChangeText={setTyped} placeholder={approve ? (needs ?? "") : "Reason (optional)"} placeholderTextColor={theme.colors.foregroundMuted} style={field(theme)} />
         ) : null}

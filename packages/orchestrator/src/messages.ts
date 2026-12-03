@@ -40,7 +40,7 @@ Messages that start with \`${SYSTEM_PREFIX}\` come from the system, not from the
  * Đi vào system prompt của mọi phiên như vậy, nên phần riêng của nó chỉ có một đoạn.
  */
 export const attachedPrompt = (): string =>
-  `The user opened this session directly, and tropero's tools are available in it. They are optional: use them when the user's request holds work worth giving to other agents, and otherwise work as you would without them. The first time you call one, this session becomes a Lead in tropero, and from then on the rest of this section applies.\n\n${leadPrompt("flexible")}`;
+  `The user opened this session directly, and tropero's tools are available in it. They are optional: use them when the user's request holds work worth giving to other agents, and otherwise work as you would without them. The first time you call one, this session becomes a Lead in tropero. What follows is how a Lead works; it applies whenever you use these tools, the first call included.\n\n${leadPrompt("flexible")}`;
 
 /** Tên của một ghế điều phối trong câu chữ (D56). */
 export const SEAT_TITLE: Record<SeatRole, string> = { lead: "Lead", manager: "Manager", chief: "Chief" };

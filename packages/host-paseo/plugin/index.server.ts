@@ -31,7 +31,7 @@ export default function contribute(server: PluginServerContext) {
     const reply = await ask(home, "GET", "inbox");
     if (!reply.ok) return { ok: false as const, why: reply.why };
     const read = inbox.safeParse(reply.body);
-    if (!read.success) return { ok: false as const, why: 'This plugin and tropero are of different versions. Install the plugin again from "tropero plugin path".' };
+    if (!read.success) return { ok: false as const, why: 'This plugin and the running tropero are of different versions. If "tropero serve" was left running through an upgrade, restart it; then run "paseo plugin reload tropero".' };
     return { ok: true as const, items: read.data.inbox };
   });
 

@@ -1274,7 +1274,7 @@ describe("a tropero command and a daemon of another version", () => {
       assert.deepEqual([info.version, (await s.cli("status")).code], [version, 0]);
 
       writeFileSync(file, JSON.stringify({ ...info, version: "0.9.0" }));
-      const restart = 'Stop the daemon (Ctrl-C where "tropero serve" runs) and start it again with "tropero serve". Sessions and their work are kept.';
+      const restart = 'After an upgrade, stop the daemon (Ctrl-C where "tropero serve" runs) and start it again with this tropero; sessions and their work are kept. If two tropero are installed, use the one that started the daemon.';
       assert.deepEqual(await s.cli("status"), { code: 1, out: "", err: `error: The running daemon is tropero 0.9.0, and this command is tropero ${version}.\n${restart}` });
       // Một daemon dựng trước khi có số bản.
       writeFileSync(file, JSON.stringify({ ...info, version: undefined }));

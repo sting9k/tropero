@@ -466,12 +466,12 @@ export class Orchestrator implements ToolSurface {
       mcpUrl: options.mcpUrl ?? null,
       providers: options.attach?.providers ?? [],
       admit: (operation) => {
-        this.day.requireOpen(null, operation);
+        this.day.requireOpen(null, operation, "session");
         if (haltedAll(this.ledger)) {
           throw new TroperoError({
             category: "agent_busy",
             operation,
-            message: "The user halted every session, so tropero takes no new one until they let sessions work again.",
+            message: "The user halted every session, so this session cannot become a Lead until they let sessions work again.",
             nextAction: 'Carry on without tropero tools, and tell the user that "tropero resume --all" lets sessions work again.',
           });
         }

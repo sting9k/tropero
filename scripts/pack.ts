@@ -138,6 +138,8 @@ if (import.meta.main) {
   const repo = fileURLToPath(new URL("..", import.meta.url));
   const dist = path.join(repo, "dist");
   const built = build(repo, path.join(dist, "tropero"), { public: process.argv.includes("--public") });
+  // Bản dựng trước không nằm lại: README bảo cài `dist/tropero-*.tgz`, và lệnh đó chỉ đúng khi ở đó có một file.
+  for (const file of readdirSync(dist)) if (file.endsWith(".tgz")) rmSync(path.join(dist, file));
   const tarball = execFileSync("npm", ["pack", "--pack-destination", dist], { cwd: built.dir, encoding: "utf8" }).trim().split("\n").at(-1) as string;
   const size = Math.round(statSync(path.join(dist, tarball)).size / 1024);
   console.log(`tropero ${built.version}: dist/${tarball} (${size} kB${process.argv.includes("--public") ? "" : ", private: it installs from this file and cannot be published"})`);

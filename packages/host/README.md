@@ -6,7 +6,9 @@ This page is for someone who wants tropero on another host, for example one that
 
 ## How to check an adapter
 
-`defineHostContract` (`@tropero/host/contract`) is a suite of about twenty cases that fixes the behaviour below. Run it against the new adapter the way `packages/host-paseo/contract/paseo.contract.ts` runs it against a real Paseo daemon and `test/fake.contract.test.ts` against the fake. An adapter that passes it can be given to `startDaemon` in place of `PaseoHost`; nothing outside the adapter's own package has to change.
+`defineHostContract` (`@tropero/host/contract`) is a suite of about twenty cases on sessions, delivery, turns, transcripts, workspaces, notes and stopping. Run it against the new adapter the way `packages/host-paseo/contract/paseo.contract.ts` runs it against a real Paseo daemon and `test/fake.contract.test.ts` against the fake. It does not check MCP servers, unattended mode, token counts or `capabilities`: the Paseo suite has its own cases for those, next to the shared ones, and a new adapter needs the same.
+
+To run tropero on an adapter that passes: `tropero serve` (`packages/cli/src/main.ts`) builds a `PaseoHost` and gives it to `startDaemon`, so that is where the new adapter is built instead; and the sentences in `packages/orchestrator/src` that tell an agent or the user to look in "the Paseo app" must name the new host's app. Nothing else knows which host it is.
 
 ## What the host must provide
 
@@ -38,7 +40,7 @@ This page is for someone who wants tropero on another host, for example one that
 | `restrictCapabilities` | An agent type's `capabilities` are not enforced on this provider. The Lead is told, and `serve --strict` refuses instead. A Manager, a Chief and a Lead in `orchestrate` mode are refused, because they must be unable to change files |
 | `preapproveMcpTools` | Nothing today: tropero's sessions run unattended and pass no list of approved tools |
 | `permissionRequests` | Nothing: tropero's sessions never ask |
-| `replaceSystemPrompt` | Nothing today: tropero only adds to the system prompt |
+| `replaceSystemPrompt` | tropero itself only adds to the system prompt. An agent type the user wrote with `systemPromptMode: replace` is reported as unsupported on this provider |
 | `usage: "session"` | Tokens are counted from the session's running total, which arrives after the turn; limits act one turn later than with `"turn"` |
 | `usage: "none"` | Token limits and `tropero stats` show nothing for sessions of this provider; turn limits still apply |
 
@@ -47,4 +49,4 @@ This page is for someone who wants tropero on another host, for example one that
 - No terminal or process access. `inspect_agent` shows tropero's own records and the host's status, not a screen.
 - No storage. Tasks, results, questions, receipts and the user's words are in tropero's ledger; a host restart loses none of them.
 - No scheduling and no model routing. tropero decides who runs what and when; the host runs sessions.
-- No plugin API. The Paseo plugin is an optional window on tropero, kept inside `@tropero/host-paseo`; another host needs none.
+- No plugin API. The Paseo plugin is optional and kept inside `@tropero/host-paseo`. Besides two screens, it is what gives tropero's tools to a session a person opens in the host's app (it asks `POST /control/attach` as the session opens); on a host with no such hook, only sessions tropero opens have the tools.

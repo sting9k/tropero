@@ -10,7 +10,7 @@ export function treeEvent(reply: Reply): TreeEvent {
   const read = status.safeParse(reply.body);
   if (!read.success) {
     const issue = read.error.issues[0];
-    return { ok: false, why: `This plugin and tropero are of different versions: tropero's answer has no usable "${issue?.path.join(".") ?? ""}". Install the plugin again from "tropero plugin path".` };
+    return { ok: false, why: `This plugin and tropero are of different versions: tropero's answer has no usable "${issue?.path.join(".") ?? ""}". If "tropero serve" was left running through an upgrade, restart it; then run "paseo plugin reload tropero".` };
   }
   return { ok: true, trees: read.data.trees, waiting: read.data.inbox.filter((item) => item.needsYou).length };
 }

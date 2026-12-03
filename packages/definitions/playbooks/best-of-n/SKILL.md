@@ -23,7 +23,8 @@ or a different model, and none of them sees another's work.
    output is an answer, a plan or a design, or give each attempt its own
    directory in `writes` (for example `attempts/a`, `attempts/b`). Several
    attempts at the same source files need a worktree each: when `delegate_agent`
-   has a `candidates` parameter, use that for them instead of this playbook.
+   has a `candidates` parameter, use that for them instead of this playbook;
+   without it, do not run several attempts at the same source files.
 3. **Delegate two or three attempts in one turn.** Give each the same goal and
    the same acceptance criteria, built from the check. Make them differ on
    purpose: state a different approach in each task, or use a different `model`

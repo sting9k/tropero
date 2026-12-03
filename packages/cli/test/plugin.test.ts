@@ -64,7 +64,7 @@ async function plugin(s: Sandbox) {
 
 type Listed = { ok: true; items: Array<{ what: string; text: string; needsYou: boolean; next: string[]; act: unknown }> } | { ok: false; why: string };
 type Trees = { ok: true; trees: Array<{ root: string; nodes: Array<{ handle: string; hostSessionId: string }> }>; waiting: number } | { ok: false; why: string };
-const NOT_RUNNING = 'The tropero daemon is not running on this machine. Start it with "tropero serve".';
+const notRunning = (home: string) => `No tropero daemon is running with its data in ${home}. Start it with "tropero serve"; if one runs with another data directory, give the Paseo daemon the same TROPERO_HOME.`;
 
 describe("tropero's Paseo plugin, against a running tropero", () => {
   it("is the folder that \"tropero plugin path\" prints, with the manifest and the two halves Paseo compiles", async () => {
@@ -210,8 +210,8 @@ describe("tropero's Paseo plugin, against a running tropero", () => {
       await daemon.close();
       const later = await s.host.createSession({ provider: "fake/model", cwd: s.home });
       assert.equal(await p.opening({ agentId: later.id, provider: "fake", cwd: s.home }), undefined);
-      assert.deepEqual(await p.rpc("inbox.list"), { ok: false, why: NOT_RUNNING });
-      assert.deepEqual(await p.rpc("inbox.answer", { agent: "lead-1", answer: "Yes." }), { ok: false, said: NOT_RUNNING });
+      assert.deepEqual(await p.rpc("inbox.list"), { ok: false, why: notRunning(s.home) });
+      assert.deepEqual(await p.rpc("inbox.answer", { agent: "lead-1", answer: "Yes." }), { ok: false, said: notRunning(s.home) });
 
       // Tropero chạy mà không bật việc gắn (mặc định của daemon trong kiểm thử): không phiên nào được gắn.
       const off = await sandbox();

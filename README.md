@@ -2,7 +2,7 @@
 
 Multi-tier orchestration (Agent → Lead → Manager → Chief) for coding agents, running as its own process next to the [Paseo](https://paseo.sh) daemon.
 
-A Lead session delegates tasks to agents on Claude Code and Pi, keeps talking while they work, answers their questions, steers, redirects or stops them, and receives each result exactly once, across restarts of either tropero or Paseo. It can hand a finished agent's report to another agent, or bring the same agent back for a follow-up task. A Manager gives the Leads of a project their work, each on a branch of its own, and decides what is integrated; a Chief above the Managers is where you ask for work without choosing who does it. Sessions on two machines can write to each other, events of a GitHub repository can reach a Manager, and a plugin shows all of it inside the Paseo app. Everything that decides what happens is in tropero's own records, not in an agent's memory, and you can read and override it from the command line. See [ROADMAP.md](ROADMAP.md) for the design and its decisions.
+A Lead session delegates tasks to agents on Claude Code and Pi, keeps talking while they work, answers their questions, steers, redirects or stops them, and receives each result exactly once, across restarts of either tropero or Paseo. It can hand a finished agent's report to another agent, or bring the same agent back for a follow-up task. A Manager gives the Leads of a project their work, each on a branch of its own, and decides what is integrated; a Chief above the Managers is where you ask for work without choosing who does it. Sessions on two machines can write to each other, events of a GitHub repository can reach a Manager, and a plugin shows the trees and what waits for you inside the Paseo app. Who gave what to whom, your words, every result and every decision of yours are in tropero's own records, not in an agent's memory, and you can read and override them from the command line. See [ROADMAP.md](ROADMAP.md) for the design and its decisions.
 
 Supported agents: Claude Code and Pi.
 
@@ -17,6 +17,8 @@ npm install --omit=optional && npm run pack
 ```bash
 npm install -g ./dist/tropero-*.tgz
 ```
+
+`npm run pack` leaves exactly one such file in `dist`, and prints this command with its full path.
 
 That puts the `tropero` command on your PATH, with four dependencies and none of what the repository needs for its tests. Inside a clone, `npm run tropero -- <command>` runs the same commands from source, with no build step.
 
@@ -364,24 +366,26 @@ An event that passes goes to the Manager of the project. When none is open, trop
 
 ### Inside the Paseo app: the plugin
 
-tropero comes with one plugin for Paseo. It changes nothing about how sessions are coordinated: remove it, and everything in this document works the same from the command line. It does three things.
+tropero comes with one plugin for Paseo. It changes nothing about how sessions are coordinated: remove it, and everything else in this document works the same from the command line; only the sessions you open in the app no longer get tropero's tools. It does three things.
 
-- **Trees.** A screen with the trees of `tropero status`: who works for whom, the state and the tokens of each session, its open question. Press a session to open it in the app.
-- **Waiting for you.** A screen with the items of `tropero inbox`. You approve, deny (with a reason, if you give one) and answer there, and the screen shows the sentence the command line would print. An approval that deletes something asks you to type the same text `tropero approve` asks for. For every other item the screen shows the command to run.
+- **The trees.** A screen named "tropero" with the trees of `tropero status`: who works for whom, the state and the tokens of each session, whether it has asked a question. Press a session to open it in the app.
+- **Waiting for you.** A screen with the items of `tropero inbox`. You approve, deny and answer there, and the screen shows the sentence the command line would print. An approval that deletes something asks you to type the same text `tropero approve` asks for. For every other item the screen shows the command to run.
 - **tropero's tools in a session you open yourself.** A Claude session you start in the app gets tropero's tools and the rules of a Lead. The tools are optional. The first time the session calls one, it becomes a Lead: it gets a name (`lead-3`), which the result of that call tells it, and from then on it is in `tropero status` and behaves like a Lead you opened with `tropero lead`: token limits, `halt`, `resume`, `renew` and `close` apply to it.
+
+Paseo keeps plugins off until its own `config.json` (in `$PASEO_HOME`, by default `~/.paseo`) has `"pluginsEnabled": true` at the top level and its daemon is restarted. Then:
 
 ```bash
 paseo plugin install "$(tropero plugin path)"
 ```
 
-Paseo keeps plugins off until its `config.json` has `"pluginsEnabled": true` at the top level and its daemon is restarted. Paseo runs the server half of a plugin without a sandbox, and says so when you install one. After you update tropero, run `paseo plugin reload tropero`: the plugin is a folder of the tropero you installed, and the two are of one version.
+Paseo runs the server half of a plugin without a sandbox, and says so when you install one. The plugin is a folder of the tropero you installed, and the two are of one version: after an upgrade of tropero, see [Upgrading](#upgrading).
 
 - **Where the plugin finds tropero.** In tropero's data directory: `TROPERO_HOME` in the environment of the Paseo daemon, or `~/.tropero`. While tropero is not running, both screens say so and every session opens as if the plugin were not there. The plugin keeps no data of its own.
-- **Which sessions get the tools.** Those of the providers in `attach.providers` (default `claude`; empty: none). Pi is left out by default, because Paseo checks each Pi session's tools as it opens. Never: a session tropero opened (it has its tools already), a sub-agent, a scheduled run, a session opened to read its history, and the session of a Lead you closed.
-- **What it costs.** Every session that gets the tools carries the rules of a Lead in its system prompt, about 1 000 tokens, whether or not it uses them. `tropero config set attach.providers ""` turns this off and leaves the two screens.
-- **The seat limit.** `limits.maxOpenSeats` does not stop such a session from becoming a Lead, as it does not stop `tropero lead`. The daily token limit does, and so does `tropero halt --all`, until `tropero resume --all`.
+- **Which sessions get the tools.** Those of the providers in `attach.providers` (default `claude`; empty: none). Pi is left out by default: whether a Pi session accepts MCP servers is known only as it opens, and one that does not would fail to open with tropero's tools attached. Never: a session tropero opened (it has its tools already), a sub-agent, a scheduled run, a session opened to read its history, and the session of a Lead you closed.
+- **What it costs.** Every session that gets the tools carries, on every turn and whether or not it uses them, the rules of a Lead (about 1 000 tokens) and the descriptions of a Lead's tools (about 2 300 more). `tropero config set attach.providers ""` and a restart of `tropero serve` stop giving them to sessions opened from then on, and leave the two screens; a session that already has them keeps them until it is opened again.
+- **What can stop it from becoming a Lead.** `limits.maxOpenSeats` does not, as it does not stop `tropero lead`. The daily token limit does, and so does `tropero halt --all`, until `tropero resume --all`.
 - **Your workspace stays yours.** tropero does not rename the workspace of a session you opened. `tropero renew` moves that Lead to a session tropero opens, in a workspace of its own; if you then talk to the old session again and it calls a tool, it becomes another Lead. `tropero close` stops the session, and it gets no tools again.
-- **A session nobody used.** A session that got the tools and never called one is no Lead and is in no list. tropero forgets it after `retention.days` (90 days when that is 0), and it gets the tools again the next time it opens.
+- **A session nobody used.** A session that got the tools and never called one is no Lead and is in no list. tropero forgets it `retention.days` (90 days when that is 0) after the last time it was opened. If it is still open then, its tropero tools stop working until it is opened again.
 
 ### What tropero keeps, and for how long
 
@@ -541,9 +545,9 @@ The daemon stops itself, to be restarted clean, when it loses its lock on the le
 1. Stop the daemon: Ctrl-C where `tropero serve` runs. Agents that are working keep working in Paseo; what they report while tropero is down is picked up when it is back.
 2. Install the new version (the two commands of [Install](#install), in an updated clone).
 3. Start `tropero serve` again. It brings the ledger to the new version's format by itself, one step at a time, each in a transaction; a step that would leave a broken reference is not applied, and the daemon says so and does not start. An older tropero refuses to open a ledger a newer one has upgraded, and there is no way back to the older format: to be able to return, copy `ledger.db` together with `ledger.db-wal` before step 2, while the daemon is stopped.
-4. If you use the plugin, make Paseo compile it again from the new folder: `paseo plugin install "$(tropero plugin path)"`.
+4. If you use the plugin, make Paseo compile it again: `paseo plugin reload tropero`. Paseo uses the folder in place, and a new version installed the same way is in the same folder. If `tropero plugin path` now prints another folder, run `paseo plugin remove tropero` and install it from there.
 
-A `tropero` command refuses to talk to a daemon of another version and says so, so a daemon that was left running across an upgrade cannot quietly ignore what a newer command asks. Sessions opened before the upgrade keep the tools they were created with until `tropero renew` gives them a fresh session; a Lead opened by an older version does not see a tool the new version added until then.
+A `tropero` command refuses to talk to a daemon of another version and says so, so a daemon that was left running across an upgrade to another version number cannot quietly ignore what a newer command asks. Sessions opened before the upgrade keep the tools they were created with until `tropero renew` gives them a fresh session; a Lead opened by an older version does not see a tool the new version added until then.
 
 Paseo itself can be upgraded independently. tropero is tested against Paseo 0.18.2 and talks to it only through the public client SDK; everything that knows about Paseo is in one package (`@tropero/host-paseo`).
 
@@ -551,7 +555,7 @@ Paseo itself can be upgraded independently. tropero is tested against Paseo 0.18
 
 - Node 24 or newer. tropero uses `node:sqlite`; from a clone it runs its TypeScript directly, with no build step.
 - A Paseo daemon, 0.18.2 or newer, that tropero can reach, with Claude Code or Pi set up in it.
-- Git 2.38 or newer, only for the work a Manager gives (worktrees and integration).
+- Git 2.38 or newer, for everything that uses worktrees: the work a Manager gives, and `isolation: "worktree"` and `candidates` of `delegate_agent`. With an older Git these are off, and the daemon says so when it starts.
 
 ## Packages
 
@@ -570,7 +574,7 @@ Paseo itself can be upgraded independently. tropero is tested against Paseo 0.18
 | `@tropero/mcp` | The MCP endpoint that gives each agent its own tools, identified by a per-agent token. |
 | `@tropero/cli` | The `tropero` command line and the daemon. |
 
-Only `host-paseo` may import Paseo libraries. A test enforces this, and another that the plugin stays a relay: it imports only the plugin SDK, React and zod, keeps no data, and reaches tropero through the control API alone.
+Only `host-paseo` may import Paseo libraries. A test enforces this, and another that the plugin stays a relay: it imports only the plugin SDK, React, React Native, TanStack Query, zod and, in its server half, Node's own modules; it keeps no data, and reaches tropero through the control API alone.
 
 ## Tests
 

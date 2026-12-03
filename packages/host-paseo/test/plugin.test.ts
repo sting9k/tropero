@@ -11,7 +11,7 @@ import { ask, type Reply } from "../plugin/server/tropero.ts";
 import { watcher } from "../plugin/server/watch.ts";
 import type { TreeEvent } from "../plugin/shared/contracts.ts";
 
-const NOT_RUNNING = 'The tropero daemon is not running on this machine. Start it with "tropero serve".';
+const notRunning = (home: string) => `No tropero daemon is running with its data in ${home}. Start it with "tropero serve"; if one runs with another data directory, give the Paseo daemon the same TROPERO_HOME.`;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const cleanups: Array<() => unknown> = [];
@@ -65,7 +65,7 @@ describe("the plugin's hook on a session that is about to open", () => {
 
   it("opens the session unchanged whenever tropero does not say yes in the form it knows", async () => {
     const answers: Reply[] = [
-      { ok: false, why: NOT_RUNNING },
+      { ok: false, why: notRunning("/nowhere") },
       { ok: true, body: { attach: false, why: "attach.providers does not list pi" } },
       { ok: true, body: { attach: true, url: "http://127.0.0.1:7/mcp" } },
       { ok: true, body: null },
@@ -94,13 +94,13 @@ describe("the plugin asking tropero", () => {
   it("says tropero is not running when it left no file, left a file nobody listens behind, or left one that is not its own", async () => {
     const empty = mkdtempSync(path.join(os.tmpdir(), "tropero-plugin-"));
     cleanups.push(() => rmSync(empty, { recursive: true, force: true }));
-    assert.deepEqual(await ask(empty, "GET", "status"), { ok: false, why: NOT_RUNNING });
+    assert.deepEqual(await ask(empty, "GET", "status"), { ok: false, why: notRunning(empty) });
     writeFileSync(path.join(empty, "daemon.json"), JSON.stringify({ port: "80" }));
-    assert.deepEqual(await ask(empty, "GET", "status"), { ok: false, why: NOT_RUNNING });
+    assert.deepEqual(await ask(empty, "GET", "status"), { ok: false, why: notRunning(empty) });
 
     const d = await door((_req, res) => void res.end("{}"));
     await d.close();
-    assert.deepEqual(await ask(d.home, "GET", "status"), { ok: false, why: NOT_RUNNING });
+    assert.deepEqual(await ask(d.home, "GET", "status"), { ok: false, why: notRunning(d.home) });
   });
 
   it("gives up after the time it was given when tropero takes the connection and stays silent", async () => {
@@ -148,7 +148,7 @@ describe("the plugin's watch on the trees", () => {
   });
 
   it("keeps watching after a watcher's push throws and after a read that tropero could not answer", async () => {
-    const pictures: TreeEvent[] = [{ ok: false, why: NOT_RUNNING }, picture(["lead-1"])];
+    const pictures: TreeEvent[] = [{ ok: false, why: notRunning("/nowhere") }, picture(["lead-1"])];
     let reads = 0;
     const w = watcher(async () => pictures[Math.min(reads++, 1)] as TreeEvent, 10);
     const seen: TreeEvent[] = [];

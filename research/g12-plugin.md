@@ -50,7 +50,7 @@ Kết luận ngắn: cả ba nhu cầu của G12 làm được trên 0.18.2 bằ
 
 ## 5. Đóng gói, cài, phiên bản
 
-- `paseo plugin install <thư mục | npm:tên@bản | git>`; `paseo plugin ls | logs | reload | enable | disable | remove | update`. Cài từ thư mục thì dùng tại chỗ; từ npm thì `npm install --ignore-scripts --omit=dev` vào home của Paseo.
+- `paseo plugin install <thư mục | npm:tên@bản | git>`; `paseo plugin ls | logs | reload | enable | disable | remove | update`. Cài từ thư mục thì dùng tại chỗ (đo ngày 2026-12-04 trên 0.18.2: `install` lần hai cho cùng id bị từ chối với "Plugin ID … is already configured"; `update` trả lời "local directory; use Reload after editing"; `reload` biên dịch lại từ thư mục đó); từ npm thì `npm install --ignore-scripts --omit=dev` vào home của Paseo.
 - Plugin không cần phụ thuộc lúc chạy: mọi thứ nó import do host cấp.
 - Khoảng phiên bản: `"paseo": ">=0.18.2"`, không chặn trên, không `requirements.app`.
 - Bề mặt sẽ dùng **không đổi** giữa 0.18.2 và 0.19.1 (so `lifecycle.d.ts` và các export). 0.19 thêm `workspaceLayout`, `requirements.app`, một lời hỏi cho phép plugin một lần cho mỗi host trong app, và bỏ dần `openPanel`, `addSurface`, `addSidebarItem`, `openSurface`.

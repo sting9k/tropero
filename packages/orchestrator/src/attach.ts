@@ -111,13 +111,13 @@ export class Attachments {
     this.deps.admit(operation);
     const live = await host.getSession(pending.hostSessionId);
     if (!live || live.archived) {
-      throw new TroperoError({ category: "target_not_found", operation, message: "The agent host no longer has this session, so tropero cannot take it as a Lead.", nextAction: "Carry on without tropero tools." });
+      throw new TroperoError({ category: "target_not_found", operation, message: "The agent host no longer has this session, so tropero cannot make it a Lead.", nextAction: "Carry on without tropero tools." });
     }
     const { project, definitionHash } = this.deps.describe(live.cwd);
     const seat = ledger.transaction(() => {
-      // Trong lúc chờ host, phiên này có thể đã được mở lại dưới một id khác.
+      // Trong lúc chờ host, dòng giữ chỗ có thể đã bị dọn (`prune`), và token của nó đi theo.
       if (ledger.attached.bySession(pending.sessionId) === null) {
-        throw new TroperoError({ category: "not_authorized", operation, message: "This session was opened again since this call began.", nextAction: "Call the tool again." });
+        throw new TroperoError({ category: "not_authorized", operation, message: "tropero no longer holds this session: it went unused for longer than finished work is kept.", nextAction: "Carry on without tropero tools. They work again once the user opens this session again in the Paseo app." });
       }
       const row = ledger.insertSession({
         id: pending.sessionId,

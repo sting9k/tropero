@@ -563,7 +563,7 @@ export function readDaemonInfo(home: string): DaemonInfo {
       category: "host_unavailable",
       operation: "daemon.connect",
       message: `The running daemon is ${info.version ? `tropero ${info.version}` : "an earlier tropero"}, and this command is tropero ${VERSION}.`,
-      nextAction: 'Stop the daemon (Ctrl-C where "tropero serve" runs) and start it again with "tropero serve". Sessions and their work are kept.',
+      nextAction: 'After an upgrade, stop the daemon (Ctrl-C where "tropero serve" runs) and start it again with this tropero; sessions and their work are kept. If two tropero are installed, use the one that started the daemon.',
     });
   }
   return info;

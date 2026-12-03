@@ -66,7 +66,7 @@ export function TreeScreen({ theme, layout, navigation }: PluginScreenProps) {
   if (link.status === "error") return <Notice theme={theme}>{`The tropero plugin stopped answering: ${link.error.message}. Reload it with "paseo plugin reload tropero".`}</Notice>;
   if (event === null) return <Loading />;
   if (!event.ok) return <Notice theme={theme}>{event.why}</Notice>;
-  if (event.trees.length === 0) return <Notice theme={theme}>{'No session is open under tropero. Open a Lead with "tropero lead" in a project, or use a tropero tool in a session you opened here.'}</Notice>;
+  if (event.trees.length === 0) return <Notice theme={theme}>{'No session is open under tropero. Open a Lead with "tropero lead" in a project, or ask a Claude session you opened here for work it can give to other agents: it becomes a Lead the first time it uses a tropero tool.'}</Notice>;
   const onOpen = navigation ? (agentId: string) => navigation.openAgent({ agentId }) : null;
   return (
     <ScrollView style={{ flex: 1, backgroundColor: theme.colors.surface0 }} contentContainerStyle={{ padding: layout.compact ? 12 : 24, gap: 12 }}>

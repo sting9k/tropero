@@ -174,7 +174,7 @@ describe("a session the user opened in the app of the host", () => {
     await w.orchestrator.haltSeats({ all: true });
     const refused = await call(w, token, "list_agents");
     assert.equal(refused.isError, true, refused.text);
-    assert.match(refused.text, /The user halted every session, so tropero takes no new one until they let sessions work again\./);
+    assert.match(refused.text, /The user halted every session, so this session cannot become a Lead until they let sessions work again\./);
     assert.match(refused.text, /"tropero resume --all"/);
     assert.deepEqual(seats(w), ["lead-1"]);
 
@@ -184,7 +184,7 @@ describe("a session the user opened in the app of the host", () => {
     await quiesce(w);
   });
 
-  it("is not taken once the day's token limit is reached, in the words \"tropero lead\" gets", async () => {
+  it("is not taken once the day's token limit is reached: it reads the fact \"tropero lead\" gets, and a next step that leaves the limit to the user", async () => {
     const w = await world({}, { ...HAND, limits: { intentMaxChars: 0, taskMaxTokens: 0, treeMaxTokens: 0, environmentTokensPerDay: 30_000 } });
     toNoon(w);
     const token = tokenOf((await open(w)).answer);
@@ -199,6 +199,8 @@ describe("a session the user opened in the app of the host", () => {
     const refused = await call(w, token, "list_agents");
     assert.equal(refused.isError, true, refused.text);
     assert.ok(refused.text.includes(toUser), refused.text);
+    assert.match(refused.text, /Carry on without tropero tools\. Only the user can allow more for today, with "tropero budget --environment --add <tokens>"/);
+    assert.doesNotMatch(refused.text, /Wait until then/);
     assert.deepEqual(seats(w), ["lead-1"]);
     await quiesce(w);
   });
@@ -224,7 +226,7 @@ describe("a session the user opened in the app of the host", () => {
     w.host.simulateDeletion(session.id);
     const refused = await call(w, token, "list_agents");
     assert.equal(refused.isError, true, refused.text);
-    assert.match(refused.text, /The agent host no longer has this session, so tropero cannot take it as a Lead\./);
+    assert.match(refused.text, /The agent host no longer has this session, so tropero cannot make it a Lead\./);
     assert.deepEqual(seats(w), ["lead-1"]);
     await quiesce(w);
   });
