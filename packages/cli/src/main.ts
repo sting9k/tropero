@@ -391,7 +391,7 @@ async function close(args: Parsed, io: CliIo): Promise<number> {
   if (report.mail.length > 0) {
     io.out(`${report.mail.length === 1 ? "1 message" : `${report.mail.length} messages`} from other sessions had not reached it:`);
     for (const mail of report.mail) io.out(`  ${mail.from}, ${age(mail.sentMs)} ago: ${mail.body.replaceAll(/\s+/g, " ")}`);
-    if (report.mailTold.length > 0) io.out(`tropero is telling ${report.mailTold.join(", ")} that ${report.handle} did not read ${report.mail.length === 1 ? "it" : "them"}.`);
+    if (report.mailTold.length > 0) io.out(`tropero is telling ${report.mailTold.join(", ")} to treat ${report.mail.length === 1 ? "it" : "them"} as unread.`);
   }
   return 0;
 }

@@ -152,6 +152,8 @@ export function describeLanding(landing: Landing, work: { handle: string; branch
       return `${you ? "Approved." : "Decision recorded."} ${landing.target} has moved since tropero checked this submission, so tropero is checking it again on ${landing.target} as it is now. If it passes, tropero integrates it without asking again; if not, it goes back to ${work.handle}. ${you ? '"tropero status" shows which.' : "A work report tells you which."}`;
     case "returned":
       return `Not integrated: the submission went back to ${work.handle} (${landing.reason}). ${work.handle} has been told what to fix and will submit again.`;
+    case "halted":
+      return `Not integrated yet: the user halted ${work.handle} before ${landing.target} was moved, and nothing of its work moves while it is halted. ${you ? `Your approval stands: tropero integrates it once you run "tropero resume ${work.handle}".` : `Your decision stands: tropero integrates it once the user resumes ${work.handle}, and a work report tells you the outcome.`}`;
     case "failed":
       return `Not integrated yet: Git reported an error (${landing.reason}). ${you ? "Your approval" : "Your decision"} stands and tropero tries again on its own${you ? "." : "; a work report tells you the outcome."}`;
   }

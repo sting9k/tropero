@@ -288,9 +288,10 @@ export class Halts {
       const byBoss = new Map<SessionId, SessionRow[]>();
       for (const seat of seats) {
         const boss = supervisorOf(seat, open);
-        // Cấp trên còn chạy (`open` được đọc trước khi mốc được gỡ, nên ghế cùng đợt còn mang mốc): nó đã đọc, hoặc đã tự xin,
-        // lần dừng đó, nên phải biết lần dừng đã hết.
-        if (boss && boss.haltedAt === null) byBoss.set(boss.id, [...(byBoss.get(boss.id) ?? []), seat]);
+        // Cấp trên còn chạy lúc ghế bị dừng thì đã đọc, hoặc đã tự xin, lần dừng đó, nên phải biết lần dừng đã hết: nó đang chạy,
+        // hoặc chính nó bị dừng sau ghế (`open` được đọc trước khi mốc được gỡ, nên ghế cùng đợt còn mang mốc). Tin cho một cấp
+        // trên còn bị dừng được giữ như mọi tin của nó, và tới sau tin nói nó đã bị dừng.
+        if (boss && (boss.haltedAt === null || boss.haltedAt > (seat.haltedAt as number))) byBoss.set(boss.id, [...(byBoss.get(boss.id) ?? []), seat]);
       }
       for (const [boss, staff] of byBoss) {
         ledger.enqueueMessage({ recipientId: boss, kind: STAFF_RESUME_KIND, body: staffResumedMessage({ staff: staff.map(handleOf), below: this.below(staff, resumed) }), behavior: "queue", refId: null });

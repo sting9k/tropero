@@ -93,7 +93,8 @@ export class WorkReports {
       if (stoppedAt !== null) once(assignment, BUDGET, stoppedAt, {});
 
       const limitMs = this.deps.limits.idleReportSeconds * 1_000;
-      if (limitMs <= 0 || broken || lead.turnState === "running" || this.deps.agentsAtWork(lead.id).length > 0 || this.store.standingSubmission(assignment.id) !== null) continue;
+      // Lead bị người dừng không "rảnh": nó đứng yên vì người muốn thế (D102), và Manager đã được báo. Quãng rảnh đếm lại từ lúc nó chạy lại.
+      if (limitMs <= 0 || broken || lead.haltedAt !== null || lead.turnState === "running" || this.deps.agentsAtWork(lead.id).length > 0 || this.store.standingSubmission(assignment.id) !== null) continue;
       watched.add(assignment.id);
       const clock = this.quiet.get(assignment.id);
       if (!clock || clock.turns !== lead.turns) {

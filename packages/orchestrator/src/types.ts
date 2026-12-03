@@ -264,6 +264,8 @@ export type Landing =
   | { state: "rechecking"; target: string }
   /** Bị trả về Lead; `reason` thuộc tập đóng của D75. */
   | { state: "returned"; reason: string }
+  /** Người dừng Lead của việc này trước khi nhánh đích được ghi (D102): quyết định còn nguyên, tropero làm tiếp khi Lead chạy lại. */
+  | { state: "halted"; target: string }
   /** Git báo lỗi; tropero tự thử lại. */
   | { state: "failed"; reason: string };
 

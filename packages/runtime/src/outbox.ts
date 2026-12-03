@@ -53,7 +53,7 @@ export class Outbox {
   private readonly deepTranscriptLimit: number;
   private readonly resendGraceMs: number;
   private readonly confirmGraceMs: number;
-  private heldWhy: (recipient: SessionRow) => string | null = () => null;
+  private heldWhy: (recipient: SessionRow, message: OutboxRow) => string | null = () => null;
   private maxDeliveries = 5;
 
   constructor(deps: OutboxDeps) {
@@ -68,10 +68,10 @@ export class Outbox {
   }
 
   /**
-   * Đặt luật giữ tin: `why` trả về lý do (ví dụ `"recipient is moving to a new host session"`) thì mọi tin của người nhận đó
+   * Đặt luật giữ tin: `why` trả về lý do (ví dụ `"recipient is moving to a new host session"`) thì tin đó của người nhận đó
    * nằm yên, không gửi, không xác nhận, không đánh hỏng, cho tới khi `why` trả về `null`.
    */
-  holdWhile(why: (recipient: SessionRow) => string | null): void {
+  holdWhile(why: (recipient: SessionRow, message: OutboxRow) => string | null): void {
     this.heldWhy = why;
   }
 
@@ -107,7 +107,7 @@ export class Outbox {
         this.fail(message, "recipient is closed", report);
         continue;
       }
-      const held = this.heldWhy(session);
+      const held = this.heldWhy(session, message);
       if (held !== null) {
         report.deferred.push({ id: message.id, reason: held });
         continue;
@@ -221,7 +221,7 @@ export class Outbox {
       this.ledger.failMessage(message.id, "recipient is closed");
       return "failed";
     }
-    if (this.heldWhy(session) !== null) return "deferred";
+    if (this.heldWhy(session, message) !== null) return "deferred";
     try {
       await this.host.deliver(
         session.hostSessionId,

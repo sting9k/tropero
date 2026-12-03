@@ -5,7 +5,8 @@ import { describe, it } from "node:test";
 import { isTroperoError, sleep } from "@tropero/core";
 import type { SeatRole, SessionRow, SubmissionRow } from "@tropero/ledger";
 import { describeHalt, haltNotice, staffHaltedMessage } from "@tropero/orchestrator";
-import { DONE, MINUTE, TOOLS, WORK, busy, commit, nest, project, quiesce, sh, shop, until, workReport, world, type World } from "./world.ts";
+import { gitShim } from "../../git/test/shim.ts";
+import { DONE, MINUTE, TOOLS, WORK, busy, commit, nest, project, quiesce, repo, sh, shop, until, workReport, world, type World } from "./world.ts";
 
 const SAID = "Stop the work at once if the migration starts to fail.";
 const WHY = "The migration is failing on every run, and the Leads keep retrying it.";
@@ -42,6 +43,23 @@ const NOTICE = (when: string, agents: string) =>
     "- Nothing was deleted: assignments, branches, worktrees and uncommitted files are as they were.",
     "The user resumed you, so the work goes on. Look at where it stands before you act: what you had started may be half done.",
   ].join("\n");
+
+/** Giữ lời gọi kế tiếp tới một phép của host cho tới `release()`; `reached()`: lời gọi đó đã tới host. Các lời gọi sau đi thẳng. */
+function hold<K extends "createSession" | "listModels">(w: World, method: K) {
+  const real = w.host[method] as (...args: unknown[]) => Promise<unknown>;
+  let reached = false;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  (w.host as unknown as Record<K, typeof real>)[method] = async (...args) => {
+    (w.host as unknown as Record<K, typeof real>)[method] = real;
+    reached = true;
+    await held;
+    return real.apply(w.host, args);
+  };
+  return { reached: () => reached, release };
+}
+/** Tên các phiên host còn mở. */
+const live = async (w: World) => (await w.host.listSessions()).filter((session) => session.status !== "closed").map((session) => session.title).sort();
 
 /**
  * chief-1 đã nghe người nói; manager-1 ở `/tmp` với lead-1 dưới nó; lead-2 ở một dự án khác, không có Manager nên thuộc về Chief.
@@ -165,6 +183,31 @@ describe("tropero halt, typed by the user", () => {
     await quiesce(w);
     // Không tin nào tới hai lần sau khi mọi thứ đã lắng.
     assert.deepEqual([(await mail(w, f.manager)).length, (await mail(w, f.lead)).length, (await mail(w, f.chief)).length], [before.manager + 2, before.lead + 1, 2]);
+  });
+
+  it("is read first by a session that runs again, also before what was already waiting for that session when the halt came", async () => {
+    const f = await floor();
+    const { w } = f;
+    const { deliver } = w.host;
+    // Thư của Chief chưa tới được manager-1 lúc lệnh dừng tới: host không nhận tin nào cho nó.
+    let tried = false;
+    w.host.deliver = async (id, delivery) => {
+      if (id !== f.manager.hostSessionId) return deliver.call(w.host, id, delivery);
+      tried = true;
+      throw new Error("The agent host did not take the message.");
+    };
+    await w.ok(f.chief, "message_staff", { staff: "manager-1", message: "Tell me where the migration stands." });
+    await until(() => tried, "the message to be on its way to manager-1");
+    const before = (await mail(w, f.manager)).length;
+    await w.orchestrator.haltSeats({ session: "manager-1" });
+    w.host.deliver = deliver;
+    const when = whenHalted(w, f.manager);
+    w.orchestrator.resumeSeats({ session: "manager-1" });
+    await until(async () => (await mail(w, f.manager)).length === before + 2, "the notice and the kept message to arrive");
+    const [notice, kept] = (await mail(w, f.manager)).slice(before);
+    assert.equal(notice, NOTICE(when, ""));
+    assert.match(kept as string, /<seat-message from="chief-1" [^>]*>\nTell me where the migration stands\.\n<\/seat-message>/);
+    await quiesce(w);
   });
 
   it("says which agents the agent host would not stop and which turn it would not cancel; the sessions are halted all the same, and running the command again stops what was left", async () => {
@@ -330,6 +373,51 @@ describe("tropero halt, typed by the user", () => {
     await quiesce(w);
   });
 
+  it("refuses an agent whose delegation had passed the door when the halt came but had not taken its place yet: no agent is started after the halt has swept", async () => {
+    const w = await world({ models: { fake: [{ id: "model", aliases: [], thinking: [] }, { id: "deep", aliases: [], thinking: [] }] } }, { ...TOOLS, modelChoices: ["fake/deep"] });
+    const listing = hold(w, "listModels");
+    const starting = w.tool(w.lead, "delegate_agent", { agent_type: "scout", title: "Map the schema", task: busy("M", 5_000), acceptance: [DONE], model: "fake/deep" });
+    await until(listing.reached, "the delegation to be waiting for the agent host");
+    assert.deepEqual((await w.orchestrator.haltSeats({ session: "lead-1" })).nodes.map((node) => [node.handle, node.stopped]), [["lead-1", []]]);
+    listing.release();
+    const result = await starting;
+    assert.deepEqual([result.isError, steady(result.text)], [true, REFUSED("lead-1")]);
+    assert.equal(w.ledger.findSessionByHandle("scout-1"), null);
+    assert.deepEqual(await live(w), ["lead-1"]);
+    await quiesce(w);
+  });
+
+  it("opens nothing for a Chief that was halted while the session it asked for was being created: the new host session is stopped, and no session is recorded", async () => {
+    const w = await world({}, { ...TOOLS, trusted: () => true, work: { dir: project() } });
+    const chief = await open(w, "chief", project());
+    await w.say(SAID, chief);
+    const creating = hold(w, "createSession");
+    const starting = w.tool(chief, "start_coordinator", { role: "manager", directory: repo(), part: "The migration is yours." });
+    await until(creating.reached, "the Manager to be on its way to the agent host");
+    assert.deepEqual((await w.orchestrator.haltSeats({ all: true })).nodes.map((node) => node.handle).sort(), ["chief-1", "lead-1"]);
+    creating.release();
+    const result = await starting;
+    assert.deepEqual([result.isError, steady(result.text)], [true, REFUSED("chief-1")]);
+    assert.deepEqual([w.ledger.openSeats().map((seat) => seat.handle).sort(), await live(w)], [["chief-1", "lead-1"], ["chief-1", "lead-1"]]);
+    await quiesce(w);
+  });
+
+  it("does not move a session to a new host session when the user halted it while that host session was being created: the renewal is refused and the session stays where it was", async () => {
+    const f = await floor();
+    const { w } = f;
+    const creating = hold(w, "createSession");
+    const renewing = w.orchestrator.renewSeat({ session: "lead-2", note: false });
+    await until(creating.reached, "the new host session to be on its way");
+    await w.orchestrator.haltSeats({ session: "lead-2" });
+    creating.release();
+    assert.equal(await failure(renewing), 'lead-2 is halted.\nResume it first with "tropero resume lead-2", then renew it.');
+    const after = now(w, f.other);
+    assert.deepEqual([after.hostSessionId, after.generation, after.haltedAt !== null], [f.other.hostSessionId, f.other.generation, true]);
+    await until(async () => (await live(w)).length === 5, "the host session that was not used to be stopped");
+    assert.deepEqual(await live(w), ["chief-1", "implementer-1: Run the migration", "lead-1", "lead-2", "manager-1"]);
+    await quiesce(w);
+  });
+
   it("does not tell a halted supervisor about a session that is halted under it later: when both run again, the supervisor reads only that it was halted itself", async () => {
     const w = await world({}, TOOLS);
     const there = project();
@@ -342,6 +430,21 @@ describe("tropero halt, typed by the user", () => {
     await until(async () => (await mail(w, chief)).length === 1, "the Chief to read that it was halted");
     await quiesce(w);
     assert.deepEqual(await mail(w, chief), [NOTICE(when, "")]);
+  });
+
+  it("tells a supervisor that was halted after a session under it that the session runs again, when one resume takes both: the supervisor had read that it was halted", async () => {
+    const f = await floor();
+    const { w } = f;
+    await w.orchestrator.haltSeats({ session: "lead-2" });
+    await until(async () => (await mail(w, f.chief)).length === 1, "the Chief to read that lead-2 was halted");
+    w.advance(MINUTE);
+    await w.orchestrator.haltSeats({ session: "chief-1" });
+    const when = whenHalted(w, f.chief);
+    assert.deepEqual(w.orchestrator.resumeSeats({ session: "chief-1" }), { resumed: ["chief-1", "manager-1", "lead-1", "lead-2"] });
+    await until(async () => (await mail(w, f.chief)).length === 3, "the Chief to read that it was halted, then that lead-2 runs again");
+    await quiesce(w);
+    // manager-1 bị dừng cùng lúc với Chief: Chief chưa từng đọc là nó bị dừng, nên không có tin nào về nó.
+    assert.deepEqual((await mail(w, f.chief)).slice(1), [NOTICE(when, ""), "[tropero] Automated system notice. The user resumed lead-2: it runs again, and what was kept for it is being delivered."]);
   });
 
   it("is finished at the next start when tropero dies in the middle of it: every session stays halted, the agents are stopped, and each session is told once", async () => {
@@ -561,7 +664,7 @@ describe("work a Manager gave, when the user halts sessions", () => {
   const CLAIMS = { criteria: [{ id: "A1", status: "met", evidence: "Ran the login against a dead server and counted three attempts." }], gaps: "none" };
   const latest = (s: Awaited<ReturnType<typeof shop>>) => s.w.ledger.work.submissionsOf((s.w.ledger.work.assignmentNamed("lead-2") as { id: number }).id).at(-1) as SubmissionRow;
 
-  it("stands still for a halted Lead: the gate running for its submission is stopped, the submission is not examined, the Manager cannot integrate or end the work, and the worktree stays; after resume the submission is examined", async () => {
+  it("stands still for a halted Lead: the gate running for its submission is stopped, the submission is not examined, the Manager cannot integrate, end or stop the work, and the worktree stays; after resume the submission is examined", async () => {
     const marker = path.join(project(), "go");
     const s = await shop({ declare: { gates: [{ name: "slow", run: `test -f ${marker} || sleep 30` }] } });
     const lead = await s.give();
@@ -584,6 +687,7 @@ describe("work a Manager gave, when the user halts sessions", () => {
     const still = "The user halted lead-2: nothing of its work moves until the user resumes it.\nOnly the user can resume it. If its work should go on, or should end, tell the user.";
     assert.equal(await s.refused(s.manager, "integrate_branch", { staff: "lead-2", head: tip }), still);
     assert.equal(await s.refused(s.manager, "end_work", { staff: "lead-2" }), still);
+    assert.equal(await s.refused(s.manager, "stop_lead", { staff: "lead-2", reason: "The plan changed." }), still);
     assert.deepEqual([s.stateOf("lead-2"), existsSync(path.join(lead.cwd, "retry.txt")), sh(s.dir, "rev-parse", "tropero/lead-2-retry-the-login")], ["open", true, tip]);
 
     s.w.orchestrator.resumeSeats({ session: "lead-2" });
@@ -603,6 +707,78 @@ describe("work a Manager gave, when the user halts sessions", () => {
     await quiesce(s.w);
     assert.equal(s.w.ledger.findSessionByHandle("lead-2"), null);
     assert.ok(!(await s.managerInbox()).includes("<work-report "), "the report waits while the Manager is halted");
+
+    s.w.orchestrator.resumeSeats({ session: "manager-1" });
+    assert.match(await workReport(s, "not_started"), /\n(> )?the user halted manager-1 before lead-2 was opened\. Give the work again if it is still wanted/);
+    await quiesce(s.w);
+  });
+
+  it("does not move the target branch for a decision that was being carried out when the Lead was halted: the decision stands, and the branch moves once the Lead runs again", async () => {
+    const s = await shop();
+    const lead = await s.give();
+    const tip = commit(lead.cwd, "retry.txt", "three times\n");
+    await s.w.ok(lead, "submit_work", CLAIMS);
+    await until(() => latest(s).state === "waiting", "the submission to wait for the Manager");
+    const before = sh(s.dir, "rev-parse", "main");
+    // Lệnh Git đầu tiên của việc đưa vào nhánh đích (đọc lại đầu nhánh của Lead) kéo dài nửa giây: lệnh dừng tới trong quãng đó.
+    const shim = gitShim(`case "$*" in *"rev-parse --verify"*"refs/heads/tropero/lead-2-"*) touch "$SHIM/reached"; sleep 0.5;; esac`);
+    try {
+      const deciding = s.w.tool(s.manager, "integrate_branch", { staff: "lead-2", head: tip });
+      await until(() => existsSync(path.join(shim.dir, "reached")), "the integration to be under way");
+      await s.w.orchestrator.haltSeats({ session: "lead-2" });
+      const answer = await deciding;
+      assert.deepEqual(
+        [answer.isError === true, answer.text],
+        [false, "Not integrated yet: the user halted lead-2 before main was moved, and nothing of its work moves while it is halted. Your decision stands: tropero integrates it once the user resumes lead-2, and a work report tells you the outcome."],
+      );
+    } finally {
+      shim.restore();
+    }
+    s.w.advance(30 * MINUTE);
+    await s.w.orchestrator.pump();
+    await s.w.orchestrator.settled();
+    assert.deepEqual([sh(s.dir, "rev-parse", "main"), latest(s).state], [before, "integrating"]);
+
+    s.w.orchestrator.resumeSeats({ session: "lead-2" });
+    await until(() => latest(s).state === "integrated", "the submission to be integrated after the resume");
+    assert.equal(sh(s.dir, "rev-parse", "main"), tip);
+    await workReport(s, "integrated");
+    await quiesce(s.w);
+  });
+
+  it("does not report a halted Lead to its Manager as idle, however long the halt lasts; once it runs again and then sits idle, that is reported", async () => {
+    const s = await shop({ tuning: { limits: { idleReportSeconds: 600 } } });
+    await s.give();
+    const idle = async () => (await s.managerInbox()).split('event="idle"').length - 1;
+    const idleFor = async (minutes: number) => {
+      await s.w.orchestrator.pump();
+      await quiesce(s.w);
+      s.w.advance(minutes * MINUTE);
+      await s.w.orchestrator.pump();
+      await quiesce(s.w);
+    };
+    await s.w.orchestrator.haltSeats({ session: "lead-2" });
+    await idleFor(11);
+    await idleFor(11);
+    assert.equal(await idle(), 0);
+
+    s.w.orchestrator.resumeSeats({ session: "lead-2" });
+    await quiesce(s.w);
+    await idleFor(11);
+    assert.equal(await idle(), 1);
+  });
+
+  it("does not keep a Lead whose host session was being created when its Manager was halted: that host session is stopped, and the work is recorded as never started", async () => {
+    const s = await shop();
+    const creating = hold(s.w, "createSession");
+    await s.w.ok(s.manager, "delegate_work", WORK);
+    await until(creating.reached, "the Lead to be on its way to the agent host");
+    await s.w.orchestrator.haltSeats({ session: "manager-1" });
+    creating.release();
+    await until(() => s.stateOf("lead-2") === "failed", "the work to be recorded as never started");
+    await quiesce(s.w);
+    assert.equal(s.w.ledger.findSessionByHandle("lead-2"), null);
+    assert.deepEqual(await live(s.w), ["lead-1", "manager-1"]);
 
     s.w.orchestrator.resumeSeats({ session: "manager-1" });
     assert.match(await workReport(s, "not_started"), /\n(> )?the user halted manager-1 before lead-2 was opened\. Give the work again if it is still wanted/);

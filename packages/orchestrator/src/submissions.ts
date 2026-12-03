@@ -535,6 +535,9 @@ export class Submissions {
     try {
       const now = await resolveCommit(project, `refs/heads/${worktree.branch}`);
       if (this.deps.closing.aborted) return { state: "failed", reason: "tropero is stopping" };
+      // Người dừng Lead trong lúc lần nộp chờ tới lượt ghi ref hay Git đang đọc nhánh (D102): nhánh đích không đổi sau một lệnh
+      // dừng. Lần nộp ở lại `integrating`, và vòng quét làm tiếp từ đây khi Lead chạy lại. Từ đây tới lệnh ghi ref không còn quãng chờ nào.
+      if (this.halted(assignment.id)) return { state: "halted", target };
       if (now !== submission.head) {
         this.sendBack(submission, "integrating", "branch_moved", { now });
         return { state: "returned", reason: "branch_moved" };

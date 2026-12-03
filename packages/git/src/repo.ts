@@ -1,6 +1,7 @@
 import { realpath } from "node:fs/promises";
 import path from "node:path";
-import { fields, git, runGit } from "./run.ts";
+import { setTimeout as delay } from "node:timers/promises";
+import { GitError, fields, git, runGit } from "./run.ts";
 
 /**
  * Đường dẫn với mọi symlink đã được đi theo, kể cả khi phần cuối chưa tồn tại: Git ghi worktree theo đường dẫn thật, nên hai
@@ -37,9 +38,12 @@ export async function repoFacts(directory: string): Promise<RepoFacts | null> {
   return { commonDir, toplevel, prefix: prefix ?? "" };
 }
 
-/** SHA của commit mà một ref trỏ tới; `null` khi ref không có hoặc không phải commit. */
+/**
+ * SHA của commit mà một ref trỏ tới; `null` khi ref không có hoặc không phải commit (Git thoát với mã 1). Git chết vì lý do khác
+ * (thư mục không phải repo, repo hỏng) là lỗi: đọc nó thành "không có ref" là để một nhánh ở lại mà sổ cái ghi là đã xoá.
+ */
 export async function resolveCommit(repo: string, ref: string): Promise<string | null> {
-  const result = await runGit(repo, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`], { allow: [1, 128] });
+  const result = await runGit(repo, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`], { allow: [1] });
   return result.code === 0 ? result.stdout.trim() : null;
 }
 
@@ -81,7 +85,16 @@ export async function worktreeAt(repo: string, directory: string): Promise<Workt
 
 /** Mọi worktree của repo, kể cả checkout chính. */
 export async function listWorktrees(repo: string): Promise<Worktree[]> {
-  const out = (await runGit(repo, ["worktree", "list", "--porcelain", "-z"])).stdout;
+  const list = () => runGit(repo, ["worktree", "list", "--porcelain", "-z"]);
+  // Một lệnh Git khác đang gỡ một worktree của repo thì lệnh liệt kê có thể đọc phải mục đăng ký xoá dở và chết (đo trên Git
+  // 2.54: "failed to read '.git/worktrees/<tên>/locked'", một lần trong 1 500). Trạng thái đó qua trong vài mili giây: đọc lại một lần.
+  const out = (
+    await list().catch(async (error: unknown) => {
+      if (!(error instanceof GitError) || error.code !== 128) throw error;
+      await delay(50);
+      return list();
+    })
+  ).stdout;
   const found: Worktree[] = [];
   let current: Worktree | null = null;
   // Mỗi worktree là một nhóm trường, các nhóm cách nhau bằng một trường rỗng.

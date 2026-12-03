@@ -207,7 +207,7 @@ describe("a long run of Managers giving work in several projects", () => {
     assert.deepEqual((await w.host.listSessions()).map((entry) => entry.id).sort(), [w.lead, ...managers].map((seat) => (w.ledger.getSession(seat.id) as SessionRow).hostSessionId).sort(), "only the seats the user opened are left on the host");
     assert.deepEqual(w.orchestrator.inbox(), [], "nothing is left waiting for the user");
     const stats = w.orchestrator.stats();
-    const tables = ["starting", "preparingWork", "settlingWorktrees", "worktreeRetries", "submissionQueues", "submissionHolds", "gateLines", "contestsLaunching", "contestsJudging", "contestRetries"];
+    const tables = ["starting", "preparingWork", "settlingWorktrees", "removalQueues", "worktreeRetries", "submissionQueues", "submissionHolds", "gateLines", "contestsLaunching", "contestsJudging", "contestRetries"];
     assert.deepEqual(Object.fromEntries(tables.map((name) => [name, stats[name]])), Object.fromEntries(tables.map((name) => [name, 0])));
     assert.deepEqual(w.ledger.openOperations(), []);
   });

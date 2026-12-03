@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import os from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
+import { gitShim } from "./shim.ts";
 import {
   addWorktree,
   advanceBranch,
@@ -103,6 +104,27 @@ describe("every Git command tropero runs", () => {
     assert.equal(tree?.commonDir, main?.commonDir);
     assert.equal(await repoFacts(os.tmpdir()), null);
     assert.equal((await gitVersion())?.supported, true);
+  });
+});
+
+describe("reading a repository while something else is changing it", () => {
+  it("lists the worktrees again when the first listing died on a worktree that another command was removing", async () => {
+    const { repo, base, at } = repository();
+    await addWorktree(repo, { path: at("w"), branch: "tropero/w", base, reason: "tropero: lead-2" });
+    // Lỗi đo được trên Git 2.54 khi một lệnh khác đang gỡ worktree `w`; ở đây lệnh liệt kê đầu tiên chết đúng như thế.
+    const shim = gitShim(`case "$*" in *"worktree list"*) if mkdir "$SHIM/died" 2>/dev/null; then echo "fatal: failed to read '.git/worktrees/w/locked': No such file or directory" >&2; exit 128; fi;; esac`);
+    try {
+      assert.deepEqual((await listWorktrees(repo)).map((worktree) => worktree.path), [repo, at("w")]);
+      assert.ok(existsSync(path.join(shim.dir, "died")), "the first listing died");
+    } finally {
+      shim.restore();
+    }
+  });
+
+  it("answers that a ref is missing only when Git says so: where Git cannot read a repository at all, that is an error", async () => {
+    const { repo, base } = repository();
+    assert.deepEqual([await resolveCommit(repo, "main"), await resolveCommit(repo, "refs/heads/gone"), await resolveCommit(repo, `${base}^{tree}`)], [base, null, null]);
+    await assert.rejects(resolveCommit(os.tmpdir(), "refs/heads/main"), /not a git repository/);
   });
 });
 

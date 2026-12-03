@@ -70,6 +70,22 @@ describe("the workspace of a seat on the host", () => {
     assert.deepEqual([await titleOf(w, await workspaceOf(w, chief)), await titleOf(w, await workspaceOf(w, w.lead))], ["chief-1 · tmp", "lead-1 (closed)"]);
   });
 
+  it("is named although the host refuses to name the workspace of another seat: one refusal does not hold the others back", async () => {
+    const w = await world({}, TOOLS);
+    const first = await workspaceOf(w, w.lead);
+    const { renameWorkspace } = w.host;
+    w.host.renameWorkspace = async (id, title) => {
+      if (id === first) throw new Error("The host would not rename it.");
+      return renameWorkspace.call(w.host, id, title);
+    };
+    await w.orchestrator.closeSeat({ session: "lead-1" });
+    const chief = await w.orchestrator.openSeat({ role: "chief", provider: "fake/model", cwd: "/tmp", prompt: reply("READY") });
+    assert.deepEqual([await titleOf(w, first), await titleOf(w, await workspaceOf(w, chief))], ["lead-1 · tmp", "chief-1 · tmp"]);
+    // Món nợ ở lại cho vòng sau, và lần nào host từ chối cũng được báo.
+    assert.deepEqual(w.ledger.workspacesOwed().map((owed) => owed.seat.handle), ["lead-1"]);
+    assert.deepEqual([...new Set(w.errors.map(String))], ["Error: The host would not rename it."]);
+  });
+
   it("is given up, without an error at every sweep, when the host no longer knows it", async () => {
     const w = await world({}, TOOLS);
     w.ledger.noteWorkspace(w.lead.id, "ws_gone");

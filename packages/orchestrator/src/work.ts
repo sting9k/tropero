@@ -133,6 +133,12 @@ export class Work {
   private readonly settling = new Map<number, Promise<Retirement>>();
   /** Việc gỡ mà vòng quét đã mở và chưa xong, theo worktree. */
   private readonly sweeping = new Map<number, Promise<void>>();
+  /**
+   * Đuôi hàng chờ xét và gỡ worktree của từng repo. Hai lần gỡ trong một repo chạy lần lượt: việc xét worktree của một agent đọc
+   * nhánh và ref lưu của chủ nó, thứ mà lần gỡ worktree của chủ đang xoá và ghi; và hai lệnh Git cùng sửa sổ worktree đọc phải
+   * trạng thái dở của nhau. Việc tạo worktree không xếp hàng ở đây: một lần gỡ thư mục lớn mất hàng phút.
+   */
+  private readonly removals = new Map<string, Promise<void>>();
   private readonly gates: GateLine;
   private readonly submissions: Submissions;
   private readonly reports: WorkReports;
@@ -249,7 +255,7 @@ export class Work {
   /** Số mục trong các bảng trong bộ nhớ, cho số đo nội bộ. */
   get counts(): Record<string, number> {
     const { queues, holds } = this.submissions.counts;
-    return { preparingWork: this.preparing.size, settlingWorktrees: this.settling.size, worktreeRetries: this.retries.size, submissionQueues: queues, submissionHolds: holds, gateLines: this.gates.waiting, ...this.contests.counts, ...this.reports.counts };
+    return { preparingWork: this.preparing.size, settlingWorktrees: this.settling.size, removalQueues: this.removals.size, worktreeRetries: this.retries.size, submissionQueues: queues, submissionHolds: holds, gateLines: this.gates.waiting, ...this.contests.counts, ...this.reports.counts };
   }
 
   /** Còn việc đang chạy ở nền: một phân công đang được chuẩn bị, một lần nộp đang được xét hay đưa vào nhánh đích, hoặc một nhóm ứng viên đang được xét. */
@@ -399,8 +405,12 @@ export class Work {
       const intent = assignment.intentId === null ? null : this.ledger.getIntent(assignment.intentId);
       if (!intent) throw new Error("the record of what the user said is gone from the ledger");
       // Manager đã giao việc này bị người dừng trong lúc worktree được dựng (D102): không ghế nào mở ra dưới một ghế đang bị dừng.
-      const giver = this.ledger.getSession(assignment.delegatedBy);
-      if (giver && giver.closedAt === null && giver.haltedAt !== null) throw new Error(`the user halted ${giver.handle ?? giver.id} before ${assignment.handle} was opened. Give the work again if it is still wanted`);
+      // Hỏi lại trong giao dịch ghi ghế: lệnh dừng có thể tới trong lúc phiên host của Lead đang được tạo.
+      const unlessHalted = () => {
+        const giver = this.ledger.getSession(assignment.delegatedBy);
+        if (giver && giver.closedAt === null && giver.haltedAt !== null) throw new Error(`the user halted ${giver.handle ?? giver.id} before ${assignment.handle} was opened. Give the work again if it is still wanted`);
+      };
+      unlessHalted();
       await this.deps.openLead({
         handle: assignment.handle,
         provider: assignment.provider,
@@ -411,6 +421,7 @@ export class Work {
         // Người tắt việc chép lời (`intentMaxChars` bằng 0) thì lời giao không mang lời người; luật "người phải đã nói" vẫn đã được kiểm.
         prompt: assignmentBrief({ handle: assignment.handle, intent: this.limits.intentMaxChars > 0 ? this.deps.intents.viewPassed(intent) : null, work: this.view(assignment, worktree) }),
         onCommit: (row) => {
+          unlessHalted();
           this.deps.intents.seed(row.id, intent);
           this.store.readyWorktree(worktree.id, row.id);
           if (!this.store.openAssignment(id, row.id)) throw new Error(`the work of ${assignment.handle} is no longer being prepared`);
@@ -595,6 +606,8 @@ export class Work {
     const operation = "tool.stop_lead";
     const assignment = this.requireWork(caller, input.staff, operation);
     const lead = this.requireOpen(assignment, operation, "stop");
+    // Lead đã bị người dừng thì không còn gì để dừng, và tin dừng (nó cắt lượt đang chạy) sẽ cắt đúng lượt Lead đọc tin của người khi chạy lại.
+    this.requireRunning(lead, operation);
     const manager = caller.handle ?? caller.id;
     const by = input.byUser ? `The user, in place of \`${manager}\`,` : `\`${manager}\`, the Manager of this project,`;
     const reports = await this.deps.stopAgents(lead, `Stopped by ${input.byUser ? `the user, in place of ${manager}` : `${manager}, the Manager of this project`}${input.reason ? `: ${input.reason}` : "."}`, operation);
@@ -673,6 +686,20 @@ export class Work {
     return this.settling.has(worktreeId);
   }
 
+  /** Chạy một việc xét và gỡ khi mọi việc như thế đã xếp trước nó trong cùng repo đã xong. */
+  private inTurn<T>(project: string, run: () => Promise<T>): Promise<T> {
+    const result = (this.removals.get(project) ?? Promise.resolve()).then(run);
+    const tail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.removals.set(project, tail);
+    void tail.then(() => {
+      if (this.removals.get(project) === tail) this.removals.delete(project);
+    });
+    return result;
+  }
+
   /** Chạy một việc trên một worktree khi không việc nào khác đang chạy trên nó. Người gọi đã kiểm `settling` ngay trước, không `await` ở giữa. */
   private alone(id: number, run: () => Promise<Retirement>): Promise<Retirement> {
     const next = run().finally(() => this.settling.delete(id));
@@ -696,24 +723,26 @@ export class Work {
     const occupied = busy();
     if (occupied) return occupied;
     try {
-      const findings = await this.inspect(worktree);
-      // Một agent được cho làm tiếp trong lúc Git đang xét thư mục: nó lại có người ở.
-      const reoccupied = busy();
-      if (reoccupied) return reoccupied;
-      const losing = blockers(findings);
-      const waiting = this.store.openApprovalFor(REMOVE_WORKTREE, subjectOf(worktree));
-      if (losing.length === 0) {
-        // Người đã tự dọn những thứ mục chờ duyệt liệt kê: không còn gì để hỏi.
-        if (waiting) this.store.decideApproval(waiting.id, "canceled", "tropero", "nothing was left to lose");
-        return await this.remove(worktree, findings, false);
-      }
-      const body = this.describeLoss(worktree, findings, losing);
-      // Người đã duyệt đúng danh sách này rồi tropero chết trước khi gỡ: quyết định đó còn hiệu lực, không hỏi lại.
-      const last = waiting ?? this.store.latestApprovalFor(REMOVE_WORKTREE, subjectOf(worktree));
-      if (last?.state === "approved" && last.body === body) return await this.remove(worktree, findings, true);
-      const approval = this.ask(worktree, body, askedBy ?? waiting?.askedBy ?? null);
-      this.retries.set(worktree.id, { at: this.clock.now() + RECHECK_MS, why: "waiting for the user" });
-      return { state: "approval", approval: approval.id, losing };
+      return await this.inTurn(worktree.project, async () => {
+        const findings = await this.inspect(worktree);
+        // Một agent được cho làm tiếp trong lúc việc này chờ tới lượt hay Git đang xét thư mục: nó lại có người ở.
+        const reoccupied = busy();
+        if (reoccupied) return reoccupied;
+        const losing = blockers(findings);
+        const waiting = this.store.openApprovalFor(REMOVE_WORKTREE, subjectOf(worktree));
+        if (losing.length === 0) {
+          // Người đã tự dọn những thứ mục chờ duyệt liệt kê: không còn gì để hỏi.
+          if (waiting) this.store.decideApproval(waiting.id, "canceled", "tropero", "nothing was left to lose");
+          return await this.remove(worktree, findings, false);
+        }
+        const body = this.describeLoss(worktree, findings, losing);
+        // Người đã duyệt đúng danh sách này rồi tropero chết trước khi gỡ: quyết định đó còn hiệu lực, không hỏi lại.
+        const last = waiting ?? this.store.latestApprovalFor(REMOVE_WORKTREE, subjectOf(worktree));
+        if (last?.state === "approved" && last.body === body) return await this.remove(worktree, findings, true);
+        const approval = this.ask(worktree, body, askedBy ?? waiting?.askedBy ?? null);
+        this.retries.set(worktree.id, { at: this.clock.now() + RECHECK_MS, why: "waiting for the user" });
+        return { state: "approval", approval: approval.id, losing };
+      });
     } catch (error) {
       return later({ state: "failed", reason: messageOf(error) }, messageOf(error));
     }

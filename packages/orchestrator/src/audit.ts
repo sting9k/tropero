@@ -417,7 +417,7 @@ export function renderAudit(report: AuditReport): string {
     if (report.mail.length > 0) {
       sections.push([
         "# Messages with other sessions",
-        ...report.mail.map((mail) => `- ${stamp(mail.at)} ${mail.from} to ${mail.to} (${mail.read ? "read" : mail.lost ? `never read: ${mail.to} was closed first` : "not read yet"}):\n${quoted(mail.text)}`),
+        ...report.mail.map((mail) => `- ${stamp(mail.at)} ${mail.from} to ${mail.to} (${mail.read ? "read" : mail.lost ? `no sign that it was read: ${mail.to} was closed first` : "not read yet"}):\n${quoted(mail.text)}`),
       ]);
     }
   }

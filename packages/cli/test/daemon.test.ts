@@ -157,7 +157,7 @@ describe("tropero daemon", () => {
       assert.equal(textOf(await lead.callTool({ name: "message_supervisor", arguments: { message: "The user wants the API\nfrozen until Friday." } })), "Sent to manager-1, the Manager of your project.");
       await lead.close();
       assert.equal((await s.cli("close")).err, "error: close needs a Lead, a Manager or a Chief, for example: tropero close lead-1");
-      assert.match((await s.cli("close", "manager-1")).out, /^manager-1 is closed, and its session fake_2 is stopped\.\nlead-1 now answers to chief-1\.\n1 message from other sessions had not reached it:\n {2}lead-1, \ds ago: The user wants the API frozen until Friday\.\ntropero is telling lead-1 that manager-1 did not read it\.$/);
+      assert.match((await s.cli("close", "manager-1")).out, /^manager-1 is closed, and its session fake_2 is stopped\.\nlead-1 now answers to chief-1\.\n1 message from other sessions had not reached it:\n {2}lead-1, \ds ago: The user wants the API frozen until Friday\.\ntropero is telling lead-1 to treat it as unread\.$/);
       assert.ok(s.log.includes("manager manager-1 closed (fake_2 stopped; 0 result(s) and 1 message(s) had not reached it)"));
       assert.match((await s.cli("manager", "--provider", "fake/model", "--cwd", s.home)).out, /^manager-3 is ready /);
     } finally {

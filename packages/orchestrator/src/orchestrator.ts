@@ -81,7 +81,7 @@ import { canonicalPath } from "@tropero/git";
 import { Asks } from "./asks.ts";
 import { PREPARE_KIND, Preparations, describePreparationRequest, planPreparation } from "./prepare.ts";
 import { Requests } from "./requests.ts";
-import { Halts, STOP_KIND, StopRequests, describeStopRequest, scopeOf, type HaltScope, type StopPayload } from "./halts.ts";
+import { HALT_NOTICE_KIND, Halts, STOP_KIND, StopRequests, describeStopRequest, scopeOf, type HaltScope, type StopPayload } from "./halts.ts";
 import { DayBudget } from "./day-budget.ts";
 import { Environment, describeEnvironment } from "./environment.ts";
 import { rowOf, toolNames, type Condition } from "./roles.ts";
@@ -327,7 +327,7 @@ export class Orchestrator implements ToolSurface {
     this.host = options.host;
     this.ledger = options.ledger;
     this.outbox = options.outbox;
-    this.outbox.holdWhile((recipient) => this.heldWhy(recipient));
+    this.outbox.holdWhile((recipient, message) => this.heldWhy(recipient, message));
     this.clock = options.clock ?? systemClock;
     this.limits = { ...DEFAULT_LIMITS, ...options.limits };
     this.outbox.capDeliveries(this.limits.deliveryMaxAttempts);
@@ -730,6 +730,7 @@ export class Orchestrator implements ToolSurface {
     // Lời của người được chép sau mọi phép kiểm khác (như D70): không có lời nào thì không có gì để một ghế mới phục vụ.
     const intent = await this.intents.capture(caller, null, null, { always: true });
     if (!intent) throw refuse("The user has not asked you for anything yet. A session is opened only to carry out something the user asked for.", "Wait until the user tells you what they want.");
+    this.requireStanding(caller, operation);
     const now = held();
     if (now) return now;
     room();
@@ -747,6 +748,8 @@ export class Orchestrator implements ToolSurface {
         recovery: "discard",
         prompt: (handle) => coordinatorBrief({ handle, role, chief, root: projectRoot(project), intent: shown, part: input.part }),
         onCommit: (row) => {
+          // Phiên host của ghế đã được tạo, nhưng Chief vừa bị dừng hay bị đóng: ghế không được ghi, và phiên host đó bị dừng.
+          this.requireStanding(caller, operation);
           this.intents.seed(row.id, intent);
           this.ledger.noteOrigin(row.id, caller.id, input.part.trim());
         },
@@ -811,15 +814,21 @@ export class Orchestrator implements ToolSurface {
         const live = await this.host.getSession(seat.hostSessionId);
         this.ledger.noteWorkspace(seat.id, live?.workspaceId ?? null);
       }
+      // Một workspace mà host không chịu đặt tên không giữ chân các workspace sau nó: món nợ của nó ở lại, lỗi đầu tiên được báo sau cùng.
+      const failures: unknown[] = [];
       for (const { seat, workspaceId } of this.ledger.workspacesOwed()) {
         try {
           await this.host.renameWorkspace(workspaceId, workspaceTitle(seat));
         } catch (error) {
-          if (!isTroperoError(error) || error.category !== "target_not_found") throw error;
+          if (!isTroperoError(error) || error.category !== "target_not_found") {
+            failures.push(error);
+            continue;
+          }
         }
         // Ghế đóng trong lúc chờ host thì cái tên vừa đặt đã cũ: món nợ ở lại cho vòng sau.
         if ((this.ledger.getSession(seat.id)?.closedAt === null) === (seat.closedAt === null)) this.ledger.settleWorkspace(seat.id, workspaceId);
       }
+      if (failures.length > 0) throw failures[0];
     } finally {
       this.naming = false;
     }
@@ -906,8 +915,12 @@ export class Orchestrator implements ToolSurface {
     const root = this.requireSeat(input.session, operation);
     const handle = root.handle ?? root.id;
     if (this.renewing.has(root.id)) throw new TroperoError({ category: "agent_busy", operation, message: `${handle} is already being renewed.`, nextAction: "Wait for that renewal to finish." });
-    // Phiên mới sẽ mở một lượt để đọc bản bàn giao: trong một ghế bị dừng không gì được chạy (D102).
-    if (root.haltedAt !== null) throw new TroperoError({ category: "invalid_request", operation, message: `${handle} is halted.`, nextAction: `Resume it first with "tropero resume ${handle}", then renew it.` });
+    // Phiên mới sẽ mở một lượt để đọc bản bàn giao: trong một ghế bị dừng không gì được chạy (D102). Hỏi lại trong giao dịch chuyển
+    // phiên: người có thể dừng ghế trong lúc phiên cũ viết ghi chú bàn giao hay phiên host mới đang được tạo.
+    const halted = () =>
+      this.ledger.getSession(root.id)?.haltedAt != null ? new TroperoError({ category: "invalid_request", operation, message: `${handle} is halted.`, nextAction: `Resume it first with "tropero resume ${handle}", then renew it.` }) : null;
+    const refusal = halted();
+    if (refusal) throw refusal;
     const setup = this.seatSetup(root.role, root.provider, root.cwd, root.project, input.mode ?? root.mode ?? DEFAULT_MODE[root.role], operation, root.kind === "managed");
 
     // Từ đây hộp thư đi giữ tin của phiên này (xem constructor): tin giao lúc này sẽ tới phiên host sắp bị dừng.
@@ -953,6 +966,7 @@ export class Orchestrator implements ToolSurface {
           mode: setup.mode,
           definitionHash: setup.definitionHash,
           tokenHash: token ? this.ledger.tokenHash(token) : null,
+          refusal: halted,
           onMove: (live) => {
             this.intents.seal(root.id);
             this.ledger.noteWorkspace(root.id, live.workspaceId);
@@ -1122,7 +1136,9 @@ export class Orchestrator implements ToolSurface {
     const definition = this.resolveDefinition(caller, input.agentType, operation);
     const plan = await this.models.plan(caller, definition, input, operation);
     const terms = candidates === null ? null : await this.work.contests.terms(caller, candidates, operation);
-    // Từ đây tới lúc giữ chỗ không có lần `await` nào: sức chứa và làn được xét rồi giữ trong cùng một nhịp.
+    // Từ đây tới lúc giữ chỗ không có lần `await` nào: sức chứa và làn được xét rồi giữ trong cùng một nhịp. Mốc dừng cũng thế
+    // (D102): lệnh dừng chờ mọi agent đã giữ chỗ rồi dừng chúng, nên agent giữ chỗ sau mốc là agent không ai dừng.
+    this.requireStanding(caller, operation);
     this.requireSettledHost(caller, operation);
     const count = candidates ?? 1;
     this.requireCapacity(caller, own, operation, count);
@@ -2524,11 +2540,13 @@ export class Orchestrator implements ToolSurface {
 
   /**
    * Vì sao tin của một người nhận phải nằm yên lúc này, hoặc `null` (D55, D62). Hộp thư đi hỏi trước mỗi lần gửi và mỗi lần xét biên nhận;
-   * `dispatch` hỏi trước khi gom một lô mới.
+   * `dispatch` hỏi trước khi gom một lô mới (`message` là `null`).
    */
-  private heldWhy(recipient: SessionRow): string | null {
+  private heldWhy(recipient: SessionRow, message: { kind: string } | null = null): string | null {
     // Ghế bị người dừng, hoặc agent của một ghế như vậy (D102): mọi thứ gửi nó nằm yên tới khi người cho chạy lại.
     if (this.halts.haltOf(recipient)) return "the user halted the recipient";
+    // Ghế vừa chạy lại đọc trước hết rằng nó đã bị dừng: tin đó đi trước mọi thứ đang chờ nó, kể cả thứ có từ trước lúc dừng.
+    if (message?.kind !== HALT_NOTICE_KIND && this.ledger.unconfirmedMessages(recipient.id).some((waiting) => waiting.kind === HALT_NOTICE_KIND)) return "the recipient reads first that it was halted";
     // Tin gửi lúc này tới phiên host sắp bị dừng.
     if (this.renewing.has(recipient.id)) return "recipient is moving to a new host session";
     if (this.roots.awaitsMending(recipient)) return "the turn of the recipient was cut short and has not been looked at yet";
@@ -3413,6 +3431,15 @@ export class Orchestrator implements ToolSurface {
       throw refuse("You have already reported on your task, so you cannot start more work for it.", "End your turn now. If more work is needed, your owner will give it to you.");
     }
     return own;
+  }
+
+  /**
+   * Phiên gọi còn mở và cây của nó không bị người dừng (D102), đọc lại từ sổ cái. Cửa nhận lời gọi tool đã hỏi một lần; hỏi lại
+   * sau mỗi quãng chờ đứng trước một thứ sắp được mở, và trong chính giao dịch ghi một ghế mới: lệnh dừng chỉ thấy thứ đã ghi.
+   */
+  private requireStanding(caller: SessionRow, operation: string): void {
+    const halted = this.halts.refusal(this.requireCaller(caller.id, operation), operation);
+    if (halted) throw halted;
   }
 
   /**

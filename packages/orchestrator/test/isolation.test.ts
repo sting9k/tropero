@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import type { HostSession } from "@tropero/host";
 import type { SessionRow } from "@tropero/ledger";
+import { gitShim } from "../../git/test/shim.ts";
 import { DONE, KEPT, MINUTE, TOOLS, WORK, busy, commit, project, quiesce, reply, repo, sh, shop, until, world, type Tuning } from "./world.ts";
 
 const ISOLATED = { isolation: "worktree" };
@@ -278,6 +279,29 @@ describe("the worktree of an agent that has finished", () => {
     assert.deepEqual([s.w.ledger.getSession(agent.id)?.closedAt, existsSync(path.join(agent.cwd, "new-work.ts"))], [null, true]);
   });
 
+  it("is removed one at a time in one repository: a Lead's worktree and its agent's are never being removed at the same moment, and both go", async () => {
+    const s = await shop();
+    const lead = await s.give();
+    const agent = await s.w.delegate("implementer", "Retry", busy("OK", TURN_MS), ISOLATED, lead);
+    commit(agent.cwd, "src/retry.ts", "export const retries = 3;\n");
+    await s.w.report(agent, "Done.");
+    await until(() => s.w.ledger.getSession(agent.id)?.closedAt !== null, "the agent to be closed", 3 * TURN_MS);
+    sh(lead.cwd, "merge", "-q", "--ff-only", "tropero/implementer-1");
+    // Mỗi lệnh gỡ kéo dài thêm 0,3 giây, và ghi lại nếu nó bắt đầu khi một lệnh gỡ khác còn chạy.
+    const shim = gitShim(`case "$*" in *"worktree remove"*) mkdir "$SHIM/removing" 2>/dev/null || touch "$SHIM/overlap"; touch "$SHIM/ran"; sleep 0.3; "$REAL" "$@"; code=$?; rmdir "$SHIM/removing" 2>/dev/null; exit $code;; esac`);
+    try {
+      // Đóng ghế của Lead mở một vòng quét, và vòng quét gỡ worktree của agent trong lúc `end_work` gỡ worktree của Lead.
+      await s.w.ok(s.manager, "end_work", { staff: "lead-2" });
+      await s.w.orchestrator.pump();
+      await s.w.orchestrator.settled();
+      assert.deepEqual([existsSync(path.join(shim.dir, "ran")), existsSync(path.join(shim.dir, "overlap"))], [true, false]);
+      assert.deepEqual([existsSync(agent.cwd), existsSync(lead.cwd), s.w.orchestrator.inbox(), s.branches()], [false, false, [], [KEPT]]);
+    } finally {
+      shim.restore();
+    }
+    await quiesce(s.w);
+  });
+
   it("of a Lead that carries work is judged by what the user declared and by where its commits went, also once that Lead's own branch is gone", async () => {
     const s = await shop({ declare: { worktree: { rebuildable: ["node_modules/"] } } });
     const lead = await s.give();
@@ -291,7 +315,8 @@ describe("the worktree of an agent that has finished", () => {
     await until(() => s.w.ledger.getSession(agent.id)?.closedAt !== null, "the agent to be closed", 3 * TURN_MS);
     sh(lead.cwd, "merge", "-q", "--ff-only", "tropero/implementer-1");
 
-    // Việc kết thúc trước khi vòng quét kịp gỡ worktree của agent: nhánh của Lead đi trước, commit của nó nằm ở ref lưu.
+    // Việc kết thúc khi worktree của agent chưa được gỡ: hai lần gỡ chạy lần lượt, và lần nào đi trước thì commit của agent cũng
+    // nằm ở ref lưu của Lead, không ở một ref riêng.
     await s.w.ok(s.manager, "end_work", { staff: "lead-2" });
     await s.w.orchestrator.pump();
     await s.w.orchestrator.settled();

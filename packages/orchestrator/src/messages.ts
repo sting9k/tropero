@@ -621,7 +621,10 @@ export function staffResumedMessage(input: { staff: string[]; below: number }): 
 /** Số ký tự đầu của một thư được nhắc lại, trên một dòng: đủ để ghế gửi nhận ra thư nào. */
 const MAIL_HEAD_CHARS = 120;
 
-/** Tin cho một ghế đã gửi thư mà ghế nhận bị đóng trước khi đọc (D108): nó không được chờ một câu trả lời sẽ không tới. */
+/**
+ * Tin cho một ghế đã gửi thư mà ghế nhận bị đóng khi thư chưa có biên nhận (D108): nó không được chờ một câu trả lời sẽ không tới.
+ * Thư có thể đã tới host ngay trước lúc ghế đóng, nên tin không nói chắc rằng không ai đọc: nó nói tropero không có dấu hiệu nào.
+ */
 export function mailLostMessage(input: { to: string; mail: Array<{ sentMs: number; body: string }> }): string {
   const many = input.mail.length > 1;
   const head = (body: string) => {
@@ -629,9 +632,9 @@ export function mailLostMessage(input: { to: string; mail: Array<{ sentMs: numbe
     return quoteAgentText(line.length > MAIL_HEAD_CHARS ? `${line.slice(0, MAIL_HEAD_CHARS)}…` : line);
   };
   return [
-    `${SYSTEM_PREFIX} Automated system notice. ${input.to} was closed before it read ${many ? `${input.mail.length} messages` : "a message"} you sent it:`,
+    `${SYSTEM_PREFIX} Automated system notice. ${input.to} was closed, and tropero has no sign that it read ${many ? `${input.mail.length} messages` : "a message"} you sent it:`,
     ...input.mail.map((mail) => `- sent ${describeAge(mail.sentMs)} ago: "${head(mail.body)}"`),
-    `No session read ${many ? "them" : "it"}, and tropero passes ${many ? "them" : "it"} on to no one: ${many ? "they were" : "it was"} written for ${input.to}. Do not wait for an answer. If what you wrote still matters, write it to the session that should know it now, or tell the user.`,
+    `Treat ${many ? "them" : "it"} as unread. tropero passes ${many ? "them" : "it"} on to no one: ${many ? "they were" : "it was"} written for ${input.to}. Do not wait for an answer. If what you wrote still matters, write it to the session that should know it now, or tell the user.`,
   ].join("\n");
 }
 

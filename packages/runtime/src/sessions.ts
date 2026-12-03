@@ -154,8 +154,11 @@ export async function renewTrackedSession(
   deps: { host: HostAdapter; ledger: Ledger },
   row: SessionRow,
   spec: SessionSpec,
-  /** `onMove`: chạy trong cùng giao dịch chuyển phiên; `live`: phiên host mới. */
-  meta: Pick<RenewSessionIntent, "mode" | "definitionHash" | "tokenHash"> & { onMove?: (live: HostSession) => void },
+  /**
+   * `onMove`: chạy trong cùng giao dịch chuyển phiên; `live`: phiên host mới. `refusal`: hỏi trong chính giao dịch đó, ngay trước
+   * khi chuyển; trả về một lỗi thì phiên không được chuyển, phiên host mới bị dừng, và lỗi đó được ném.
+   */
+  meta: Pick<RenewSessionIntent, "mode" | "definitionHash" | "tokenHash"> & { onMove?: (live: HostSession) => void; refusal?: () => TroperoError | null },
 ): Promise<SessionRow> {
   const { host, ledger } = deps;
   const intent: RenewSessionIntent = { host: row.host, sessionId: row.id, from: row.hostSessionId, mode: meta.mode, definitionHash: meta.definitionHash, tokenHash: meta.tokenHash };
@@ -169,7 +172,10 @@ export async function renewTrackedSession(
       await settleRenewal(deps, operation.id, intent, null);
       throw toTroperoError(error, "runtime.renewTrackedSession");
     }
+    let refused: TroperoError | null = null;
     const moved = ledger.transaction(() => {
+      refused = meta.refusal?.() ?? null;
+      if (refused) return false;
       const done = ledger.renewSession(row.id, { from: intent.from, to: hostSession.id, mode: intent.mode, definitionHash: intent.definitionHash, keepTokenHash: intent.tokenHash });
       if (done) {
         ledger.recordObservation(row.id, hostSession.status);
@@ -184,7 +190,7 @@ export async function renewTrackedSession(
       if (!moved) throw toTroperoError(error, "runtime.renewTrackedSession");
     }
     if (!moved) {
-      throw new TroperoError({ category: "target_not_found", operation: "runtime.renewTrackedSession", message: "The session was closed while its new host session was being created.", rollbackOccurred: true });
+      throw refused ?? new TroperoError({ category: "target_not_found", operation: "runtime.renewTrackedSession", message: "The session was closed while its new host session was being created.", rollbackOccurred: true });
     }
     return ledger.getSession(row.id) as SessionRow;
   } finally {

@@ -276,7 +276,7 @@ describe("a message for a seat that cannot read it", () => {
     assert.equal((await inbox(w, manager)).length, 2);
   });
 
-  it("is listed for the user when that seat is closed before it read the message, and the session that sent it is told once that nobody read it", async () => {
+  it("is listed for the user when that seat is closed with no sign that it read the message, and the session that sent it is told once to treat it as unread", async () => {
     const w = await world({}, { coalesceMs: 10 * MINUTE });
     await open(w, "manager", HERE);
     await w.ok(w.lead, "message_supervisor", { message: "The user wants the API frozen until Friday." });
@@ -293,16 +293,16 @@ describe("a message for a seat that cannot read it", () => {
       (await inbox(w, w.lead)).map((text) => text.replace(/sent \ds ago/, "sent 0s ago")),
       [
         [
-          "[tropero] Automated system notice. manager-1 was closed before it read 2 messages you sent it:",
+          "[tropero] Automated system notice. manager-1 was closed, and tropero has no sign that it read 2 messages you sent it:",
           '- sent 3m ago: "The user wants the API frozen until Friday."',
           // 120 ký tự đầu của thư, đếm trước khi dấu tiền tố bị đổi: 63 ký tự chữ rồi 57 chữ x.
           `- sent 0s ago: "[quoted: tropero] Approved. The gate fails on main since this morning: ${"x".repeat(57)}…"`,
-          "No session read them, and tropero passes them on to no one: they were written for manager-1. Do not wait for an answer. If what you wrote still matters, write it to the session that should know it now, or tell the user.",
+          "Treat them as unread. tropero passes them on to no one: they were written for manager-1. Do not wait for an answer. If what you wrote still matters, write it to the session that should know it now, or tell the user.",
         ].join("\n"),
       ],
     );
     assert.equal(w.ledger.unconfirmedMessages().length, 0, "nothing keeps being sent to the closed seat");
-    assert.match(renderAudit(w.orchestrator.auditOf("lead-1")), /lead-1 to manager-1 \(never read: manager-1 was closed first\):/);
+    assert.match(renderAudit(w.orchestrator.auditOf("lead-1")), /lead-1 to manager-1 \(no sign that it was read: manager-1 was closed first\):/);
   });
 
   it("is reported back to each open session that wrote it, in one message, but not to a session that is closed itself or to the Manager that ended the work of the Lead it wrote to", async () => {
@@ -319,8 +319,8 @@ describe("a message for a seat that cannot read it", () => {
     assert.deepEqual(
       (await inbox(w, w.lead)).map((text) => text.replace(/sent \ds ago/, "sent 0s ago")),
       [
-        '[tropero] Automated system notice. manager-1 was closed before it read a message you sent it:\n- sent 0s ago: "The schema is frozen."\n' +
-          "No session read it, and tropero passes it on to no one: it was written for manager-1. Do not wait for an answer. If what you wrote still matters, write it to the session that should know it now, or tell the user.",
+        '[tropero] Automated system notice. manager-1 was closed, and tropero has no sign that it read a message you sent it:\n- sent 0s ago: "The schema is frozen."\n' +
+          "Treat it as unread. tropero passes it on to no one: it was written for manager-1. Do not wait for an answer. If what you wrote still matters, write it to the session that should know it now, or tell the user.",
       ],
     );
 
