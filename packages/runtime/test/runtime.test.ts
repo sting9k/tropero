@@ -494,3 +494,52 @@ describe("outbox", () => {
     assert.equal(ledger.getMessage(id)?.state, "failed");
   });
 });
+
+describe("a queued message that no delivery ever gets a receipt for", () => {
+  it("is sent the allowed number of times, is given its last grace period, and then fails", async () => {
+    let now = 1_000_000;
+    const clock: Clock = { now: () => now };
+    const { host, ledger, runtime, deps, spec } = await setup({}, { clock, resendGraceMs: 1_000 });
+    runtime.outbox.capDeliveries(3);
+    const lead = await createTrackedSession(deps, spec, { role: "lead" });
+    // Host nhận tin rồi làm rơi: phiên vẫn rảnh, và không lượt nào đọc tin.
+    host.deliver = async () => ({ accepted: true });
+    const id = await runtime.outbox.send({ recipientId: lead.id, kind: "result", body: reply("LOST"), behavior: "queue" });
+
+    now += 1_001;
+    assert.deepEqual((await runtime.outbox.flush()).resent, [id]);
+    now += 2_001;
+    assert.deepEqual((await runtime.outbox.flush()).resent, [id]);
+    now += 3_999;
+    assert.deepEqual((await runtime.outbox.flush()).failed, [], "the third delivery still has its grace period");
+    now += 2;
+    assert.deepEqual((await runtime.outbox.flush()).failed, [{ id, reason: "no receipt after 3 deliveries" }]);
+    assert.deepEqual([ledger.getMessage(id)?.state, ledger.getMessage(id)?.attempts], ["failed", 3]);
+    assert.deepEqual((await runtime.outbox.flush()).resent, [], "a failed message is not sent again");
+  });
+});
+
+describe("a delivery that fails after it may have reached the host", () => {
+  it("is tried again only after the grace period, and counts towards the allowed deliveries", async () => {
+    let now = 1_000_000;
+    const clock: Clock = { now: () => now };
+    const { host, runtime, deps, spec } = await setup({}, { clock, resendGraceMs: 1_000 });
+    runtime.outbox.capDeliveries(2);
+    const lead = await createTrackedSession(deps, spec, { role: "lead" });
+    let calls = 0;
+    host.deliver = async () => {
+      calls++;
+      throw new TroperoError({ category: "host_unavailable", operation: "host.deliver", message: "The host answered too late." });
+    };
+    const id = await runtime.outbox.send({ recipientId: lead.id, kind: "result", body: reply("LATE"), behavior: "queue" });
+
+    assert.deepEqual((await runtime.outbox.flush()).deferred, [{ id, reason: "the last delivery failed (The host answered too late.); waiting before the next one" }]);
+    assert.equal(calls, 1, "a failing host is not asked again at once");
+    now += 1_001;
+    await runtime.outbox.flush();
+    assert.equal(calls, 2);
+    now += 2_001;
+    assert.deepEqual((await runtime.outbox.flush()).failed, [{ id, reason: "no receipt after 2 deliveries" }]);
+    assert.equal(calls, 2);
+  });
+});

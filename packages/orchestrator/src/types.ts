@@ -109,6 +109,8 @@ export interface OrchestratorLimits {
   compactionMinTokens: number;
   /** Lúc đổi phiên của một Lead (D50): chờ phiên cũ viết ghi chú bàn giao tối đa chừng này, rồi đổi phiên mà không có ghi chú. */
   renewNoteWaitMs: number;
+  /** Một tin được gửi tối đa chừng này lần; không lần nào có biên nhận thì người nhận bị coi là không giao được (D62). */
+  deliveryMaxAttempts: number;
   /**
    * Thời gian hoạt động của một nhiệm vụ được cộng theo từng vòng xử lý, mỗi lần tối đa chừng này. Một quãng dài hơn
    * giữa hai vòng nghĩa là máy đã ngủ hoặc tropero đã tắt, không phải agent đã làm việc suốt quãng đó.
@@ -352,6 +354,7 @@ export const DEFAULT_LIMITS: OrchestratorLimits = {
   retireContextTokens: 150_000,
   compactionMinTokens: 30_000,
   renewNoteWaitMs: 2 * 60_000,
+  deliveryMaxAttempts: 5,
   activeStepMaxMs: 5 * 60_000,
 };
 export const DEFAULT_HEALTH_EVERY_MS = 5 * 60_000;

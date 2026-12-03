@@ -190,3 +190,57 @@ describe("a lead with messages waiting when its turn or its session is lost", ()
     assert.deepEqual(w.ledger.check(), []);
   });
 });
+
+describe("a lead that shows no sign of receiving messages", () => {
+  /** Phiên host của Lead nhận tin rồi làm rơi; `restore()` cho nó nhận lại như thường. */
+  function deaf(w: World): () => void {
+    const deliver = w.host.deliver.bind(w.host);
+    const id = w.lead.hostSessionId;
+    w.host.deliver = async (to, delivery) => (to === id ? { accepted: true } : deliver(to, delivery));
+    return () => void (w.host.deliver = deliver);
+  }
+  /** Scout báo cáo cho một Lead không nhận tin, tới khi tropero thôi gửi và báo cho người. */
+  async function givenUp(w: World): Promise<void> {
+    const scout = await w.delegate("scout", "Map the module", reply("MAPPED"));
+    await w.report(scout, "RESULT-ONE body.");
+    await until(async () => {
+      await w.orchestrator.pump({ full: true });
+      return advice(w).length > 0;
+    }, "the user to be told");
+  }
+  const batches = (w: World) => w.ledger.messagesTo(w.lead.id, "updates", 0).map((message) => [message.state, message.attempts, message.lastError]);
+
+  it("is reported to the user after the allowed deliveries, keeps what its agents report, and is given it once it completes a turn", async () => {
+    const w = await world({}, { ...TOOLS, limits: { deliveryMaxAttempts: 2 } });
+    const restore = deaf(w);
+    await givenUp(w);
+
+    assert.deepEqual(advice(w).map((item) => [item.subject, item.what, item.next]), [["undeliverable", "lead-1 shows no sign of receiving messages", ["tropero renew lead-1"]]]);
+    assert.equal(w.ledger.undeliveredResults(w.lead.id).length, 1, "the result is kept, not lost with the message");
+    await quiesce(w);
+    await quiesce(w);
+    assert.deepEqual(batches(w), [["failed", 2, "no receipt after 2 deliveries"]], "nothing more is sent while the lead is unreachable");
+
+    // Người gõ một câu vào phiên của Lead và lượt đó chạy xong: phiên vẫn sống.
+    restore();
+    await w.say("Are you there?");
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the kept result to reach the lead");
+    await quiesce(w);
+    assert.deepEqual(advice(w), []);
+    assert.equal(await w.deliveries("scout-1"), 1);
+  });
+
+  it("has what was kept delivered to the session that replaces it", async () => {
+    const w = await world({}, { ...TOOLS, limits: { deliveryMaxAttempts: 2, renewNoteWaitMs: 300 } });
+    deaf(w);
+    await givenUp(w);
+
+    await w.orchestrator.renewLead({ session: "lead-1" });
+    const received = async () =>
+      (await w.host.readTranscript(leadNow(w).hostSessionId, { limit: 200 })).filter((entry) => entry.role === "user" && entry.text.includes("RESULT-ONE body.")).length;
+    await until(async () => (await received()) === 1, "the kept result to reach the new session");
+    await quiesce(w);
+    assert.deepEqual(advice(w), []);
+    assert.equal(await received(), 1);
+  });
+});

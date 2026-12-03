@@ -439,3 +439,34 @@ describe("ledger", () => {
     }
   });
 });
+
+describe("a message that fails", () => {
+  it("gives back the results and notes it carried while its recipient is open, and keeps them once the recipient is closed", () => {
+    const ledger = Ledger.open(":memory:");
+    const owner = ledger.insertSession(lead(1));
+    const agent = ledger.insertSession({ ...lead(2), role: "agent" });
+    const request = ledger.insertRequest({ kind: "task", ownerId: owner.id, targetId: agent.id, title: "Task", body: "do it" });
+    const note = ledger.insertNotice({ kind: "note", sessionId: agent.id, ownerId: owner.id, requestId: request.id, body: "The schema changed." });
+    const result = ledger.recordResult({ requestId: request.id, status: "completed", body: "done" });
+    assert.ok(result);
+    const carry = () => {
+      const message = ledger.enqueueMessage({ recipientId: owner.id, kind: "updates", body: "one note, one result", behavior: "queue" });
+      ledger.assignNotices([note.id], message.id);
+      ledger.assignResults([result.id], message.id);
+      return message;
+    };
+
+    const first = carry();
+    ledger.failMessage(first.id, "no receipt after 5 deliveries");
+    assert.deepEqual(ledger.undeliveredResults(owner.id).map((row) => row.id), [result.id]);
+    assert.deepEqual(ledger.undeliveredNotices(owner.id).map((row) => row.id), [note.id]);
+
+    // Người nhận đã đóng: không còn ai để giao lại.
+    const second = carry();
+    ledger.closeSession(owner.id);
+    ledger.failMessage(second.id, "recipient is closed");
+    assert.deepEqual(ledger.undeliveredResults(owner.id), []);
+    assert.deepEqual(ledger.undeliveredNotices(owner.id), []);
+    assert.deepEqual(ledger.check(), []);
+  });
+});

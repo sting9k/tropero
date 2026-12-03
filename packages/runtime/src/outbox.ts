@@ -35,6 +35,8 @@ type RecipientView = { session: HostSession | null; transcript: TranscriptEntry[
  * 2. Mỗi lần gửi dùng id mới phía host: `msg_1.1`, `msg_1.2`… Sau restart, id cũ bị host bỏ qua.
  * 3. Chỉ gửi lại khi người nhận không còn chạy lượt nào và đã hết thời gian ân hạn.
  *    Ân hạn gấp đôi sau mỗi lần gửi, tối đa 10 phút, để một người nhận hỏng không bị dội tin liên tục.
+ * 4. Số lần gửi có trần (D62): gửi đủ `maxDeliveries` lần mà không lần nào có biên nhận thì tin hỏng.
+ *    Lần chưa rời tiến trình (mất kết nối), lúc chờ sau một lượt và lúc bị giữ không tính.
  */
 const MAX_RESEND_GRACE_MS = 10 * 60_000;
 
@@ -48,6 +50,7 @@ export class Outbox {
   private readonly resendGraceMs: number;
   private readonly confirmGraceMs: number;
   private heldWhy: (recipient: SessionRow) => string | null = () => null;
+  private maxDeliveries = 5;
 
   constructor(deps: OutboxDeps) {
     this.host = deps.host;
@@ -68,6 +71,11 @@ export class Outbox {
     this.heldWhy = why;
   }
 
+  /** Đặt trần số lần gửi một tin `queue` (D62). */
+  capDeliveries(max: number): void {
+    this.maxDeliveries = max;
+  }
+
   /** Ghi tin vào sổ cái rồi thử gửi ngay. Lỗi gửi không ném ra; tin chờ `flush`. */
   async send(input: NewMessage): Promise<MessageId> {
     const row = this.ledger.enqueueMessage(input);
@@ -75,10 +83,13 @@ export class Outbox {
     return row.id;
   }
 
-  /** Gửi lần đầu một tin đã được ghi sẵn vào sổ cái. Tin đã từng gửi thì bỏ qua; việc gửi lại thuộc về `flush`. */
-  async deliverPending(id: MessageId): Promise<void> {
+  /**
+   * Gửi lần đầu một tin đã được ghi sẵn vào sổ cái. Tin đã từng gửi thì bỏ qua; việc gửi lại thuộc về `flush`.
+   * `"failed"`: host từ chối hẳn tin này, và nó đã bị đánh hỏng.
+   */
+  async deliverPending(id: MessageId): Promise<"sent" | "deferred" | "failed" | null> {
     const row = this.ledger.getMessage(id);
-    if (row && row.state === "pending" && row.attempts === 0) await this.attempt(row);
+    return row && row.state === "pending" && row.attempts === 0 ? this.attempt(row) : null;
   }
 
   /** Xác nhận tin đã có biên nhận, gửi lại tin đã mất. Chỉ tin `queue` được tự gửi lại. */
@@ -139,16 +150,18 @@ export class Outbox {
           this.fail(message, `${message.behavior} could not be confirmed; not resending`, report);
           continue;
         }
-        if (message.state === "sent") {
-          if (view.session.status === "running" || view.session.status === "initializing") {
-            report.deferred.push({ id: message.id, reason: "waiting behind the recipient's current turn" });
-            continue;
-          }
-          const grace = Math.min(this.resendGraceMs * 2 ** Math.max(0, message.attempts - 1), MAX_RESEND_GRACE_MS);
-          if (this.clock.now() - (message.lastAttemptAt ?? 0) < grace) {
-            report.deferred.push({ id: message.id, reason: "sent recently; still within the resend grace period" });
-            continue;
-          }
+        const sent = message.state === "sent";
+        if (sent && (view.session.status === "running" || view.session.status === "initializing")) {
+          report.deferred.push({ id: message.id, reason: "waiting behind the recipient's current turn" });
+          continue;
+        }
+        // Lần gửi lỗi sau khi đã rời tiến trình cũng chờ hết ân hạn: tin có thể đã tới, và host đang lỗi không bị dội liên tục.
+        const grace = Math.min(this.resendGraceMs * 2 ** Math.max(0, message.attempts - 1), MAX_RESEND_GRACE_MS);
+        if (this.clock.now() - (message.lastAttemptAt ?? 0) < grace) {
+          report.deferred.push({ id: message.id, reason: sent ? "sent recently; still within the resend grace period" : `the last delivery failed (${message.lastError ?? "unknown error"}); waiting before the next one` });
+          continue;
+        }
+        if (sent) {
           // Sắp gửi lại. Người nhận có thể đã chạy một lượt rất dài lúc tropero tắt, đẩy dấu ra khỏi cửa sổ thường:
           // đọc sâu hơn một lần, để không giao trùng một tin đã được xử lý.
           if (view.transcript.length >= this.transcriptLimit) {
@@ -167,6 +180,10 @@ export class Outbox {
         }
       }
 
+      if (message.attempts >= this.maxDeliveries) {
+        this.fail(message, `no receipt after ${message.attempts} deliveries`, report);
+        continue;
+      }
       const outcome = await this.attempt(message);
       const reason = () => this.ledger.getMessage(message.id)?.lastError ?? "unknown error";
       if (outcome === "failed") report.failed.push({ id: message.id, reason: reason() });

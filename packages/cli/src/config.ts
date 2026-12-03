@@ -72,6 +72,7 @@ const LIMITS: LimitRow[] = [
   ["retireContextTokens", "retireContextTokens", "integer", "Context size above which an agent's session cannot be continued, and at which you are advised to renew a Lead", null, 1],
   ["compactionMinTokens", "compactionMinTokens", "integer", "Smallest context whose halving counts as a compaction", null, 1],
   ["renewNoteWaitSeconds", "renewNoteWaitMs", "seconds", 'How long "tropero renew" waits for the earlier session to write its handoff note'],
+  ["deliveryMaxAttempts", "deliveryMaxAttempts", "integer", "Times one message is sent to a session that shows no sign of having received it, before that session counts as unreachable", null, 1],
   // Dưới một phút thì bước cộng dồn có thể ngắn hơn chu kỳ quét, và trần thời gian sẽ đếm thiếu.
   ["activeStepMaxSeconds", "activeStepMaxMs", "seconds", "Longest gap between two checks of an agent that counts as work; a longer one (the machine asleep) counts as this much", null, 60],
 ];

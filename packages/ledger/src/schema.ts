@@ -442,4 +442,15 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE sessions ADD COLUMN renew_reason TEXT CHECK (renew_reason IN ('large', 'failing', 'gone'));
   UPDATE sessions SET renew_reason = 'large' WHERE renew_advised_at IS NOT NULL;
   `,
+  // 11: hộp thư đi có trần (D62).
+  `
+  -- Thêm lý do 'undeliverable': ghế không nhận được tin sau đủ số lần gửi. CHECK của một cột không sửa được tại chỗ.
+  ALTER TABLE sessions ADD COLUMN renew_reason_v2 TEXT CHECK (renew_reason_v2 IN ('large', 'failing', 'gone', 'undeliverable'));
+  UPDATE sessions SET renew_reason_v2 = renew_reason;
+  ALTER TABLE sessions DROP COLUMN renew_reason;
+  ALTER TABLE sessions RENAME COLUMN renew_reason_v2 TO renew_reason;
+  -- Tin đã gắn cho một kết quả hay một ghi chú: để nhả chúng khi tin hỏng.
+  CREATE INDEX results_by_message ON results(message_id) WHERE message_id IS NOT NULL;
+  CREATE INDEX notices_by_message ON notices(message_id) WHERE message_id IS NOT NULL;
+  `,
 ];

@@ -32,7 +32,7 @@ export type TurnState = "idle" | "running";
  */
 export type AttentionReason = "turn_lost" | "turn_failed" | "turn_ended_unobserved" | "session_missing";
 /** `large`: context đã lớn (D50). `failing`: lượt cứ bị host cắt. `gone`: phiên host không còn (D51). */
-export type RenewReason = "large" | "failing" | "gone";
+export type RenewReason = "large" | "failing" | "gone" | "undeliverable";
 export type OutboxState = "pending" | "sent" | "confirmed" | "failed";
 export type DeliveryBehavior = "queue" | "steer" | "interrupt";
 export type OperationState = "started" | "committed" | "rolled_back";
@@ -773,8 +773,17 @@ export class Ledger {
     });
   }
 
+  /**
+   * Đánh hỏng một tin chưa có biên nhận. Người nhận còn mở thì kết quả và ghi chú tin đang mang trở lại "chưa giao" (D62):
+   * chúng thuộc về người nhận, không thuộc về tin. Người nhận đã đóng thì chúng nằm lại với tin hỏng.
+   */
   failMessage(id: MessageId, error: string): void {
-    this.run("UPDATE outbox SET state = 'failed', last_error = ? WHERE id = ? AND state IN ('pending', 'sent')", error, id);
+    this.transaction(() => {
+      if (this.run("UPDATE outbox SET state = 'failed', last_error = ? WHERE id = ? AND state IN ('pending', 'sent')", error, id) !== 1) return;
+      if (!this.get("SELECT 1 FROM outbox o JOIN sessions s ON s.id = o.recipient_id WHERE o.id = ? AND s.closed_at IS NULL", id)) return;
+      this.run("UPDATE results SET message_id = NULL WHERE message_id = ?", id);
+      this.run("UPDATE notices SET message_id = NULL WHERE message_id = ?", id);
+    });
   }
 
   /** Các tin một loại đã gửi cho một phiên kể từ `since`, cũ trước. */

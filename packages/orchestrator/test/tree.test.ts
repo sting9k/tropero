@@ -1101,3 +1101,29 @@ describe("a long run of a three-level tree", () => {
     assert.equal(w.ledger.counts().intents, said);
   });
 });
+
+describe("an agent that shows no sign of receiving the results of its own agents", () => {
+  it("has its task ended as failed, and what its agents had done travels with that failure to its owner", async () => {
+    const w = await tree({ ...PATIENT, deliveryMaxAttempts: 2 });
+    const builder = await w.delegate("builder", "Build", busy("X", 30), { writes: ["src"] });
+    const scout = await w.delegate("scout", "Look", busy("Y", 5_000), {}, builder);
+    await w.host.waitForTurn(builder.hostSessionId, 1_000);
+    // Phiên của builder nhận tin rồi làm rơi.
+    const deliver = w.host.deliver.bind(w.host);
+    w.host.deliver = async (to, delivery) => (to === builder.hostSessionId ? { accepted: true } : deliver(to, delivery));
+    await w.report(scout, "Found the entry point.");
+    w.host.simulateCrash(scout.hostSessionId);
+
+    await until(async () => {
+      await w.orchestrator.pump({ full: true });
+      return (await w.deliveries("builder-1")) === 1;
+    }, "the failure of builder-1 to reach the lead");
+    assert.match(
+      await inboxText(w),
+      /<agent-result agent="builder-1" type="builder" task="Build" status="failed" ref="result:builder-1#2" attached="result:scout-1#1" cause="undeliverable" detail="tropero could not deliver the results of its agents to the agent: no receipt after 2 deliveries\.">/,
+    );
+    assert.match(await w.ok(w.lead, "read_evidence", { ref: "result:scout-1#1" }), /Found the entry point\./);
+    await quiesce(w);
+    assert.equal(w.ledger.listOpenSessions().length, 1, "only the lead is left");
+  });
+});

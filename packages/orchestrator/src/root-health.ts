@@ -158,6 +158,11 @@ export class RootHealth {
         text: `tropero can no longer find the session of ${handle} on the agent host, so nothing can be delivered to it.`,
         done: `tropero can deliver nothing to it. The agents of ${handle} keep working and their results are kept; a fresh session starts from them.`,
       },
+      undeliverable: {
+        what: `${handle} shows no sign of receiving messages`,
+        text: `tropero sent ${handle} a message ${this.limits.deliveryMaxAttempts} times, and no turn of ${handle} ever read it. Its session is on the agent host but does not take what is queued for it.`,
+        done: `Stopped sending to it. The agents of ${handle} keep working and what they report is kept. This item goes away once ${handle} completes a turn, and the kept reports are delivered then.`,
+      },
     }[why];
     return {
       kind: "renew",

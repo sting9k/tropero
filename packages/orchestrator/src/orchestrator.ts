@@ -9,6 +9,7 @@ import {
   sleep,
   systemClock,
   type Clock,
+  type MessageId,
   type SessionId,
   type ToolDefinition,
   type ToolResult,
@@ -242,12 +243,10 @@ export class Orchestrator implements ToolSurface {
     this.host = options.host;
     this.ledger = options.ledger;
     this.outbox = options.outbox;
-    // Hộp thư đi giữ tin của một phiên đang đổi phiên host (tin gửi lúc này tới phiên sắp bị dừng), và của một Lead có lượt bị cắt chưa được xét.
-    this.outbox.holdWhile((recipient) =>
-      this.renewing.has(recipient.id) ? "recipient is moving to a new host session" : this.roots.awaitsMending(recipient) ? "the turn of the recipient was cut short and has not been looked at yet" : null,
-    );
+    this.outbox.holdWhile((recipient) => this.heldWhy(recipient));
     this.clock = options.clock ?? systemClock;
     this.limits = { ...DEFAULT_LIMITS, ...options.limits };
+    this.outbox.capDeliveries(this.limits.deliveryMaxAttempts);
     this.sweepMs = options.sweepMs ?? 15_000;
     this.debounceMs = options.debounceMs ?? 100;
     this.coalesceMs = options.coalesceMs ?? 1_500;
@@ -1599,6 +1598,30 @@ export class Orchestrator implements ToolSurface {
       const recipient = this.ledger.getMessage(id)?.recipientId;
       if (recipient && this.ledger.openRequestOf(recipient)) this.touch(recipient);
     }
+    for (const failure of report.failed) this.afterFailure(failure.id);
+  }
+
+  /**
+   * Vì sao tin của một người nhận phải nằm yên lúc này, hoặc `null` (D55, D62). Hộp thư đi hỏi trước mỗi lần gửi và mỗi lần xét biên nhận;
+   * `dispatch` hỏi trước khi gom một lô mới.
+   */
+  private heldWhy(recipient: SessionRow): string | null {
+    // Tin gửi lúc này tới phiên host sắp bị dừng.
+    if (this.renewing.has(recipient.id)) return "recipient is moving to a new host session";
+    if (this.roots.awaitsMending(recipient)) return "the turn of the recipient was cut short and has not been looked at yet";
+    if (recipient.renewReason === "undeliverable") return "recipient shows no sign of receiving messages";
+    return null;
+  }
+
+  /**
+   * Một tin xếp hàng hỏng khi phiên gốc nhận nó còn mở (D62): phiên đó không nhận được tin. Thứ tin mang đã trở lại "chưa giao";
+   * người được khuyên đổi phiên, và thư của phiên nằm yên tới khi nó chạy xong một lượt hoặc được đổi phiên.
+   * Agent thì khác: `settle` kết thúc nhiệm vụ của nó với lý do `undeliverable`.
+   */
+  private afterFailure(id: MessageId): void {
+    const message = this.ledger.getMessage(id);
+    const recipient = message && message.behavior === "queue" ? this.ledger.getSession(message.recipientId) : null;
+    if (recipient && recipient.closedAt === null && recipient.role !== "agent") this.roots.advise(recipient.id, "undeliverable");
   }
 
   /** Số đo nội bộ, để thấy sớm khi một bảng trong bộ nhớ phình ra hoặc một vòng xử lý chậm dần. */
@@ -1834,6 +1857,11 @@ export class Orchestrator implements ToolSurface {
     if (lastInput?.state === "failed") {
       const what = { answer: "its owner's answer", interrupt: "its replacement task", resume: "its follow-up task", nudge: "the reminder to report" }[lastInput.kind] ?? "a message";
       return conclude({ reason: "undeliverable", detail: `tropero could not deliver ${what} to the agent: ${lastInput.lastError ?? "unknown error"}.` }, "");
+    }
+    // Tin mang kết quả của các agent con không tới được agent này: nó không thể làm tiếp việc của mình (D62).
+    const lostUpdates = updatesOf().findLast((message) => message.state === "failed");
+    if (lostUpdates) {
+      return conclude({ reason: "undeliverable", detail: `tropero could not deliver the results of its agents to the agent: ${lostUpdates.lastError ?? "unknown error"}.` }, "");
     }
     if (question) {
       this.hints.delete(target.id);
@@ -2160,9 +2188,9 @@ export class Orchestrator implements ToolSurface {
     const notices = this.ledger.undeliveredNotices(ownerId).slice(0, this.limits.batchMaxResults);
     const results = this.ledger.undeliveredResults(ownerId).slice(0, this.limits.batchMaxResults);
     if (notices.length === 0 && results.length === 0) return;
-    if (this.renewing.has(ownerId) || this.ledger.unconfirmedMessages(ownerId).some((message) => message.kind === UPDATES_KIND)) return;
-
     const owner = this.ledger.getSession(ownerId);
+    if ((owner && this.heldWhy(owner) !== null) || this.ledger.unconfirmedMessages(ownerId).some((message) => message.kind === UPDATES_KIND)) return;
+
     if (owner && owner.closedAt === null) {
       const live = await this.host.getSession(owner.hostSessionId);
       // Phiên của Lead mất khỏi host: ghi chú và kết quả nằm lại trong sổ cái cho phiên thay nó, và người dùng được báo ngay.
@@ -2194,7 +2222,7 @@ export class Orchestrator implements ToolSurface {
       this.ledger.assignResults(results.map((result) => result.id), row.id);
       return row;
     });
-    await this.outbox.deliverPending(message.id);
+    if ((await this.outbox.deliverPending(message.id)) === "failed") this.afterFailure(message.id);
   }
 
   /** Dừng các phiên con đã giao xong kết quả. */
