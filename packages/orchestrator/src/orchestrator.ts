@@ -611,7 +611,7 @@ export class Orchestrator implements ToolSurface {
         mail: this.supervision.handoffMail(root),
         note: note.text,
         standing: root.role === "manager" && root.project !== null ? this.work.standing(root.project) : [],
-        assignment: ((assignment) => (assignment ? this.work.view(assignment) : null))(this.work.assignmentOf(root)),
+        ...((assignment) => (assignment ? { assignment: this.work.view(assignment), submitted: this.work.submitted(assignment) } : {}))(this.work.assignmentOf(root)),
       });
       // Agent đang được tạo dưới phiên host cũ phải có mặt trên host trước khi phiên đó bị dừng, để được cắt ra kịp (D54).
       while ([...this.starting.values()].some((entry) => entry.ownerId === root.id)) await sleep(20);
@@ -827,7 +827,7 @@ export class Orchestrator implements ToolSurface {
       const intent = await this.intents.capture(caller, own);
       // Loại chỉ đọc mà provider không giới hạn được tool: lời dặn là thứ duy nhất còn lại.
       const unenforced = writes === null && plan.unsupported.some((field) => field.field === "capabilities") ? [READ_ONLY_LIMIT] : [];
-      const terms: Brief = { acceptance: input.acceptance, constraints: this.limitsFor(own, [...unenforced, ...(input.constraints ?? [])]), writes };
+      const terms: Brief = { acceptance: input.acceptance, constraints: this.limitsFor(caller, own, [...unenforced, ...(input.constraints ?? [])]), writes };
       const brief = childBrief({
         handle,
         ownerHandle: caller.handle ?? "your owner",
@@ -1439,7 +1439,7 @@ export class Orchestrator implements ToolSurface {
       const title = input.title ?? request.title ?? "New task";
       // Ticket mới cho nhiệm vụ mới: báo cáo của nhiệm vụ cũ tới muộn sẽ mang ticket cũ và bị từ chối.
       const ticket = request.reportMode === "tool" ? newTicket() : null;
-      const terms: Brief = { acceptance: input.acceptance, constraints: this.limitsFor(own, [...(request.brief?.constraints.includes(READ_ONLY_LIMIT) ? [READ_ONLY_LIMIT] : []), ...(input.constraints ?? [])]), writes };
+      const terms: Brief = { acceptance: input.acceptance, constraints: this.limitsFor(caller, own, [...(request.brief?.constraints.includes(READ_ONLY_LIMIT) ? [READ_ONLY_LIMIT] : []), ...(input.constraints ?? [])]), writes };
       const body = interruptBrief({
         ownerHandle: caller.handle ?? "your owner",
         title,
@@ -1690,7 +1690,7 @@ export class Orchestrator implements ToolSurface {
     this.requireCapacity(caller, own, operation);
     const terms: Brief = {
       acceptance: input.acceptance,
-      constraints: this.limitsFor(own, [...(previous.brief?.constraints.includes(READ_ONLY_LIMIT) ? [READ_ONLY_LIMIT] : []), ...(input.constraints ?? [])]),
+      constraints: this.limitsFor(caller, own, [...(previous.brief?.constraints.includes(READ_ONLY_LIMIT) ? [READ_ONLY_LIMIT] : []), ...(input.constraints ?? [])]),
       writes: this.claimLane(caller, own, target.definition, input.writes ?? null, target.id, operation, target.cwd),
     };
     const body = resumeBrief({
@@ -2726,6 +2726,7 @@ export class Orchestrator implements ToolSurface {
         largeContextTokens: this.limits.largeContextTokens,
         toRoot: owner ? isSeat(owner.role) : false,
         canWriteUp: owner ? this.supervision.canWriteUp(owner) : false,
+        managed: owner ? this.work.assignmentOf(owner) !== null : false,
       },
     );
     // Tin và việc gắn các mục vào tin nằm trong một giao dịch: không mục nào đi hai tin.
@@ -3033,7 +3034,7 @@ export class Orchestrator implements ToolSurface {
 
   /**
    * Xét và trả về làn ghi của một agent sắp nhận việc (D27). Loại agent không sửa file thì không có làn (`null`).
-   * Loại sửa file mà không được cho `writes` thì giữ cả thư mục làm việc. Làn phải nằm trong làn của chính người giao,
+   * Loại sửa file mà không được cho `writes` thì giữ cả làn của người giao (D92). Làn phải nằm trong làn của chính người giao,
    * và không chồng lên làn của agent nào khác còn làm việc trong cùng cây. `exceptId`: agent đang được giao lại, làn cũ của nó không tính.
    */
   private claimLane(caller: SessionRow, own: RequestRow | null, definitionName: string | null, writes: string[] | null, exceptId: SessionId | null, operation: string, place: string | null): string[] | null {
@@ -3050,9 +3051,7 @@ export class Orchestrator implements ToolSurface {
         nextAction: 'Leave out "writes", or use an agent type that edits files.',
       });
     }
-    const lane = asked ? normalizeLane(asked, operation) : [WHOLE_DIRECTORY];
-    // Phiên gốc giữ cả thư mục. Nhiệm vụ ghi từ trước khi có làn (`brief` trống) cũng vậy.
-    const mine = own?.brief ? own.brief.writes : [WHOLE_DIRECTORY];
+    const mine = this.boundsOf(caller, own).writes;
     if (!mine) {
       throw new TroperoError({
         category: "invalid_request",
@@ -3061,13 +3060,17 @@ export class Orchestrator implements ToolSurface {
         nextAction: "Use a read-only agent type, or ask your owner with await_owner.",
       });
     }
+    const lane = asked ? normalizeLane(asked, operation) : mine;
     const outside = laneOutside(lane, mine);
     if (outside) {
+      const supervisor = own ? null : (supervisorOf(caller, this.ledger.openSeats())?.handle ?? null);
       throw new TroperoError({
         category: "invalid_request",
         operation,
         message: `"${outside}" is outside your own lane (${describeLane(mine)}). An agent you start can change only files that you may change yourself.`,
-        nextAction: 'Give it paths inside your lane in "writes", or ask your owner with await_owner for a wider lane.',
+        nextAction: own
+          ? 'Give it paths inside your lane in "writes", or ask your owner with await_owner for a wider lane.'
+          : `Give it paths inside your lane in "writes". If the work cannot be done inside it, tell ${supervisor ?? "your supervisor"} with message_supervisor.`,
       });
     }
     // Hai phiên chỉ giẫm lên file của nhau khi chung một thư mục làm việc (`place`); agent sắp có worktree riêng (`null`) không chung với ai.
@@ -3104,8 +3107,18 @@ export class Orchestrator implements ToolSurface {
    * Giới hạn của một lời giao (D42): mọi giới hạn của nhiệm vụ người giao đang làm, nguyên văn, rồi tới phần người giao tự viết.
    * Một lệnh cấm ràng buộc cả cây con: giao việc không phải là đường vòng qua nó.
    */
-  private limitsFor(own: RequestRow | null, written: string[]): string[] {
-    return [...new Set([...(own?.brief?.constraints ?? []), ...written])];
+  private limitsFor(caller: SessionRow, own: RequestRow | null, written: string[]): string[] {
+    return [...new Set([...this.boundsOf(caller, own).constraints, ...written])];
+  }
+
+  /**
+   * Giới hạn và làn mà một người giao đang mang: của nhiệm vụ nó đang làm, hoặc của phân công nếu nó là Lead nhận việc từ một
+   * Manager (D92). `writes` là `null` khi nó không được sửa file. Phiên gốc khác, và nhiệm vụ ghi từ trước khi có làn, giữ cả thư mục.
+   */
+  private boundsOf(caller: SessionRow, own: RequestRow | null): { constraints: string[]; writes: string[] | null } {
+    if (own) return own.brief ? { constraints: own.brief.constraints, writes: own.brief.writes } : { constraints: [], writes: [WHOLE_DIRECTORY] };
+    const assignment = this.work.assignmentOf(caller);
+    return { constraints: assignment?.brief.constraints ?? [], writes: assignment?.brief.writes ?? [WHOLE_DIRECTORY] };
   }
 
   /** Chuỗi truy vết của một kết quả, một agent hoặc một ghế, dựng từ sổ cái (D65); xem `Audit.of`. */
@@ -3206,7 +3219,7 @@ export class Orchestrator implements ToolSurface {
       roster = `(agent definitions failed to load: ${error instanceof Error ? error.message : String(error)})`;
     }
     const names = new Set(own.map((tool) => tool.name));
-    return [...own, delegateTool(roster, this.limits.maxActiveAgents, this.modelChoices, this.work.isolation.offered(identity.cwd), this.work.contests.max), ...OWNER_TOOLS.filter((tool) => !names.has(tool.name)), ...this.work.tools(identity), ...this.supervision.tools(identity)];
+    return [...own, delegateTool(roster, this.limits.maxActiveAgents, this.modelChoices, this.work.isolation.offered(identity.cwd), identity.role === "lead" ? this.work.contests.max : 1), ...OWNER_TOOLS.filter((tool) => !names.has(tool.name)), ...this.work.tools(identity), ...this.supervision.tools(identity)];
   }
 
 }

@@ -5,7 +5,7 @@ import type { ApprovalRow, AssignmentRow, Claims, CriterionClaim, GateRunRow, Le
 import { DECLARATION_DIR, type Declared } from "@tropero/project";
 import { SETUP_GATE, gateSteps, type GateLine } from "./gates.ts";
 import { laneOutside } from "./lanes.ts";
-import { criterionId, describeAge, gateVerdict, plural, quoteAgentText, renderClaims, submissionIntegrated, submissionReturned, truncateMiddle, type GateFailure, type ReturnView } from "./messages.ts";
+import { criterionId, describeAge, gateVerdict, listPaths, plural, quoteAgentText, renderClaims, submissionIntegrated, submissionReturned, truncateMiddle, type GateFailure, type ReturnView } from "./messages.ts";
 import type { Decision, InboxItem, Landing, OrchestratorLimits, Submitted } from "./types.ts";
 
 /** Loại mục chờ duyệt: một lần tích hợp cần người (D73, D75). */
@@ -26,6 +26,8 @@ const RECHECK_MS = 10 * 60_000;
 /** Số lần một lần nộp được xử lý trong một lượt chạy hàng đợi trước khi phải nghỉ: một vòng lặp do lỗi không chiếm tiến trình. */
 const STEPS_PER_RUN = 3;
 const LISTED_FILES = 40;
+/** Số tên file của một lần nộp được kể cho người quyết. */
+const LISTED_CHANGED = 20;
 const LISTED_SUBMISSIONS = 5;
 
 const short = (commit: string | null) => (commit ?? "").slice(0, 10);
@@ -45,6 +47,8 @@ interface Checked {
   files: number;
   insertions: number;
   deletions: number;
+  /** Tên các file đã đổi, nhiều nhất `LISTED_CHANGED` cái đầu. */
+  changed?: string[];
   /** Số cổng người khai ở nhánh đích lúc xét, kể cả lệnh dựng; 0: không lệnh nào của người đã chạy. */
   gates: number;
   /** Người đã `tropero trust` dự án. Chưa thì file khai báo không được đọc, và không lệnh nào trong đó chạy (D80). */
@@ -360,6 +364,7 @@ export class Submissions {
       base,
       merged: candidate.merged,
       ...stat,
+      changed: changed.slice(0, LISTED_CHANGED),
       gates: steps.length,
       trusted: this.deps.trusted(project),
       human:
@@ -415,6 +420,7 @@ export class Submissions {
       lane: assignment.brief.writes,
       targetAt,
       now: facts.now ?? null,
+      decided: submission.decidedBy !== null,
       gate: facts.gate ?? null,
     };
   }
@@ -615,7 +621,7 @@ export class Submissions {
     const lane = assignment.brief.writes;
     return [
       `- The commit that would become the head of ${target}: ${submission.candidate}, ${checked.merged ? `a merge commit tropero built from ${worktree.branch} at ${short(submission.head)} and ${target} at ${short(submission.targetAt)}` : `the head of ${worktree.branch} itself (${target} is at ${short(submission.targetAt)} and has not moved since the branch last took it in)`}.`,
-      `- Changed since ${short(checked.base)}: ${plural(checked.files, "file", "files")} (+${checked.insertions} −${checked.deletions})${lane === null ? "; no lane was set for this work" : `, all inside its lane (${lane.join(", ")})`}.`,
+      `- Changed since ${short(checked.base)}: ${plural(checked.files, "file", "files")} (+${checked.insertions} −${checked.deletions})${checked.changed?.length ? `: ${listPaths(checked.changed, checked.files)}` : ""}. ${lane === null ? "No lane was set for this work" : `All of it is inside its lane (${lane.join(", ")})`}.`,
       `- Gates, run on that commit:`,
       ...this.gateLines(submission, checked, yours).map((line) => (line.startsWith("- ") ? `  ${line}` : `  - ${line}`)),
     ];
@@ -720,6 +726,29 @@ export class Submissions {
     }
   }
 
+  /** Lần nộp gần nhất của một phân công, nói với phiên mới của Lead mang nó: phiên trước đã nộp, phiên này chưa thấy gì. */
+  forLead(assignment: AssignmentRow): string {
+    const latest = this.store.submissionsOf(assignment.id).at(-1);
+    if (!latest) return "Nothing has been submitted yet.";
+    const what = `The earlier session submitted ${short(latest.head)}`;
+    const manager = this.managerOf(assignment);
+    switch (latest.state) {
+      case "queued":
+      case "checking":
+        return `${what}, and tropero is checking it: add no commits to the branch until its outcome arrives.`;
+      case "waiting":
+        return `${what}. It passed tropero's checks and waits for the decision of ${manager}: add no commits to the branch unless ${manager} asks for a change.`;
+      case "integrating":
+        return `${what}. It passed tropero's checks and the decision to integrate it has been made: add no commits to the branch until its outcome arrives.`;
+      case "integrated":
+        return `${what}, and it was integrated as ${short(latest.integratedAs)}. Do not start further work on your own.`;
+      case "returned":
+        return `${what}, and it was sent back (${latest.reason}). The earlier session was told what to fix; when the branch does not show it, submit again and tropero says it again.`;
+      default:
+        return `${what}, and it was withdrawn (${latest.reason}).`;
+    }
+  }
+
   /** Các lần nộp gần đây của một phân công, cũ trước, và kết luận cổng của lần mới nhất đã được xét: cho `inspect_staff`. */
   history(assignment: AssignmentRow): string[] {
     const all = this.store.submissionsOf(assignment.id);
@@ -787,7 +816,7 @@ export class Submissions {
           `What ${handle} says, which tropero has not checked:`,
           renderClaims(criteria, submission.claims.gaps, this.deps.limits.evidenceMaxChars).trimEnd(),
           "",
-          `Compare what the user asked for, and each criterion, with the evidence before you decide: inspect_staff shows what ${handle} delegated and what came back, and read_evidence opens a result. To integrate, call integrate_branch with staff "${handle}" and head "${submission.head}". If the work is not what the user asked for, do not integrate it: tell ${handle} what is missing with message_staff.`,
+          `Compare what the user asked for, and each criterion, with the evidence before you decide: the files as submitted are in ${worktree.path}; inspect_staff shows what ${handle} delegated and what came back, and read_evidence opens a result. To integrate, call integrate_branch with staff "${handle}" and head "${submission.head}". If the work is not what the user asked for, do not integrate it: tell ${handle} what is missing with message_staff.`,
         ].join("\n");
       }
       case INTEGRATED:

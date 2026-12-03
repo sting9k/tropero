@@ -94,6 +94,8 @@ export class Contests {
   async terms(owner: SessionRow, count: number, operation: string): Promise<ContestTerms> {
     const refuse = (message: string, nextAction: string) => new TroperoError({ category: "invalid_request", operation, message, nextAction });
     const single = 'Leave out "candidates" to start one agent.';
+    // Nhân chi phí lên là quyết định của phiên trả lời người (D93): agent tầng giữa không mở nhóm ứng viên.
+    if (owner.role === "agent") throw refuse("Only a Lead can start several candidates for one task.", single);
     if (this.deps.max < 2) throw refuse("Starting several candidates for one task is turned off.", `${single} The user turns it on with: tropero config set delegate.candidates 3`);
     if (!Number.isInteger(count) || count < 2 || count > this.deps.max) throw refuse(`"candidates" must be a whole number from 2 to ${this.deps.max}.`, single);
     const facts = await repoFacts(owner.cwd);
@@ -251,10 +253,10 @@ export class Contests {
     const handleOf = (requestId: RequestId) => entries.find((other) => other.entry.requestId === requestId)?.result.handle ?? requestId;
     /** Kết luận của từng cổng trên một ứng viên: dòng cuối của mỗi cổng là kết luận của nó, kể cả sau một lần xét lại. */
     const verdicts = (requestId: RequestId) => {
-      const last = new Map<string, { name: string; required: boolean; verdict: GateRunRow["verdict"]; exitCode: number | null }>();
+      const last = new Map<string, { name: string; required: boolean; verdict: GateRunRow["verdict"]; exitCode: number | null; logPath: string }>();
       for (const run of this.store.gateRunsOfRequest(requestId)) {
         last.delete(run.gate);
-        last.set(run.gate, { name: run.gate === SETUP_GATE ? "setup" : run.gate, required: run.required, verdict: run.verdict, exitCode: run.exitCode });
+        last.set(run.gate, { name: run.gate === SETUP_GATE ? "setup" : run.gate, required: run.required, verdict: run.verdict, exitCode: run.exitCode, logPath: run.logPath });
       }
       return [...last.values()];
     };
@@ -284,7 +286,9 @@ export class Contests {
         view.left.push({ handle: result.handle, why: `committed exactly the same content as candidate ${entry.label}, so it is not listed twice` });
       } else if (entry.outcome === "gate_failed") {
         const gate = verdicts(ranAs).find((run) => run.required && !passed(run.verdict));
-        const how = !gate ? "failed a required gate" : gate.verdict === "timed_out" ? `ran out of time in the required gate "${gate.name}"` : gate.verdict === "error" ? `could not be run through the required gate "${gate.name}"` : `failed the required gate "${gate.name}"${gate.exitCode === null ? "" : ` (exit code ${gate.exitCode})`}`;
+        const what = !gate ? "failed a required gate" : gate.verdict === "timed_out" ? `ran out of time in the required gate "${gate.name}"` : gate.verdict === "error" ? `could not be run through the required gate "${gate.name}"` : `failed the required gate "${gate.name}"${gate.exitCode === null ? "" : ` (exit code ${gate.exitCode})`}`;
+        // Đầu ra của lệnh là thứ duy nhất nói vì sao; chủ đọc nó ở file, bảng thì không chép lại.
+        const how = gate ? `${what}; the command's output is in ${gate.logPath}` : what;
         view.left.push({ handle: result.handle, why: ranAs === entry.requestId ? how : `committed exactly the same content as ${handleOf(ranAs)}, which ${how}` });
       } else if (entry.outcome === "no_commit") {
         view.left.push({ handle: result.handle, why: "committed nothing on its branch" });

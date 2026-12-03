@@ -258,7 +258,7 @@ describe("the work of a project when its Manager changes", () => {
     assert.equal(
       standing,
       [
-        "From tropero's records, as it stands now. It is yours to supervise and to decide. inspect_staff shows each Lead in full: the user's words that went with its work, the work as it was written, and every submission.",
+        "From tropero's records, as it stands now. It is yours to supervise and to decide. inspect_staff shows each Lead in full: the user's words that went with its work, the work as it was written, and its submissions.",
         waits(first),
         '- lead-3 is closed and its work "Log each retry" has ended; tropero has not removed its worktree yet (branch tropero/lead-3-log-each-retry).',
         '- Waiting for the user, as item 1 of "tropero inbox": Removing the worktree of lead-3 would delete files that exist nowhere else.',
@@ -304,7 +304,7 @@ describe("the work of a project when its Manager changes", () => {
       [
         "[tropero] Automated system notice. You are `manager-2`, the new Manager of this project. The Manager before you gave work that is not finished. It is yours now: its Leads answer to you, reports about it come to you, and you decide what is integrated. Where it stands, from tropero's own records:",
         waits(tip),
-        "You have heard nothing the user said about this work. Before you decide anything about a Lead's work, read it with inspect_staff: it shows the user's own words that went with the work, the work as it was written, and every submission.",
+        "You have heard nothing the user said about this work. Before you decide anything about a Lead's work, read it with inspect_staff: it shows the user's own words that went with the work, the work as it was written, and its submissions.",
       ].join("\n"),
     );
     // manager-2 chưa đọc báo cáo nào: khối dữ kiện của nó kể từ lúc giao việc, gồm cả lời người mà manager-1 đã được kể.

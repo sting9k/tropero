@@ -4,7 +4,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import type { ToolDefinition } from "@tropero/core";
 import { BUNDLED_AGENTS_DIR, bundledPlaybooks, loadRoster } from "@tropero/definitions";
-import { TOOLS, world } from "./world.ts";
+import { TOOLS, project, shop, world } from "./world.ts";
 
 /**
  * Trần bề mặt tool theo vai. Đơn vị: số ký tự JSON của tên, mô tả và lược đồ, chia 4.
@@ -17,7 +17,15 @@ const CAPS = { lead: 2_800, delegating: 3_600, leaf: 1_200 };
  */
 const SEAT_CAPS = { supervisedLead: 3_050, manager: 1_250, chief: 1_000, peers: 350 };
 
+/**
+ * Tầng giao việc của Manager (G9), đo trong một repo Git. Manager có thêm bốn tool (D77: trần của nó được nâng một lần, tới số đo
+ * được); Lead mang phân công có thêm `submit_work`. `isolation` và `candidates`: phần `delegate_agent` dài thêm cho một phiên đứng
+ * trong repo Git, và cho một Lead khi người cho phép nhiều ứng viên (D79, D93).
+ */
+const WORK_CAPS = { manager: 2_300, managedLead: 3_600, isolation: 150, candidates: 140 };
+
 const size = (tools: ToolDefinition[]) => Math.ceil(JSON.stringify(tools).length / 4);
+const delegateTool = (tools: ToolDefinition[]) => size(tools.filter((tool) => tool.name === "delegate_agent"));
 const BUNDLED = loadRoster({ bundled: BUNDLED_AGENTS_DIR });
 
 /** Hai model người cho chọn (D52): mỗi tên thêm chữ vào lược đồ của mọi lượt, nên trần được đo khi chúng có mặt. */
@@ -41,6 +49,16 @@ async function seats(peers: boolean) {
   const manager = await w.orchestrator.openSeat({ role: "manager", provider: "fake/model", cwd: "/tmp" });
   const chief = await w.orchestrator.openSeat({ role: "chief", provider: "fake/model", cwd: "/tmp" });
   return { supervisedLead: w.orchestrator.toolsFor(w.lead.id), manager: w.orchestrator.toolsFor(manager.id), chief: w.orchestrator.toolsFor(chief.id) };
+}
+
+/** Một Manager trong một repo Git, Lead nó giao việc, một Lead thường cùng repo với một agent còn giao tiếp được, và một Lead ngoài mọi repo. */
+async function workSeats(candidates: number) {
+  const s = await shop({ tuning: { rosterFor: () => BUNDLED, modelChoices: CHOICES, candidates } });
+  const managed = await s.give();
+  const plain = await s.w.orchestrator.openSeat({ role: "lead", provider: "fake/model", cwd: s.dir });
+  const delegating = await s.w.delegate("generalist", "Middle", "[[sleep:5000]] wait", {}, plain);
+  const tools = (session: { id: Parameters<typeof s.w.orchestrator.toolsFor>[0] }) => s.w.orchestrator.toolsFor(session.id);
+  return { manager: tools(s.manager), managedLead: tools(managed), plainLead: tools(plain), delegating: tools(delegating), outside: tools(s.w.lead) };
 }
 
 /** Mọi tên mà một agent có thể gõ theo lược đồ: tên tool, tên tham số, giá trị enum. */
@@ -80,6 +98,31 @@ describe("the tool surface", () => {
       const added = size(withPeers[role]) - used;
       assert.ok(role === "chief" ? added === 0 : added > 0 && added <= SEAT_CAPS.peers, `${role}: the peer tools add ${added}, cap ${SEAT_CAPS.peers}`);
     }
+  });
+
+  it("stays under its cap for a Manager that gives work and for the Lead that carries it; a worktree of its own and several candidates each add a bounded amount to delegate_agent, and candidates are offered to a Lead only", async () => {
+    const off = await workSeats(1);
+    const on = await workSeats(3);
+    for (const role of ["manager", "managedLead"] as const) {
+      const used = size(off[role]);
+      assert.ok(used <= WORK_CAPS[role], `${role}: ${used} of ${WORK_CAPS[role]}; shorten a description or drop a tool before adding one`);
+    }
+    const isolation = delegateTool(off.plainLead) - delegateTool(off.outside);
+    assert.ok(isolation > 0 && isolation <= WORK_CAPS.isolation, `isolation adds ${isolation} to delegate_agent, cap ${WORK_CAPS.isolation}`);
+    const several = delegateTool(on.plainLead) - delegateTool(off.plainLead);
+    assert.ok(several > 0 && several <= WORK_CAPS.candidates, `candidates add ${several} to delegate_agent, cap ${WORK_CAPS.candidates}`);
+    assert.ok(size(on.managedLead) <= WORK_CAPS.managedLead + WORK_CAPS.candidates, `managedLead with candidates: ${size(on.managedLead)}`);
+    // Agent tầng giữa không được mời mở nhóm ứng viên: bề mặt của nó trong repo Git vẫn dưới trần chung.
+    assert.deepEqual(on.delegating, off.delegating);
+    assert.ok(size(on.delegating) <= CAPS.delegating, `delegating in a Git repository: ${size(on.delegating)} of ${CAPS.delegating}`);
+  });
+
+  it("is unchanged for a Lead and its agents outside a Git repository, with the work of a Manager switched on and candidates allowed", async () => {
+    const before = await surfaces();
+    const w = await world({}, { ...TOOLS, rosterFor: () => BUNDLED, modelChoices: CHOICES, candidates: 3, work: { dir: project(), trusted: () => true } });
+    const delegating = await w.delegate("generalist", "Middle", "[[sleep:5000]] wait");
+    const leaf = await w.delegate("scout", "Leaf", "[[sleep:5000]] wait");
+    assert.deepEqual({ lead: w.orchestrator.toolsFor(w.lead.id), delegating: w.orchestrator.toolsFor(delegating.id), leaf: w.orchestrator.toolsFor(leaf.id) }, before);
   });
 
   it("is what the playbooks are written against: every tool, parameter, result state and agent type they name exists", async () => {

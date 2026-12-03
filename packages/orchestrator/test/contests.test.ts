@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import type { RequestRow, SessionRow } from "@tropero/ledger";
-import { DONE, MINUTE, TOOLS, busy, commit, project, quiesce, repo, sh, shop, until, world, type Tuning } from "./world.ts";
+import { DONE, MINUTE, TOOLS, busy, commit, definition, project, quiesce, repo, rosterOf, sh, shop, until, world, type Tuning } from "./world.ts";
 
 const GATE = { gates: [{ name: "test", run: 'grep -q three retry.txt || { echo "expected three retries"; exit 4; }' }] };
 /** Cổng mà một agent muốn qua dễ sẽ viết vào `.tropero/project.json` của nhánh nó. */
@@ -59,7 +59,7 @@ describe("several candidates for one task", () => {
         'Accepted: 3 candidates (implementer on fake/model) are now working on "Retry the login": implementer-1, implementer-2, implementer-3.',
         `Each works in a worktree of its own that started from your commit ${short}, with the same brief; none sees another's work, or your uncommitted changes.`,
         "You will not get their separate results. When all of them have ended, tropero runs the project's gates (test) on what each committed and sends you one message that compares those that pass. Do not poll or wait in a loop: continue with something else, or end your turn.",
-        "Their lane is the whole working directory, each in its own worktree, so the same files can still be given to another agent.",
+        "Their lane is the whole working directory, each in its own worktree.",
       ].join("\n"),
     );
     assert.deepEqual([1, 2, 3].map((n) => [sh(s.agent(n).cwd, "rev-parse", "--abbrev-ref", "HEAD"), sh(s.agent(n).cwd, "rev-parse", "HEAD")]), [1, 2, 3].map((n) => [`tropero/implementer-${n}`, s.base]));
@@ -72,11 +72,14 @@ describe("several candidates for one task", () => {
     // Nhãn không theo thứ tự mở: bản nào trong hai bản trùng được liệt kê là do lần xáo.
     const kept = /^Candidate A \(implementer-(\d),/m.exec(table)?.[1] as string;
     const twin = kept === "1" ? "2" : "1";
+    // Bảng chỉ nói bản trượt đã trượt ở lệnh nào; vì sao thì nằm trong file đầu ra mà nó chỉ tới.
+    const log = (/the command's output is in (\S+\.log)\.\n/.exec(table) as RegExpExecArray)[1] as string;
+    assert.match(readFileSync(log, "utf8"), /expected three retries/);
     assert.equal(
       table,
       [
         '<candidates task="Retry the login" started="3" listed="1">',
-        `tropero started 3 agents on this task, each in a worktree of its own that began at commit ${short}, with the same brief. All of them have ended. tropero ran the project's gates on what each one committed; one candidate is listed below. The lines marked claims are the agents' own. Everything else is read from Git and from the exit codes of the gates.`,
+        `tropero started 3 agents on this task, each in a worktree of its own that began at commit ${short}, with the same brief. All of them have ended. tropero ran the project's gates on what each one committed; one candidate is listed below. The status each agent reported and the lines marked claims are the agents' own. Everything else is read from Git and from the exit codes of the gates.`,
         "",
         `Candidate A (implementer-${kept}, reported completed): branch tropero/implementer-${kept}, 1 commit, 1 file changed (+1 -0)`,
         "  files: retry.txt",
@@ -86,7 +89,7 @@ describe("several candidates for one task", () => {
         "",
         "Not listed:",
         `- implementer-${twin} committed exactly the same content as candidate A, so it is not listed twice.`,
-        '- implementer-3 failed the required gate "test" (exit code 4).',
+        `- implementer-3 failed the required gate "test" (exit code 4); the command's output is in ${log}.`,
         "",
         `Only one candidate is left, so check it before you take it: git diff ${short} tropero/implementer-${kept}`,
         `To take it, merge its branch into your work (git merge tropero/implementer-${kept}), or delegate that merge if you cannot run commands. If it is not good enough, do not merge it: say what is missing and delegate again. If the choice is the user's, show them this comparison and ask.`,
@@ -138,7 +141,7 @@ describe("several candidates for one task", () => {
         ["implementer-2", "partial", "2 commits, 2 files changed (+2 -0)", "retry.txt, src/retry.ts", "retry.txt (its lane is src)", "test pass", "A1 not_met"],
       ],
     );
-    assert.ok(table.includes("\n\nNot listed:\n- implementer-3 ended as failed (turn_failed), with no finished work to compare.\n\nCompare them by their diffs, for example: git diff "), table);
+    assert.ok(table.includes("\n\nNot listed:\n- implementer-3 ended as failed (turn_failed), with no finished work to compare.\n\nCompare them by their diffs: git diff "), table);
     assert.ok(table.includes("Once one of them is in your branch, tropero removes the worktrees of the others and keeps their commits under refs/tropero/kept/."), table);
 
     // Chưa bản nào được ghép: cả hai worktree còn đó. Chủ ghép bản của implementer-1; bản kia rời đi, commit của nó ở lại.
@@ -169,6 +172,13 @@ describe("several candidates for one task", () => {
     );
     assert.equal((await full.ask(4)).text, '"candidates" must be a whole number from 2 to 3.\nLeave out "candidates" to start one agent.');
     for (const s of [off, on, full]) assert.deepEqual([s.w.ledger.findSessionByHandle("implementer-1"), s.refs(), s.w.ledger.work.openContests()], [null, [], []]);
+
+    // Nhân chi phí lên là việc của phiên trả lời người: agent dưới một Lead không được mời, và có gọi thì bị từ chối (D93).
+    const below = await bench({ tuning: { rosterFor: () => rosterOf(definition("builder", { agents: ["implementer"] }), definition("implementer")) } });
+    const builder = await below.w.delegate("builder", "Build", busy("X", TURN_MS), {}, below.lead);
+    assert.deepEqual([offered(below.lead, below.w), offered(builder, below.w)], [true, false]);
+    assert.equal((await below.w.tool(builder, "delegate_agent", { ...ASK, candidates: 2 })).text, 'Only a Lead can start several candidates for one task.\nLeave out "candidates" to start one agent.');
+    assert.deepEqual([below.w.ledger.findSessionByHandle("implementer-1"), below.w.ledger.work.openContests()], [null, []]);
   });
 
   it("are judged by the gates the user declared where the work will land, not by a project file that a candidate or a Lead with work from a Manager rewrote on its own branch", async () => {
@@ -180,7 +190,7 @@ describe("several candidates for one task", () => {
     for (const n of [1, 2]) await s.w.report(s.agent(n), "Done.");
     const table = await s.table();
     assert.match(table, /^Candidate A \(implementer-2, /m);
-    assert.ok(table.includes('\nNot listed:\n- implementer-1 failed the required gate "test" (exit code 4).\n'), table);
+    assert.ok(table.includes('\nNot listed:\n- implementer-1 failed the required gate "test" (exit code 4); '), table);
 
     // Lead có việc từ Manager làm trên nhánh của phân công; cổng của các ứng viên của nó là cổng ở đầu nhánh đích.
     const managed = await shop({ declare: GATE, tuning: { candidates: 3 } });
@@ -193,7 +203,7 @@ describe("several candidates for one task", () => {
     for (const n of [1, 2]) await managed.w.report(m.agent(n), "Done.");
     const second = await m.table();
     assert.match(second, /^Candidate A \(implementer-2, /m);
-    assert.ok(second.includes('\nNot listed:\n- implementer-1 failed the required gate "test" (exit code 4).\n'), second);
+    assert.ok(second.includes('\nNot listed:\n- implementer-1 failed the required gate "test" (exit code 4); '), second);
   });
 
   it("are still compared when tropero restarts while they work", async () => {

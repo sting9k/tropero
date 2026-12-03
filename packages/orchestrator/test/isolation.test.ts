@@ -48,7 +48,7 @@ describe("an agent given a worktree of its own", () => {
     assert.match(
       given,
       new RegExp(
-        `\\nIt works in a worktree of its own on branch tropero/implementer-1, which started from your commit ${base.slice(0, 10)}\\. Your directory has 1 uncommitted change: the agent does not see it\\. Its result will say what tropero read on that branch; nothing reaches your directory until you merge it\\.\\nIts lane is src\\. It holds that lane only in its own worktree, so the same files can still be given to another agent\\.$`,
+        `\\nIt works in a worktree of its own on branch tropero/implementer-1, which started from your commit ${base.slice(0, 10)}\\. Your directory has 1 uncommitted change: the agent does not see it\\. Its result will say what tropero read on that branch; nothing reaches your directory until you merge it\\.\\nIts lane is src, in its own worktree\\.$`,
       ),
     );
     const agent = s.w.ledger.findSessionByHandle("implementer-1") as SessionRow;
@@ -60,8 +60,8 @@ describe("an agent given a worktree of its own", () => {
         [
           "# Where you work",
           `- Your working directory is a Git worktree of your own: \`${agent.cwd}\`, on branch \`tropero/implementer-1\`, which started from the commit \`lead-2\` was at (${base.slice(0, 10)}). Nothing you change here touches the files of \`lead-2\` or of another agent.`,
-          "- `lead-2` receives only what is committed on `tropero/implementer-1`. Commit your work there before you report, unfinished work included. Do not switch branches, do not change any other branch, and do not push.",
-          "- It is a fresh checkout: files that Git ignores, such as installed dependencies and build output, are not in it. The project sets them up with this command; run it if your task needs them: `npm ci`",
+          "- Of the files you change, `lead-2` gets only what is committed on `tropero/implementer-1`: commit your work there before you report, unfinished work included. Do not switch branches, do not change any other branch, and do not push.",
+          "- It is a fresh checkout: files that Git ignores, such as installed dependencies and build output, are not in it. The project sets them up with this command; run it once before you build or run a test: `npm ci`",
         ].join("\n"),
       ),
       prompt,
@@ -125,7 +125,7 @@ describe("the result of an agent that worked in a worktree of its own", () => {
       [
         `Read by tropero on the agent's branch tropero/implementer-1, not the agent's account: it is at ${head.slice(0, 10)}, with 1 commit of its own that changes 4 files: README.md, docs/guide.md, src/guide.md, src/retry.ts.`,
         "out_of_lane: 2 of those files are outside its lane (src): README.md, docs/guide.md.",
-        "None of it is in your directory until you merge it there: git merge tropero/implementer-1",
+        "None of it is in your directory. To take it, check it, then merge it there: git merge tropero/implementer-1",
       ].join("\n"),
     );
     // Số đo đi cùng kết quả ở mọi nơi nó được đọc lại; lời mời ghép nhánh chỉ dành cho chủ của agent.

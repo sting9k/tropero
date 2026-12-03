@@ -487,7 +487,7 @@ export class Work {
   private requireOpen(assignment: AssignmentRow, operation: string, verb: string): SessionRow {
     const refuse = (category: "invalid_request" | "agent_busy", message: string, nextAction: string) => new TroperoError({ category, operation, message, nextAction });
     if (assignment.state === "preparing") {
-      throw refuse("agent_busy", `${assignment.handle} has not opened yet: tropero is still setting up its worktree.`, `There is nothing to ${verb} yet. Call again once ${assignment.handle} appears in list_staff.`);
+      throw refuse("agent_busy", `${assignment.handle} has not opened yet: tropero is still setting up its worktree.`, `There is nothing to ${verb} yet. Call again when list_staff shows ${assignment.handle} as open.`);
     }
     const lead = assignment.state === "open" && assignment.leadId ? this.ledger.getSession(assignment.leadId) : null;
     if (!lead || lead.closedAt !== null) {
@@ -767,6 +767,11 @@ export class Work {
       target: worktree.target === null ? worktree.base.slice(0, 10) : shortRef(worktree.target),
       base: worktree.base,
     };
+  }
+
+  /** Lần nộp gần nhất của một phân công, viết cho phiên mới của Lead mang nó. */
+  submitted(assignment: AssignmentRow): string {
+    return this.submissions.forLead(assignment);
   }
 
   /** Báo cáo chưa giao của một dự án, cũ trước (D76). */

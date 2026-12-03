@@ -37,7 +37,7 @@ const TERMS_PARAMS = {
     items: { type: "string" },
     maxItems: 20,
     description:
-      'The lane of an agent that changes files: the files or directories it may change, relative to the working directory, for example ["src/auth", "test/auth"]. No two running agents may hold overlapping lanes. Leave it out for an agent that only reads; a writing agent without a lane holds the whole working directory.',
+      'The lane of an agent that changes files: the files or directories it may change, relative to the working directory, for example ["src/auth", "test/auth"]. No two running agents in the same directory may hold overlapping lanes. Leave it out for an agent that only reads; a writing agent without a lane holds all that you may change yourself.',
   },
 } as const;
 /** Cùng hình dạng, không lặp lại lời mô tả: tool đổi việc và tool tiếp tục luôn đi cùng `delegate_agent`. */
@@ -327,7 +327,7 @@ export const INSPECT_STAFF: ToolDefinition = {
   name: "inspect_staff",
   description:
     "Show what tropero has on record for one session you supervise: what the user said to it, word for word; its agents with their tasks and states; its latest results, by ref; the tokens used; and what is waiting. " +
-    "For a Lead that has work from a Manager, also that work as it was written, and each submission with the outcome of every command run on it. " +
+    "For a Lead that has work from a Manager, also that work as it was written, its latest submissions, and what each of the user's commands said about the latest one checked. " +
     "With `agent`, show one task as it was written: the task text, the acceptance criteria, the constraints and the lane. " +
     "Compare what the user asked for with what is being delegated: that is where a request gets lost. " +
     "These are tropero's own records, not the session's account of itself.",
@@ -372,10 +372,10 @@ export function delegateWorkTool(maxOpen: number): ToolDefinition {
   return {
     name: "delegate_work",
     description:
-      "Give one piece of the work the user asked you for to a new Lead. The Lead gets a Git worktree and a branch of its own in this project, plans the work and runs its own agents. " +
+      "Give one piece of the work the user asked you for to a new Lead. The Lead gets a Git worktree and a branch of its own, started from the branch your directory has checked out, which is the target branch its work goes into; it plans the work and runs its own agents. " +
       "Returns at once; the Lead opens when its worktree is ready. tropero attaches what the user said to you, word for word, so the Lead reads the request as the user wrote it: in `goal`, write only what those words do not say. " +
       "Use it only for work the user asked for: it is refused when the user has said nothing to you. " +
-      "Nothing arrives while the Lead works. tropero writes to you when there is something for you to decide; until then, end your turn. " +
+      "tropero writes to you when the Lead's work needs your decision; there is nothing to wait for. " +
       `At most ${maxOpen} pieces of work can be open in this project at once.`,
     inputSchema: {
       type: "object",
@@ -395,12 +395,12 @@ export function delegateWorkTool(maxOpen: number): ToolDefinition {
         },
         constraints: {
           ...TERMS_PARAMS.constraints,
-          description: 'What the Lead and its agents must not do or change, for example "Do not change the public API". Include every limit the user set, in the user\'s words, and anything the user wants to approve first.',
+          description: 'What the Lead and its agents must not do or change, for example "Do not change the public API"; tropero puts them into every task the Lead delegates. Include every limit the user set, in the user\'s words, and anything the user wants to approve first.',
         },
         writes: {
           ...TERMS_PARAMS.writes,
           description:
-            'The files or directories this Lead may change, relative to the project directory, for example ["src/auth", "test/auth"]. Give it when two Leads work at the same time, so that their branches do not collide. Leave it out to let the Lead change anything.',
+            'The files or directories this Lead and its agents may change, relative to your working directory, for example ["src/auth", "test/auth"]. tropero sends back a branch that changes anything else, and the lane cannot be widened later. Give Leads that work at the same time lanes that do not overlap, so that their branches do not collide. Leave it out to let the Lead change anything.',
         },
       },
     },
@@ -433,9 +433,8 @@ export const END_WORK: ToolDefinition = {
 export const INTEGRATE_BRANCH: ToolDefinition = {
   name: "integrate_branch",
   description:
-    "Decide that the branch a Lead submitted goes into the target branch. Use it only for a submission that a work report told you has passed tropero's checks, and only after you compared what the user asked for, and each acceptance criterion, with the evidence: the report says what tropero measured; inspect_staff and read_evidence show what the Lead's agents did. The Lead's own account is a claim, not evidence. " +
-    "tropero then moves the target branch itself, or asks the user first where the project requires that. " +
-    "When the work is not what the user asked for, do not integrate it: tell the Lead what is missing with message_staff, and it submits again.",
+    "Decide that the branch a Lead submitted goes into the target branch. Use it only for a submission that a work report told you has passed tropero's checks, and only after you compared what the user asked for, and each acceptance criterion, with the evidence: the report says what tropero measured and where the submitted files are; inspect_staff and read_evidence show what the Lead delegated and what its agents reported. The Lead's account and its agents' results are claims, not evidence. " +
+    "tropero then moves the target branch itself, or asks the user first where the project requires that.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -453,7 +452,7 @@ export const SUBMIT_WORK: ToolDefinition = {
   description:
     "Hand in the branch of your assignment so that it can go into its target branch. Call it when the work is committed and you have checked every acceptance criterion of the assignment yourself. " +
     "It is refused while files in your worktree are not committed. It returns at once. tropero then checks the branch on its own: that it changed only files in your lane, that it joins the target branch without conflicts, and that the commands the user declared for the project pass on the result. " +
-    "The outcome arrives as a [tropero] message that starts a new turn: either what to fix before you submit again, or that the branch was integrated. End your turn after calling it, and add no commits to the branch until that message arrives.",
+    "What comes of it arrives later, as a [tropero] message that starts a new turn: what to fix before you submit again, a request from your Manager, or that the branch was integrated.",
   inputSchema: {
     type: "object",
     additionalProperties: false,

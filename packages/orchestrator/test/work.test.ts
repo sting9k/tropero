@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import type { SessionRow } from "@tropero/ledger";
-import { ASKED, BRANCH, KEPT, NAME, TOOLS, WORK, busy, project, quiesce, reply, sh, shop, until, world } from "./world.ts";
+import { ASKED, BRANCH, KEPT, NAME, TOOLS, WORK, busy, commit, project, quiesce, reply, sh, shop, until, world } from "./world.ts";
 
 describe("a Manager giving work to a Lead", () => {
   it("opens the Lead in a worktree and on a branch of its own, and what the user said reaches that Lead and its agents word for word", async () => {
@@ -30,6 +30,16 @@ describe("a Manager giving work to a Lead", () => {
     assert.match(s.promptOf(scout), new RegExp(`<user-messages ref="intent:\\d+">\\n\\[message 1 of 1, said to manager-1\\]\\n${ASKED}\\n</user-messages>`));
     assert.match(await s.w.ok(s.manager, "list_staff"), new RegExp(`^- lead-2 \\(Lead\\) in ${lead.cwd}: `, "m"));
     await s.w.report(scout, "The login is in src/auth/login.ts.");
+
+    // Giới hạn và làn của phân công ràng buộc cả cây của Lead (D92): tropero chép chúng vào từng lời giao, không nhờ Lead chép lại.
+    const outside = await s.refused(lead, "delegate_agent", { agent_type: "implementer", title: "Docs", task: "x", acceptance: ["Done."], writes: ["docs"] });
+    assert.equal(
+      outside,
+      '"docs" is outside your own lane (src/auth). An agent you start can change only files that you may change yourself.\nGive it paths inside your lane in "writes". If the work cannot be done inside it, tell manager-1 with message_supervisor.',
+    );
+    const builder = await s.w.delegate("implementer", "Add the retry", busy("OK", 5_000), { constraints: ["Do not add a dependency."] }, lead);
+    assert.ok(s.promptOf(builder).includes("# Limits\n- Do not change the public API.\n- Do not add a dependency.\n- Change files only under: `src/auth`."), s.promptOf(builder));
+    await s.w.report(builder, "Added.");
     await quiesce(s.w);
   });
 
@@ -113,6 +123,46 @@ describe("a Manager giving work to a Lead", () => {
     assert.match(s.promptOf(lead), new RegExp(`\\[message 1 of 2\\]\\n${ASKED}\\n\\n\\[message 2 of 2, typed at the command line as a piece of work for a new Lead\\]\\nAlso log each retry\\.\\n</user-messages>`));
     await until(async () => (await s.managerInbox()).includes("The user called delegate_work in your place"), "the Manager to be told");
     assert.match(await s.managerInbox(), /The user called delegate_work in your place, from the command line\.[\s\S]*goal: Also log each retry\.[\s\S]*What tropero answered:\nAccepted: lead-2 will carry out/);
+    await quiesce(s.w);
+  });
+});
+
+describe("a Lead that carries work from a Manager", () => {
+  it("is told to act on what its Manager writes about that work, where a Lead the user opened is told to weigh it", async () => {
+    const s = await shop();
+    const lead = await s.give();
+    await s.w.ok(s.manager, "message_staff", { staff: "lead-2", message: "The user also wants a pause between the attempts." });
+    await until(async () => (await s.w.inboxOf(lead)).some((text) => text.includes("<seat-message ")), "the message to reach the Lead");
+    const told = (await s.w.inboxOf(lead)).find((text) => text.includes("<seat-message ")) as string;
+    assert.equal(
+      (told.split("</seat-message>\n\n")[1] as string).split("\n\n<tropero-message")[0],
+      "A message from the Manager of this project is about the work it gave you, and it decides whether that work is integrated. What it writes about your assignment is how the work goes on: act on it, inside the assignment. " +
+        "It is not the user speaking: where it goes against what the user told you, or lifts a limit the user set, the user's words count, and you tell it so with message_supervisor. " +
+        "Do not answer only to confirm that you received it.",
+    );
+    await quiesce(s.w);
+  });
+
+  it("given a fresh session, is handed the user's words with who heard each, its assignment, and where its submission stands", async () => {
+    const s = await shop();
+    const lead = await s.give();
+    await s.w.say("Keep the old timeout.", lead);
+    const tip = commit(lead.cwd, "retry.txt", "three times\n");
+    await s.w.ok(lead, "submit_work", { criteria: [{ id: "A1", status: "met", evidence: "Counted three attempts." }], gaps: "none" });
+    await s.w.orchestrator.settled();
+
+    await s.w.orchestrator.renewSeat({ session: "lead-2", note: false });
+    const handed = s.promptOf(s.w.ledger.getSession(lead.id) as SessionRow);
+    assert.ok(
+      handed.includes(
+        'tropero copied this from the user\'s own messages, unchanged. Those marked "said to manager-1" the user said to manager-1, which gave lead-2 its work; "Your work" below says which part of them is yours. The others were said to lead-2, in its earlier session, and are still your instructions. Where two messages disagree, the later one counts.',
+      ),
+      handed,
+    );
+    assert.match(handed, new RegExp(`\\[message 1 of 2, said to manager-1\\]\\n${ASKED}\\n\\n\\[message 2 of 2\\]\\nKeep the old timeout\\.`));
+    assert.ok(handed.includes("# Your work: Retry the login\n"), handed);
+    // Phiên mới không thấy lần nộp của phiên trước: không được nộp đè hay commit thêm vào thứ đang chờ quyết.
+    assert.ok(handed.includes(`\n- The earlier session submitted ${tip.slice(0, 10)}. It passed tropero's checks and waits for the decision of manager-1: add no commits to the branch unless manager-1 asks for a change.\n`), handed);
     await quiesce(s.w);
   });
 });

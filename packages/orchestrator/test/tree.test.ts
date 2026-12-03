@@ -588,6 +588,9 @@ describe("write lanes", () => {
       '"src/b" is outside your own lane (src/a). An agent you start can change only files that you may change yourself.\nGive it paths inside your lane in "writes", or ask your owner with await_owner for a wider lane.',
     );
     await w.delegate("fixer", "Inside", busy("Y", 5_000), { writes: ["src/a/x"] }, builder);
+    // Không khai `writes`: agent con giữ cả làn của cha, không rộng hơn; ở đây làn đó đang có người giữ một phần.
+    const whole = await w.tool(builder, "delegate_agent", { agent_type: "fixer", title: "All of it", task: "x", acceptance: [DONE] });
+    assert.match(whole.text, /^Nothing was started: src\/a overlaps the lane of fixer-1 \(src\/a\/x\)/);
     const sibling = await w.tool(builder, "delegate_agent", { agent_type: "fixer", title: "Same place", task: "x", acceptance: [DONE], writes: ["src/a/x/y.ts"] });
     assert.match(sibling.text, /^Nothing was started: src\/a\/x\/y\.ts overlaps the lane of fixer-1 \(src\/a\/x\)/);
 

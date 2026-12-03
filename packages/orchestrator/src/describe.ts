@@ -16,7 +16,7 @@ export function describeDelegation(delegation: Delegation, title: string): strin
     const place = delegation.place;
     const dirty = place.ownerDirty > 0 ? ` Your directory has ${place.ownerDirty === 1 ? "1 uncommitted change" : `${place.ownerDirty} uncommitted changes`}: the agent does not see ${place.ownerDirty === 1 ? "it" : "them"}.` : "";
     lines.push(`It works in a worktree of its own on branch ${place.branch}, which started from your commit ${place.base.slice(0, 10)}.${dirty} Its result will say what tropero read on that branch; nothing reaches your directory until you merge it.`);
-    if (delegation.writes) lines.push(`Its lane is ${describeLane(delegation.writes)}. It holds that lane only in its own worktree, so the same files can still be given to another agent.`);
+    if (delegation.writes) lines.push(`Its lane is ${describeLane(delegation.writes)}, in its own worktree.`);
   } else if (delegation.writes) {
     lines.push(`It may change files in ${describeLane(delegation.writes)}. Until it finishes, no other agent can be given those files, so do not change them yourself either.`);
   }
@@ -43,7 +43,7 @@ export function describeCandidates(group: CandidateDelegation): string {
   if (group.failed.length > 0) {
     lines.push(`You asked for ${group.asked}; ${group.failed.length === 1 ? "one" : group.failed.length} could not be started: ${group.failed.join(" | ")}`);
   }
-  if (first.writes) lines.push(`Their lane is ${describeLane(first.writes)}, each in its own worktree, so the same files can still be given to another agent.`);
+  if (first.writes) lines.push(`Their lane is ${describeLane(first.writes)}, each in its own worktree.`);
   for (const field of first.unsupported) lines.push(`Note: the "${field.field}" setting of this agent type is not enforced for these agents (${field.reason}).`);
   return lines.join("\n");
 }
@@ -111,7 +111,7 @@ export function describeDelegatedWork(done: Delegated): string {
   return [
     `Accepted: ${done.handle} will carry out "${done.title}" on branch ${done.branch}, which starts from ${done.target} at ${done.base.slice(0, 10)}.`,
     `tropero is setting up its worktree${done.setup ? " and running the project's setup command in it" : ""}; ${done.handle} opens when that is done, with what the user said to you attached word for word. If the setup fails, a [tropero] message tells you.`,
-    `Nothing arrives while ${done.handle} works. tropero writes to you when there is something for you to decide; until then there is nothing to do about it. list_staff shows it once it has opened.`,
+    `tropero writes to you when its work needs your decision. list_staff shows where it stands.`,
   ].join("\n");
 }
 
@@ -129,7 +129,7 @@ export function describeSubmitted(done: Submitted): string {
   return [
     `Submitted: branch ${done.branch} at ${sha(done.head)}, to go into ${done.target}.${done.replaced ? " Your earlier submission, which had no outcome yet, is withdrawn." : ""}`,
     `tropero now checks ${lane}that it joins ${done.target} without conflicts. ${gates}`,
-    "The outcome arrives as a [tropero] message: end your turn now, and add no commits to the branch until it arrives.",
+    "End your turn now. Add no commits to the branch until tropero tells you the outcome or your Manager asks for a change; after a change, call submit_work again, which replaces this submission.",
   ].join("\n");
 }
 
