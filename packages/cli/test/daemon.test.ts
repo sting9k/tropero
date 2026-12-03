@@ -10,6 +10,7 @@ import { asHostSessionId, isTroperoError, sleep } from "@tropero/core";
 import { FakeHost } from "@tropero/host";
 import { Ledger } from "@tropero/ledger";
 import { Rooms } from "@tropero/rooms";
+import { gitServer } from "../../git/test/remote.ts";
 import { controlRequest, readDaemonInfo, startDaemon, type Daemon, type DaemonOptions, type StatusReport } from "../src/daemon.ts";
 import { run } from "../src/main.ts";
 
@@ -335,6 +336,52 @@ describe("tropero daemon", () => {
       assert.equal((await s.cli("inbox")).out, "Nothing is waiting for you, and no question or alert is open.");
     } finally {
       await s.cleanup();
+    }
+  });
+
+  it("puts a Chief's request to create a repository in the inbox: deny sends the user's reason to the Chief, approve creates the repository and trusts it", async () => {
+    const s = await sandbox();
+    const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "tropero-prepare-")));
+    try {
+      await s.start();
+      await s.cli("chief", "--provider", "fake/model", "--cwd", root);
+      await s.host.deliver(asHostSessionId("fake_1"), { messageId: "user-1", text: "Set up a shop project.", behavior: "queue" });
+      await s.host.waitForTurn(asHostSessionId("fake_1"), 2_000);
+      const chief = await s.mcpFor("fake_1");
+      const ask = async (name: string) => textOf(await chief.callTool({ name: "prepare_repository", arguments: { directory: path.join(root, name) } }));
+
+      assert.match(await ask("shop"), /^Asked: item 1 waits for the user's approval\./);
+      const inbox = (await s.cli("inbox")).out;
+      assert.ok(inbox.includes(`chief-1 asks for your approval: creating a new Git repository at ${root}/shop`), inbox);
+      assert.match(inbox, /\n {3}Next: {3}tropero approve 1\n {6}or: {2}tropero deny 1 "<why>"\n/);
+      assert.ok(s.log.some((line) => line.startsWith(`needs you: chief-1 asks for your approval: creating a new Git repository at ${root}/shop`) && line.endsWith("(next: tropero approve 1)")), s.log.join("\n"));
+
+      const denied = await s.cli("deny", "1", "Not", "there:", "use shop-2.");
+      assert.equal(denied.out, `Denied item 1: creating a new Git repository at ${root}/shop does not happen. chief-1 is told your reason, in your words.`, denied.err);
+      await until(async () => (await s.received("fake_1")).some((text) => text.includes("<user-answer>\nNot there: use shop-2.\n</user-answer>")), "the reason to reach the Chief");
+      assert.equal(existsSync(path.join(root, "shop")), false);
+
+      await ask("shop-2");
+      const approved = await s.cli("approve", "2");
+      assert.match(approved.out, new RegExp(`^Approved item 2\\. A new Git repository is at ${root}/shop-2, on branch main at commit [0-9a-f]{10}\\. It is trusted\\.$`), approved.err);
+      assert.equal(execFileSync("git", ["log", "--format=%s"], { cwd: path.join(root, "shop-2"), encoding: "utf8" }).trim(), "Start of the repository");
+      assert.ok(s.log.includes(`the user approved item 2: creating a new Git repository at ${root}/shop-2, asked by chief-1 (done)`), s.log.join("\n"));
+      // Tin thật, trong kho tin cậy của người: Chief mở được một Lead ở đó.
+      assert.match(textOf(await chief.callTool({ name: "start_coordinator", arguments: { role: "lead", directory: path.join(root, "shop-2"), part: "The shop is yours." } })), /^Started: lead-1, /);
+
+      // Chỗ đó bị chiếm sau lúc xin: lệnh duyệt nói việc không làm được, và thoát với mã lỗi.
+      await ask("shop-4");
+      mkdirSync(path.join(root, "shop-4"));
+      writeFileSync(path.join(root, "shop-4", "notes.md"), "mine\n");
+      const undone = await s.cli("approve", "3");
+      assert.deepEqual([undone.code, undone.out], [1, `Approved item 3. It was not done. Nothing was put at ${root}/shop-4: the folder there is not empty.`]);
+
+      await ask("shop-3");
+      assert.equal((await s.cli("deny", "4")).out, `Denied item 4: creating a new Git repository at ${root}/shop-3 does not happen. chief-1 is told that you refused, with no reason given.`);
+      assert.equal((await s.cli("approve", "2")).err, `error: Item 2 was already approved: A new Git repository is at ${root}/shop-2, on branch main at commit ${execFileSync("git", ["rev-parse", "--short=10", "HEAD"], { cwd: path.join(root, "shop-2"), encoding: "utf8" }).trim()}. It is trusted.\nRun "tropero inbox" to see what is still waiting.`);
+    } finally {
+      await s.cleanup();
+      rmSync(root, { recursive: true, force: true });
     }
   });
 
@@ -851,6 +898,70 @@ describe("tropero daemon", () => {
       assert.match(bad.err, /lead needs --provider <provider\/model>/);
     } finally {
       await s.cleanup();
+    }
+  });
+});
+
+describe("tropero prepare, typed by the user", () => {
+  const trusted = async (s: Awaited<ReturnType<typeof sandbox>>, dir: string) => (JSON.parse((await s.cli("definitions", "--cwd", dir, "--json")).out) as { trusted: boolean }).trusted;
+
+  it("creates a new repository at once, with no daemon and nothing to approve, and trusts it; a place that is taken is refused", async () => {
+    const s = await sandbox();
+    const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "tropero-prepare-")));
+    try {
+      const shop = path.join(root, "shop");
+      const made = await s.cli("prepare", shop);
+      assert.match(
+        made.out,
+        new RegExp(`^A new Git repository is at ${shop}, on branch main at commit [0-9a-f]{10}\\.\nIt has one empty commit, and it is trusted: a Lead, a Manager or the Chief can open a session there\\.$`),
+        made.err,
+      );
+      assert.deepEqual([made.code, execFileSync("git", ["log", "--format=%s"], { cwd: shop, encoding: "utf8" }).trim(), await trusted(s, shop)], [0, "Start of the repository", true]);
+
+      writeFileSync(path.join(root, "notes.md"), "mine\n");
+      assert.deepEqual(
+        [await s.cli("prepare", shop), await s.cli("prepare", root), await s.cli("prepare")].map((result) => [result.code, result.err]),
+        [
+          [1, `error: ${shop} is already a Git repository.\nNothing needs preparing there. Sessions open in it once it is trusted: tropero trust ${shop}`],
+          [1, `error: A repository cannot be put at ${root}: the folder there is not empty.\nPick a path where nothing is yet, or an empty folder, under a folder that exists.`],
+          [1, "error: prepare needs a folder, and an address after --clone, for example: tropero prepare ~/work/shop --clone https://example.com/team/shop.git"],
+        ],
+      );
+    } finally {
+      await s.cleanup();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("fetches a repository over https, prints the files a session there would load, and leaves it untrusted; an address of another kind is refused", async () => {
+    const s = await sandbox();
+    const server = await gitServer();
+    const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "tropero-prepare-")));
+    try {
+      const head = server.add("kit", { "README.md": "# Kit\n", "CLAUDE.md": "Do this.\n" }) as string;
+      const kit = path.join(root, "kit");
+      const fetched = await s.cli("prepare", kit, "--clone", server.url("kit"));
+      assert.equal(
+        fetched.out,
+        [
+          `The repository from ${server.url("kit")} is at ${kit}, on branch main at commit ${head.slice(0, 10)}.`,
+          "It carries files that a session opened there would load or act on:",
+          "- CLAUDE.md: instructions an agent reads",
+          `It is not trusted yet. Once you have looked at it: tropero trust ${kit}`,
+        ].join("\n"),
+        fetched.err,
+      );
+      assert.deepEqual([readFileSync(path.join(kit, "README.md"), "utf8"), await trusted(s, kit)], ["# Kit\n", false]);
+
+      const refused = await s.cli("prepare", path.join(root, "other"), "--clone", "http://example.com/kit.git");
+      assert.deepEqual(
+        [refused.code, refused.err, existsSync(path.join(root, "other"))],
+        [1, 'error: tropero does not fetch from "http://example.com/kit.git": it uses "http://", and only "https://", "ssh://" and the form "host:path" are taken.\nGive an "https://" or "ssh://" address, or the form "host:path".', false],
+      );
+    } finally {
+      await server.close();
+      await s.cleanup();
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });

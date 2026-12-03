@@ -100,6 +100,8 @@ export interface ApprovalRow {
   /** Việc người đã duyệt làm xong lúc nào, và kết cục một dòng. */
   finishedAt: number | null;
   outcome: string | null;
+  /** Việc đã được duyệt đang làm tới đâu, do loại mục tự ghi; `null` khi chưa bắt đầu hoặc loại không cần. */
+  progress: unknown;
 }
 
 export type SubmissionState = "queued" | "checking" | "waiting" | "returned" | "integrating" | "integrated" | "withdrawn";
@@ -214,7 +216,7 @@ export interface WorkReportRow {
 const WORKTREE_COLUMNS = "id, project, name, path, branch, base, target, session_id, state, kept_ref, note, created_at, removed_at";
 const ASSIGNMENT_COLUMNS =
   "id, project, worktree_id, handle, lead_id, delegated_by, delegated_generation, provider, mode, cwd, title, body, brief, intent_id, state, note, returns, created_at, opened_at, ended_at, expired_at";
-const APPROVAL_COLUMNS = "id, kind, project, subject, asked_by, intent_id, body, confirm, payload, state, decided_by, note, created_at, expires_at, decided_at, finished_at, outcome";
+const APPROVAL_COLUMNS = "id, kind, project, subject, asked_by, intent_id, body, confirm, payload, state, decided_by, note, created_at, expires_at, decided_at, finished_at, outcome, progress";
 const REPORT_COLUMNS = "id, assignment_id, event, detail, message_id, created_at";
 const SUBMISSION_COLUMNS = "id, assignment_id, head, target_at, candidate, claims, state, reason, detail, decided_by, integrated_as, created_at, checked_at, decided_at, settled_at";
 const GATE_RUN_COLUMNS = "id, project, submission_id, request_id, gate, gate_hash, required, commit_sha, attempt, exit_code, verdict, duration_ms, excerpt, log_path, created_at";
@@ -288,6 +290,7 @@ function toApproval(row: Row): ApprovalRow {
     decidedAt: count(row.decided_at),
     finishedAt: count(row.finished_at),
     outcome: text(row.outcome),
+    progress: row.progress === null ? null : JSON.parse(String(row.progress)),
   };
 }
 
@@ -847,14 +850,27 @@ export class WorkStore {
     return this.sql.run("UPDATE approvals SET finished_at = ?, outcome = ? WHERE id = ? AND state = 'approved' AND finished_at IS NULL", this.sql.now(), outcome, id) === 1;
   }
 
+  /** Việc đã được duyệt đang làm tới đâu, do loại mục tự ghi: lần khởi động sau đọc lại để làm nốt và dọn phần dở. */
+  noteApprovalProgress(id: number, progress: unknown): void {
+    this.sql.run("UPDATE approvals SET progress = ? WHERE id = ? AND state = 'approved' AND finished_at IS NULL", JSON.stringify(progress), id);
+  }
+
+  /**
+   * Lời từ chối của người là lời mới nhất của họ (D103): mục bị từ chối ghi lại bản ghi lời của phiên xin tại lúc đó, nên phiên
+   * chỉ xin lại được cùng việc khi người đã nói thêm điều gì sau lời từ chối.
+   */
+  rebaseApproval(id: number, intentId: number | null): void {
+    this.sql.run("UPDATE approvals SET intent_id = ? WHERE id = ?", intentId, id);
+  }
+
+  /** Các mục đang mở do một phiên xin, cũ trước. */
+  openApprovalsBy(askedBy: SessionId): ApprovalRow[] {
+    return this.sql.all(`SELECT ${APPROVAL_COLUMNS} FROM approvals WHERE state = 'open' AND asked_by = ? ORDER BY id`, askedBy).map(toApproval);
+  }
+
   /** Mục mang sẵn việc phải làm (`payload`) mà người đã duyệt nhưng việc chưa xong: tropero chết giữa chừng. Cũ trước. */
   unfinishedApprovals(): ApprovalRow[] {
     return this.sql.all(`SELECT ${APPROVAL_COLUMNS} FROM approvals WHERE state = 'approved' AND finished_at IS NULL AND payload IS NOT NULL ORDER BY id`).map(toApproval);
-  }
-
-  /** Số mục đang mở do một phiên xin. */
-  countOpenApprovalsBy(askedBy: SessionId): number {
-    return Number(this.sql.get("SELECT COUNT(*) AS n FROM approvals WHERE state = 'open' AND asked_by = ?", askedBy)?.n ?? 0);
   }
 
   // --- Báo cáo lên Manager (D76) ---

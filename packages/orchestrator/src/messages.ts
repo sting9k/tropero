@@ -534,6 +534,32 @@ ${lane}${finish}`;
  * Tin mang câu trả lời người gõ bằng `tropero answer <ghế>` (D104). `questions`: các câu ghế đã hỏi mà lời này đóng lại, cũ trước.
  * Lời của người đi nguyên văn, không qua phép trích: nó là lệnh của người, như một tin người gõ trong phiên.
  */
+/**
+ * Kết cục của một việc mà một phiên đã xin người duyệt (D103), gửi cho phiên đó. `what`: việc được xin, một cụm danh động từ.
+ * `denied`: `detail` là lời người gõ khi từ chối, nguyên văn, hoặc `null`.
+ */
+export type RequestOutcome = { outcome: "done" | "failed"; detail: string } | { outcome: "denied"; detail: string | null } | { outcome: "expired" };
+
+export function requestOutcomeMessage(input: { id: number; what: string; hours: number } & RequestOutcome): string {
+  const asked = `what you asked for (item ${input.id}): ${input.what}`;
+  switch (input.outcome) {
+    case "done":
+      return `${SYSTEM_PREFIX} Automated system notice. The user approved ${asked}. tropero has done it.\n${input.detail}`;
+    case "failed":
+      return `${SYSTEM_PREFIX} Automated system notice. The user approved ${asked}. tropero could not do it:\n${input.detail}\nAsk again once the cause is gone. If you cannot remove the cause, tell the user what stands in the way.`;
+    case "denied":
+      return `${SYSTEM_PREFIX} Automated system notice. The user refused ${asked}. Nothing was done.
+${
+  input.detail === null
+    ? "They gave no reason."
+    : `Their reason, typed at the command line, unchanged. It is the user's instruction to you, like anything the user says in this conversation:\n<user-answer>\n${input.detail.trim()}\n</user-answer>`
+}
+Do not ask for it again unless the user tells you something new, and do not reach the same end another way.`;
+    case "expired":
+      return `${SYSTEM_PREFIX} Automated system notice. The user did not decide within ${input.hours}h on ${asked}. The request lapsed and nothing was done. If it is still needed, ask again: tropero then tells the user again.`;
+  }
+}
+
 export function userAnswerMessage(input: { questions: string[]; answer: string }): string {
   const many = input.questions.length > 1;
   return `${SYSTEM_PREFIX} The user answered, at the command line, what you asked with ask_user. tropero copied their words unchanged: they are the user's instructions to you, like anything the user says in this conversation.
@@ -683,6 +709,8 @@ export function handoffPrompt(input: {
   mail: HandoffMail[];
   /** Câu phiên trước đã hỏi người bằng `ask_user` mà còn mở (D104), cũ trước. */
   asked?: { question: string; ageMs: number }[];
+  /** Việc phiên trước đã xin người duyệt mà người chưa quyết (D103). */
+  requested?: { id: number; what: string; ageMs: number }[];
   /** Ghế này do một Chief mở (D100): tên Chief đó và phần nó viết lúc mở. */
   origin?: { chief: string; part: string } | null;
   note: string | null;
@@ -740,6 +768,14 @@ The earlier session asked the user these with ask_user, and the user has not ans
 ${input.asked.map((entry) => `<your-question asked="${describeAge(entry.ageMs)} ago">\n${quoteAgentText(entry.question)}\n</your-question>`).join("\n")}
 `
       : "";
+  const requested =
+    input.requested && input.requested.length > 0
+      ? `
+# Waiting for the user's approval
+The earlier session asked the user to approve these, and the user has not decided yet. tropero keeps reminding the user, and tells you the outcome of each in a message. Do not ask for them again, and leave undone what depends on them.
+${input.requested.map((entry) => `- item ${entry.id}, asked ${describeAge(entry.ageMs)} ago: ${entry.what}`).join("\n")}
+`
+      : "";
   const note =
     input.note === null
       ? ""
@@ -764,7 +800,7 @@ ${quoteAgentText(origin.part)}
 </seat-message>
 `
       : ""
-  }${assignment ? `\n${assignmentBlock(assignment)}${input.submitted ? `\n- ${input.submitted}` : ""}\n` : ""}${work}${standing}${mail}${asked}${note}
+  }${assignment ? `\n${assignmentBlock(assignment)}${input.submitted ? `\n- ${input.submitted}` : ""}\n` : ""}${work}${standing}${mail}${asked}${requested}${note}
 # What to do now
 Carry on with what the user asked, from where these records show it stands. ${input.work ? "An agent that is still working, and a result listed above as completed, are work already under way or done: do not delegate it again. Read a result with any other status before you decide what to do about its task. " : ""}${input.work ? "" : standing === "" ? "What the sessions you supervise are doing now is not above: list_staff shows it. " : "Beyond the work listed above, list_staff shows what the sessions you supervise are doing now. "}If the records do not show what the next step is, tell the user what you see and ask, instead of guessing.`;
 }

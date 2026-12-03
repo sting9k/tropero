@@ -15,9 +15,14 @@ function sourceFiles(dir: string): string[] {
   });
 }
 
+/**
+ * Mọi thứ một file import: câu `import`/`export … from` (cả khi trải nhiều dòng), `import "x"`, và `import("x")`.
+ * Chữ `from "…"` nằm giữa một chuỗi văn bản không phải là import.
+ */
 function imports(file: string): string[] {
   const source = readFileSync(file, "utf8");
-  return [...source.matchAll(/(?:from|import)\s+["']([^"']+)["']/g)].map((match) => match[1] as string);
+  const statements = /^[ \t]*(?:import|export)\b[^;'"`]*?\bfrom\s+["']([^"']+)["']|^[ \t]*import\s+["']([^"']+)["']|\bimport\(\s*["']([^"']+)["']\s*\)/gm;
+  return [...source.matchAll(statements)].map((match) => (match[1] ?? match[2] ?? match[3]) as string);
 }
 
 /** Gói nào được import gói nào (ROADMAP.md: D1, D2, D8, D74, D81). */

@@ -177,7 +177,7 @@ describe("an item waiting for the user's approval", () => {
     const timed = request();
     const untimed = work.askApproval({ kind: "remove_worktree", project: PROJECT, subject: "worktree:1", askedBy: null, body: "x", confirm: null });
     assert.deepEqual(
-      [timed.payload, timed.intentId, timed.expiresAt, untimed.payload, untimed.intentId, untimed.expiresAt, work.countOpenApprovalsBy(manager.id)],
+      [timed.payload, timed.intentId, timed.expiresAt, untimed.payload, untimed.intentId, untimed.expiresAt, work.openApprovalsBy(manager.id).length],
       [{ directory: "/x" }, said.id, 61_000, null, null, null, 1],
     );
 
@@ -186,7 +186,7 @@ describe("an item waiting for the user's approval", () => {
     time.now += 1;
     assert.deepEqual(work.expireApprovals().map((row) => [row.id, row.state, row.decidedBy, row.decidedAt]), [[timed.id, "expired", "tropero", 61_000]]);
     assert.equal(work.decideApproval(timed.id, "approved", "user"), false, "an expired item can no longer be approved");
-    assert.deepEqual([work.expireApprovals(), work.openApprovals().map((row) => row.id), work.countOpenApprovalsBy(manager.id)], [[], [untimed.id], 0]);
+    assert.deepEqual([work.expireApprovals(), work.openApprovals().map((row) => row.id), work.openApprovalsBy(manager.id).length], [[], [untimed.id], 0]);
 
     // Đã duyệt mà việc chưa xong (tropero chết giữa chừng): chỉ mục mang sẵn việc phải làm mới được làm nốt.
     const next = request();

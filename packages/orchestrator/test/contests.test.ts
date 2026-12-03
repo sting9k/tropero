@@ -129,7 +129,8 @@ describe("several candidates for one task", () => {
       refused.text,
       'implementer-1 is one of the candidates for "Retry the login", so it cannot be given a different task while they are being compared.\nUse steer_agent to add guidance, or stop_agent to take it out of the comparison.',
     );
-    assert.equal(s.w.ledger.openRequestOf(s.agent(1).id)?.body, ASK.task);
+    // Nhiệm vụ gần nhất của nó vẫn là nhiệm vụ cũ, dù lượt của nó đã kết thúc hay chưa.
+    assert.equal(s.w.ledger.latestRequestFor(s.agent(1).id)?.body, ASK.task);
 
     const table = await s.table();
     const rows = [...table.matchAll(/^Candidate ([AB]) \((implementer-\d), reported (\w+)\): branch \S+, (\d commits?, \d files? changed \(\+\d -\d\))\n  files: (.+)\n  out_of_lane: (.+)\n  gates: (.+)\n  claims: (.+)\n/gm)].map((row) => row.slice(1));

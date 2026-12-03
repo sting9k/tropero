@@ -77,7 +77,10 @@ import {
   truncateMiddle,
   type IntentView,
 } from "./messages.ts";
+import { canonicalPath } from "@tropero/git";
 import { Asks } from "./asks.ts";
+import { PREPARE_KIND, Preparations, describePreparationRequest, planPreparation } from "./prepare.ts";
+import { Requests } from "./requests.ts";
 import { DayBudget } from "./day-budget.ts";
 import { Environment, describeEnvironment } from "./environment.ts";
 import { rowOf, toolNames, type Condition } from "./roles.ts";
@@ -91,6 +94,7 @@ import {
   MESSAGE_SUPERVISOR,
   STAFF_EVIDENCE,
   START_COORDINATOR,
+  PREPARE_REPOSITORY,
   cleanTitle,
   delegateTool,
   optionalCount,
@@ -253,6 +257,7 @@ export class Orchestrator implements ToolSurface {
   private readonly work: Work;
   private readonly approvals: Approvals;
   private readonly asks: Asks;
+  private readonly requests: Requests;
   private readonly day: DayBudget;
   private readonly environment: Environment;
   private readonly calls: HumanCalls;
@@ -383,6 +388,21 @@ export class Orchestrator implements ToolSurface {
     this.evidence = new Evidence({ ledger: this.ledger, limits: this.limits, modelChoices: this.modelChoices, oversees: (callerId, treeId) => this.supervision.oversees(callerId, treeId) });
     this.intents = new Intents({ host: this.host, ledger: this.ledger, limits: this.limits, transcriptLimit: this.transcriptLimit });
     this.asks = new Asks({ ledger: this.ledger, clock: this.clock, limits: this.limits, intents: this.intents, callHuman, touch: (id) => this.touch(id) });
+    this.requests = new Requests({
+      ledger: this.ledger,
+      clock: this.clock,
+      limits: this.limits,
+      approvals: this.approvals,
+      intents: this.intents,
+      approveWaitMs: options.approveWaitMs ?? 20_000,
+      callHuman,
+      touch: (id) => this.touch(id),
+      onError: (error) => options.onError?.(error),
+    });
+    this.requests.register(
+      PREPARE_KIND,
+      new Preparations({ note: (approval, progress) => this.ledger.work.noteApprovalProgress(approval, progress), trust: (project) => options.trust?.(project), projectOf }),
+    );
     this.audit = new Audit({ ledger: this.ledger, evidence: this.evidence });
     this.supervision = new Supervision({
       host: this.host,
@@ -447,6 +467,8 @@ export class Orchestrator implements ToolSurface {
     this.backfillProjects();
     // Trước vòng xử lý đầu tiên: phân công mà tiến trình trước bỏ dở được dọn và Manager của nó được báo.
     void this.exclusive(() => this.guarded(() => this.work.recover()));
+    // Việc người đã duyệt mà tiến trình trước chưa làm xong (D103).
+    this.requests.recover();
     this.detach = this.host.subscribe((event) => this.onEvent(event));
     this.sweep = setInterval(() => this.schedule(0, true), this.sweepMs);
     this.sweep.unref();
@@ -455,6 +477,7 @@ export class Orchestrator implements ToolSurface {
 
   stop(): void {
     this.work.stop();
+    this.requests.stop();
     this.detach?.();
     this.detach = null;
     if (this.sweep) clearInterval(this.sweep);
@@ -474,6 +497,10 @@ export class Orchestrator implements ToolSurface {
       // Việc đang chạy ở nền (phân công đang được chuẩn bị, lần nộp đang được xét): xong hoặc hỏng hẳn thì mới coi là yên.
       if (this.work.busy) {
         await this.work.settled();
+        continue;
+      }
+      if (this.requests.busy) {
+        await this.requests.settled();
         continue;
       }
       if (seen === this.chain && !this.timer) return;
@@ -546,6 +573,20 @@ export class Orchestrator implements ToolSurface {
       this.requireVacant(role, project, input.operation);
       throw error;
     }
+  }
+
+  /**
+   * `prepare_repository` (D101): Chief xin người cho tropero dựng một repo. Không gì được làm ở đây: lời xin thành một mục chờ
+   * duyệt mang đúng việc sẽ làm, và kết cục tới Chief bằng tin (D103).
+   */
+  private async askToPrepare(caller: SessionRow, input: { directory: string; clone: string | null }): Promise<string> {
+    const operation = `tool.${PREPARE_REPOSITORY.name}`;
+    // Dạng chuẩn của tham số: cùng đích và cùng địa chỉ là cùng một lời xin, dù đích được viết qua một symlink.
+    const directory = path.isAbsolute(input.directory) ? await canonicalPath(input.directory) : input.directory;
+    return this.requests.ask(caller, { kind: PREPARE_KIND, tool: PREPARE_REPOSITORY.name, subject: JSON.stringify([directory, input.clone]) }, async () => {
+      const plan = await planPreparation({ directory, clone: input.clone }, { operation, owns: (target) => this.work.owns(target) });
+      return { project: null, body: describePreparationRequest(caller.handle ?? caller.id, plan), payload: plan.payload };
+    });
   }
 
   /** Provider và chế độ của Lead mà tropero mở thay một ghế giám sát (D83, D100). */
@@ -824,6 +865,7 @@ export class Orchestrator implements ToolSurface {
         mail: this.supervision.handoffMail(root),
         origin: ((origin) => (origin ? { chief: this.ledger.getSession(origin.openedBy)?.handle ?? "the Chief", part: origin.part } : null))(this.ledger.originOf(root.id)),
         asked: this.asks.openOf(root.id).map((ask) => ({ question: ask.question, ageMs: this.clock.now() - ask.createdAt })),
+        requested: this.requests.openOf(root.id),
         note: note.text,
         standing: root.role === "manager" && root.project !== null ? this.work.standing(root.project) : [],
         ...((assignment) => (assignment ? { assignment: this.work.view(assignment), submitted: this.work.submitted(assignment) } : {}))(this.work.assignmentOf(root)),
@@ -916,6 +958,7 @@ export class Orchestrator implements ToolSurface {
     this.ledger.transaction(() => {
       this.ledger.closeSession(seat.id);
       this.asks.drop(seat.id);
+      this.requests.drop(seat.id);
       onClose?.();
     });
     this.forget(seat.id);
@@ -2235,6 +2278,8 @@ export class Orchestrator implements ToolSurface {
           return { text: (await this.readEnvironment(optionalText(input, "filter") ?? null)).text };
         case "start_coordinator":
           return { text: await this.startCoordinator(session, { role: text("role"), directory: text("directory"), part: text("part") }) };
+        case "prepare_repository":
+          return { text: await this.askToPrepare(session, { directory: text("directory"), clone: optionalText(input, "clone") ?? null }) };
         case "list_peers":
           return { text: this.supervision.peers(session) };
         case "delegate_work": {
@@ -2334,6 +2379,7 @@ export class Orchestrator implements ToolSurface {
     }
     for (const id of [...this.compacted]) await this.guarded(() => this.reanchor(id));
     await this.guarded(() => this.asks.sweep(targets));
+    if (full) await this.guarded(async () => this.requests.sweep());
     for (const root of this.roots.ailing(full, targets)) await this.guarded(() => this.roots.mend(root));
     if (full && this.clock.now() - this.lastHealthAt >= this.healthEveryMs) {
       this.lastHealthAt = this.clock.now();

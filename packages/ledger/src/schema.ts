@@ -777,4 +777,9 @@ export const MIGRATIONS: readonly string[] = [
     part       TEXT NOT NULL
   ) STRICT;
   `,
+  // 25: việc người đã duyệt được làm tới đâu (D103).
+  `
+  -- JSON do loại mục tự ghi trong lúc làm việc đã được duyệt, để lần khởi động sau biết phần nào đã xong và dọn phần dở.
+  ALTER TABLE approvals ADD COLUMN progress TEXT;
+  `,
 ];

@@ -33,10 +33,15 @@ export interface RemoteFacts {
   branch: string | null;
 }
 
+/** Địa chỉ Git thật sự gọi cho `url`, sau các luật `insteadOf` trong cấu hình của người. Không ra mạng. */
+export function effectiveUrl(url: string): Promise<string> {
+  return git(process.cwd(), ["ls-remote", "--get-url", "--", url]);
+}
+
 /** Hỏi máy chủ một repo đang ở đâu, không lấy gì về. Ném `GitError` khi không hỏi được. */
 export async function inspectRemote(url: string, options: { signal?: AbortSignal } = {}): Promise<RemoteFacts> {
   const cwd = process.cwd();
-  const effective = await git(cwd, ["ls-remote", "--get-url", "--", url]);
+  const effective = await effectiveUrl(url);
   const out = (await runRemoteGit(cwd, ["ls-remote", "--symref", "--", url, "HEAD"], { timeoutMs: ASK_REMOTE_MS, ...options })).stdout;
   const head = /^([0-9a-f]{40,64})\tHEAD$/m.exec(out)?.[1] ?? null;
   const branch = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(out)?.[1] ?? null;
@@ -63,9 +68,16 @@ async function beside(target: string): Promise<string> {
   return temp;
 }
 
-async function building<T extends Built>(target: string, build: (temp: string) => Promise<Omit<T, "temp">>): Promise<T> {
+/** Điều người gọi muốn biết trong lúc dựng. `started`: thư mục tạm vừa được tạo, trước khi có gì trong đó, để người gọi ghi lại mà dọn nếu tiến trình chết. */
+export interface BuildOptions {
+  signal?: AbortSignal;
+  started?: (temp: string) => void;
+}
+
+async function building<T extends Built>(target: string, options: BuildOptions, build: (temp: string) => Promise<Omit<T, "temp">>): Promise<T> {
   const temp = await beside(target);
   try {
+    options.started?.(temp);
     return { ...(await build(temp)), temp } as T;
   } catch (error) {
     await rm(temp, { recursive: true, force: true });
@@ -78,8 +90,8 @@ async function building<T extends Built>(target: string, build: (temp: string) =
  * danh tính Git của người; máy chưa đặt danh tính thì mang một danh tính trung tính, chỉ cho commit này. Commit không được ký:
  * tiến trình này không có ai để nhập mật khẩu của khoá.
  */
-export async function buildNewRepository(target: string): Promise<Built & { identity: "user" | "neutral" }> {
-  return building(target, async (temp) => {
+export async function buildNewRepository(target: string, options: BuildOptions = {}): Promise<Built & { identity: "user" | "neutral" }> {
+  return building(target, options, async (temp) => {
     await runGit(temp, ["init", "-q", "-b", "main"]);
     const known = async (key: string) => (await runGit(temp, ["config", "--get", key], { allow: [1] })).stdout.trim() !== "";
     const identity = (await known("user.name")) && (await known("user.email")) ? ("user" as const) : ("neutral" as const);
@@ -92,13 +104,14 @@ export async function buildNewRepository(target: string): Promise<Built & { iden
  * Lấy một repo từ xa về thư mục tạm cạnh đích (D101): clone không checkout, đọc cây để biết repo mang những file cấu hình nào,
  * rồi mới checkout. Hook, fsmonitor, bundle URI và submodule đều tắt; LFS không tải gì. Hỏng ở bước nào thì thư mục tạm bị xoá.
  */
-export async function buildClone(url: string, target: string, options: { signal?: AbortSignal } = {}): Promise<BuiltClone> {
-  return building(target, async (temp) => {
-    await runRemoteGit(path.dirname(temp), ["clone", "-q", "--no-checkout", "--no-recurse-submodules", "--", url, temp], { timeoutMs: CLONE_MS, ...options });
+export async function buildClone(url: string, target: string, options: BuildOptions = {}): Promise<BuiltClone> {
+  const remote = { timeoutMs: CLONE_MS, ...(options.signal ? { signal: options.signal } : {}) };
+  return building(target, options, async (temp) => {
+    await runRemoteGit(path.dirname(temp), ["clone", "-q", "--no-checkout", "--no-recurse-submodules", "--", url, temp], remote);
     const head = await resolveCommit(temp, "HEAD");
     if (head === null) throw new GitError(["clone", url], null, "", "brought no commit: the repository there is empty");
     const loaded = await loadedFiles(temp, head);
-    await runRemoteGit(temp, ["reset", "-q", "--hard", head], { timeoutMs: CLONE_MS, ...options });
+    await runRemoteGit(temp, ["reset", "-q", "--hard", head], remote);
     return { head, branch: await currentBranch(temp), loaded };
   });
 }

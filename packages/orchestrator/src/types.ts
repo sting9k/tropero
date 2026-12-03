@@ -128,6 +128,10 @@ export interface OrchestratorLimits {
   environmentTokensPerDay: number;
   /** Số câu một ghế giám sát được để mở với người cùng lúc (D104); câu kế tiếp bị từ chối. */
   askMaxOpen: number;
+  /** Số việc một phiên được để chờ người duyệt cùng lúc (D103); lời xin kế tiếp bị từ chối. */
+  approvalMaxOpen: number;
+  /** Một việc do một phiên xin chờ người duyệt lâu nhất chừng này giờ, rồi hết hạn mà không gì được làm (D103). */
+  approvalExpireHours: number;
   /** Số ghế (Lead, Manager, Chief) đang mở mà từ đó Chief không mở thêm được ghế nào (D100). Lệnh của chính người không bị chặn. */
   maxOpenSeats: number;
   /**
@@ -286,7 +290,12 @@ export interface Integration {
 /** Kết cục của một quyết định của người (D73). */
 export type Decision =
   | { kind: "remove_worktree"; id: number; approved: boolean; what: string; outcome: Retirement }
-  | { kind: "integrate"; id: number; approved: boolean; what: string; work: { handle: string; branch: string }; landing: Landing };
+  | { kind: "integrate"; id: number; approved: boolean; what: string; work: { handle: string; branch: string }; landing: Landing }
+  /**
+   * Việc một phiên đã xin (D103). `request`: loại việc, ví dụ `prepare_repository`. `running`: người đã duyệt và việc còn đang chạy;
+   * kết cục tới phiên đã xin, và `tropero approve <số>` lần nữa in nó ra.
+   */
+  | { kind: "request"; request: string; id: number; approved: boolean; what: string; askedBy: string; state: "denied" | "done" | "failed" | "running"; outcome: string | null };
 
 export interface WorkEnd {
   handle: string;
@@ -345,6 +354,10 @@ export interface OrchestratorOptions {
    * trong đó chạy, và Chief không mở được ghế nào ở đó (D100). Bỏ trống: không dự án nào được tin.
    */
   trusted?: (project: string) => boolean;
+  /** Ghi một dự án vào danh sách người đã tin. Chỉ được gọi sau khi người duyệt một mục nói rõ điều đó: repo mới do tropero tạo (D101). */
+  trust?: (project: string) => void;
+  /** Sau khi duyệt một việc do một phiên xin, lệnh của người chờ kết cục lâu nhất chừng này; việc dài hơn chạy tiếp ở nền (D103). Mặc định 20 giây. */
+  approveWaitMs?: number;
   /**
    * Provider và chế độ của Lead mà tropero mở thay một ghế giám sát: Lead nhận việc của một Manager (D83) và Lead do Chief mở
    * (D100). Bỏ trống: provider của ghế đó, chế độ `flexible`.
@@ -746,6 +759,8 @@ export const DEFAULT_LIMITS: OrchestratorLimits = {
   mailMaxWaiting: 5,
   mailPerHour: 20,
   askMaxOpen: 3,
+  approvalMaxOpen: 5,
+  approvalExpireHours: 24,
   maxOpenSeats: 12,
   environmentTokensPerDay: 100_000_000,
   activeStepMaxMs: 5 * 60_000,

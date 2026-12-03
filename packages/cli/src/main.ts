@@ -33,13 +33,14 @@ Commands:
   stop <session> [reason...]           Stop an agent and every agent it started; with a Lead's name, stop all of its agents
   inbox [--all] [--json]               List what is waiting for you, each with the command to deal with it; --all adds what is still with the agents' owners
   approve <item> [<branch>] [--yes]    Approve an item of the inbox that asks for your approval; one that deletes files wants the branch name repeated, or --yes
-  deny <item>                          Deny it: what it asked to delete stays as it is
+  deny <item> [reason...]              Deny it: nothing it asked for happens. A session that asked is told your reason, in your words
   answer <session> <text...>           Answer an agent's question in place of its owner, or a question a Manager or the Chief asked you
   budget <session> [--add <tokens>]    Show the token limit of a session's tree, or raise it (for example --add 5M)
   budget --environment [--add <tokens>]  Show what all sessions used today against the daily limit, or raise it for today
   room [--json]                        Show the rooms: the agent configuration tropero's agents run with
   room login <claude|pi> [args...]     Give a room its own login, using the agent's own login command
   definitions [--cwd <dir>] [--json]   Show the effective agent definitions
+  prepare <dir> [--clone <url>]        Create a new Git repository at <dir>, or fetch one there over https or ssh
   trust [<dir>]                        Trust a project so its definitions load
   untrust [<dir>]                      Stop trusting a project
 
@@ -299,13 +300,21 @@ async function decide(args: Parsed, io: CliIo, approve: boolean): Promise<number
   const verb = approve ? "approve" : "deny";
   const id = Number(args.positional[1]);
   if (!Number.isInteger(id) || id <= 0) throw new Error(`${verb} needs the number of an item, as "tropero inbox" prints it in its commands, for example: tropero ${verb} 3`);
-  const confirm = args.positional[2];
+  // Sau số mục: khi duyệt là tên nhánh gõ lại; khi từ chối là lý do, lời của người gửi tới phiên đã xin.
+  const rest = args.positional.slice(2).join(" ");
   const done = await controlRequest<import("@tropero/orchestrator").Decision>(troperoHome(), "POST", "decide", {
     id,
     approve,
-    ...(confirm !== undefined ? { confirm } : {}),
+    ...(rest !== "" ? (approve ? { confirm: rest } : { note: rest }) : {}),
     ...(args.flags.has("yes") ? { yes: true } : {}),
   });
+  if (done.kind === "request") {
+    const said = rest === "" ? "that you refused, with no reason given" : "your reason, in your words";
+    if (done.state === "denied") io.out(`Denied item ${done.id}: ${done.what} does not happen. ${done.askedBy} is told ${said}.`);
+    else if (done.state === "running") io.out(`Approved item ${done.id}: tropero is ${done.what}, and it is taking a while. ${done.askedBy} is told when it ends; "tropero approve ${done.id}" prints the outcome once there is one.`);
+    else io.out(`Approved item ${done.id}. ${done.state === "done" ? "" : "It was not done. "}${done.outcome ?? ""}`.trimEnd());
+    return done.state === "failed" ? 1 : 0;
+  }
   if (done.kind === "integrate") {
     io.out(done.approved ? describeLanding(done.landing, done.work, true) : `Denied item ${done.id}: ${done.what} does not happen. ${done.work.handle} and its Manager are told that you declined; tell the Manager what you want changed.`);
     return 0;
@@ -316,6 +325,37 @@ async function decide(args: Parsed, io: CliIo, approve: boolean): Promise<number
   }
   const kept = done.outcome.state === "removed" && done.outcome.keptRef ? ` Its commits that were in no other branch are kept under ${done.outcome.keptRef}.` : "";
   io.out(`Approved item ${done.id}: ${done.what} is removed, with the files that existed only there.${kept}`);
+  return 0;
+}
+
+/**
+ * `tropero prepare /work/shop [--clone <url>]`: dựng một repo mới, hoặc lấy một repo về (D101). Người tự gõ lệnh nên không có mục
+ * duyệt, và việc chạy ngay trong tiến trình này: một lần lấy về dài không phụ thuộc daemon đang chạy hay không.
+ */
+async function prepare(args: Parsed, io: CliIo): Promise<number> {
+  const { describeLoaded, describePrepared, inWorktrees, planPreparation, prepareRepository } = await import("@tropero/orchestrator");
+  const target = args.positional[1];
+  const clone = args.flags.get("clone");
+  if (!target || clone === true) throw new Error("prepare needs a folder, and an address after --clone, for example: tropero prepare ~/work/shop --clone https://example.com/team/shop.git");
+  const home = troperoHome();
+  const plan = await planPreparation({ directory: path.resolve(target), clone: clone ?? null }, { operation: "cli.prepare", owns: (directory) => inWorktrees(home, directory), byUser: true });
+  // Git chạy trong nhóm tiến trình riêng: Ctrl-C phải tự dừng nó, và thư mục tạm được dọn.
+  const stop = new AbortController();
+  const interrupt = () => stop.abort();
+  process.once("SIGINT", interrupt);
+  const prepared = await prepareRepository(plan.payload, { signal: stop.signal }).finally(() => process.off("SIGINT", interrupt));
+  if (!prepared.ok) {
+    io.err(prepared.why);
+    return 1;
+  }
+  io.out(describePrepared(prepared));
+  if (prepared.clone === null) {
+    new TrustStore(home).trust(keyOf(locateProject(prepared.directory)));
+    io.out("It has one empty commit, and it is trusted: a Lead, a Manager or the Chief can open a session there.");
+    return 0;
+  }
+  io.out(describeLoaded(prepared.loaded));
+  io.out(`It is not trusted yet. Once you have looked at it: tropero trust ${prepared.directory}`);
   return 0;
 }
 
@@ -763,7 +803,7 @@ export function run(argv: string[], io: CliIo): number | Promise<number> {
     return 1;
   };
   try {
-    const args = parseArgs(argv, ["cwd", "paseo", "port", "provider", "title", "notify", "add", "mode"]);
+    const args = parseArgs(argv, ["cwd", "paseo", "port", "provider", "title", "notify", "add", "mode", "clone"]);
     switch (args.positional[0]) {
       case "serve":
         return serve(args, io, argv).catch(fail);
@@ -803,6 +843,8 @@ export function run(argv: string[], io: CliIo): number | Promise<number> {
         return definitions(args, io);
       case "room":
         return room(args, io).catch(fail);
+      case "prepare":
+        return prepare(args, io).catch(fail);
       case "trust":
         return trust(args, io, true);
       case "untrust":

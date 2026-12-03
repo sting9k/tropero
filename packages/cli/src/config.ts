@@ -81,6 +81,8 @@ const LIMITS: LimitRow[] = [
   ["mailMaxWaiting", "mailMaxWaiting", "integer", "Messages from one session that may wait unread for another; the next one is refused", null, 1],
   ["mailPerHour", "mailPerHour", "integer", "Messages one session may send to other sessions in an hour", null, 1],
   ["askMaxOpen", "askMaxOpen", "integer", "Questions one Manager or Chief may have waiting for you at once; the next one is refused", null, 1],
+  ["approvalMaxOpen", "approvalMaxOpen", "integer", "Things one session may have waiting for your approval at once; the next request is refused", null, 1],
+  ["approvalExpireHours", "approvalExpireHours", "integer", "Hours a request of a session waits for your approval before it lapses with nothing done", null, 1],
   ["maxOpenSeats", "maxOpenSeats", "integer", "Leads, Managers and Chiefs open at once, from which a Chief can open no further one; your own commands are not limited", null, 1],
   // Dưới một phút thì bước cộng dồn có thể ngắn hơn chu kỳ quét, và trần thời gian sẽ đếm thiếu.
   ["activeStepMaxSeconds", "activeStepMaxMs", "seconds", "Longest gap between two checks of an agent that counts as work; a longer one (the machine asleep) counts as this much", null, 60],

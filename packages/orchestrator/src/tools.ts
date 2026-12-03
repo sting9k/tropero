@@ -567,6 +567,22 @@ export const START_COORDINATOR: ToolDefinition = {
   },
 };
 
+export const PREPARE_REPOSITORY: ToolDefinition = {
+  name: "prepare_repository",
+  description:
+    "Ask the user to let tropero put a Git repository at a path: a new one, or one fetched from `clone`. Nothing happens until the user approves, and the outcome reaches you as a message. " +
+    "Use it for a project the user asked for that has no folder yet. A new repository is trusted from the start; a fetched one is not, and no session opens in it until the user trusts it.",
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["directory"],
+    properties: {
+      directory: { type: "string", description: "Absolute path the repository will have. Nothing may be there yet, or an empty folder; the folder above it must exist." },
+      clone: { type: "string", description: "Address to fetch from: https://, ssh://, or host:path. Leave out for a new, empty repository." },
+    },
+  },
+};
+
 /** Tool peer (D61): chỉ có khi `peers.enabled` bật, giữa các ghế cùng vai. */
 export const LIST_PEERS: ToolDefinition = {
   name: "list_peers",
@@ -715,7 +731,7 @@ export function parseCriteria(input: Record<string, unknown>, tool: string): Cri
  * `delegate_work`, và `read_evidence` (ghế giám sát thấy một lời mô tả khác).
  */
 export const FIXED_TOOLS: ReadonlyMap<string, ToolDefinition> = new Map(
-  [...AGENT_TOOLS, ...OWNER_TOOLS, LIST_STAFF, INSPECT_STAFF, READ_STAFF_TRANSCRIPT, MESSAGE_STAFF, INTEGRATE_BRANCH, STOP_LEAD, END_WORK, SUBMIT_WORK, MESSAGE_SUPERVISOR, ASK_USER, LIST_ENVIRONMENT, START_COORDINATOR, LIST_PEERS, MESSAGE_PEER]
+  [...AGENT_TOOLS, ...OWNER_TOOLS, LIST_STAFF, INSPECT_STAFF, READ_STAFF_TRANSCRIPT, MESSAGE_STAFF, INTEGRATE_BRANCH, STOP_LEAD, END_WORK, SUBMIT_WORK, MESSAGE_SUPERVISOR, ASK_USER, LIST_ENVIRONMENT, START_COORDINATOR, PREPARE_REPOSITORY, LIST_PEERS, MESSAGE_PEER]
     .filter((tool) => tool.name !== READ_EVIDENCE.name)
     .map((tool) => [tool.name, tool]),
 );

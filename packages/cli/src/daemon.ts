@@ -204,6 +204,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       onError,
       onNeedsHuman: (item) => needsHuman(item),
       trusted: (project) => trust.isTrusted(project),
+      trust: (project) => trust.trust(project),
       ...(options.lead ? { lead: options.lead } : {}),
       ...(work ? { work } : {}),
       ...options.orchestrator,
@@ -342,12 +343,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           return send(200, report);
         }
         if (req.method === "POST" && route === "decide") {
-          const body = (await readBody(req)) as { id?: unknown; approve?: unknown; confirm?: unknown; yes?: unknown };
+          const body = (await readBody(req)) as { id?: unknown; approve?: unknown; confirm?: unknown; yes?: unknown; note?: unknown };
           if (typeof body.id !== "number" || !Number.isInteger(body.id) || typeof body.approve !== "boolean") {
             throw new TroperoError({ category: "invalid_request", operation: "control.decide", message: 'A whole number in "id" and true or false in "approve" are required.' });
           }
-          const decided = await orchestrator.decide({ id: body.id, approve: body.approve, ...(typeof body.confirm === "string" ? { confirm: body.confirm } : {}), ...(body.yes === true ? { yes: true } : {}) });
-          log(`the user ${decided.approved ? "approved" : "denied"} item ${decided.id}: ${decided.kind === "integrate" ? `${decided.what} (${decided.landing.state})` : `removing ${decided.what} (${decided.outcome.state})`}`);
+          const decided = await orchestrator.decide({ id: body.id, approve: body.approve, ...(typeof body.confirm === "string" ? { confirm: body.confirm } : {}), ...(body.yes === true ? { yes: true } : {}), ...(typeof body.note === "string" ? { note: body.note } : {}) });
+          const did = decided.kind === "integrate" ? `${decided.what} (${decided.landing.state})` : decided.kind === "request" ? `${decided.what}, asked by ${decided.askedBy} (${decided.state})` : `removing ${decided.what} (${decided.outcome.state})`;
+          log(`the user ${decided.approved ? "approved" : "denied"} item ${decided.id}: ${did}`);
           return send(200, decided);
         }
         if (req.method === "POST" && route === "answer") {

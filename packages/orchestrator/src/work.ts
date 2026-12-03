@@ -110,6 +110,12 @@ export interface Delegated {
  *
  * Mọi bước ghi sổ cái trước khi chạm Git và chạy lại được: tiến trình chết ở đâu thì `recover` và `advance` làm tiếp từ đó.
  */
+/** `cwd` nằm trong thư mục worktree của nhà tropero `dir`. */
+export async function inWorktrees(dir: string, cwd: string): Promise<boolean> {
+  const inside = path.relative(path.join(await canonicalPath(dir), "worktrees"), cwd);
+  return inside !== "" && !inside.startsWith("..") && !path.isAbsolute(inside);
+}
+
 export class Work {
   private readonly deps: WorkDeps;
   private readonly ledger: Ledger;
@@ -346,9 +352,7 @@ export class Work {
 
   /** Thư mục này nằm trong một worktree tropero tạo cho một việc: nó bị gỡ khi việc đó xong, nên không ghế nào được mở ở đó. */
   async owns(cwd: string): Promise<boolean> {
-    if (this.options === null) return false;
-    const inside = path.relative(path.join(await canonicalPath(this.options.dir), "worktrees"), cwd);
-    return inside !== "" && !inside.startsWith("..") && !path.isAbsolute(inside);
+    return this.options !== null && (await inWorktrees(this.options.dir, cwd));
   }
 
   /** Tên worktree chưa ai dùng: sổ cái này, nhánh, ref lưu và thư mục đều chưa có nó. Một nhà tropero khác trên cùng repo có thể đã lấy cùng số. */
