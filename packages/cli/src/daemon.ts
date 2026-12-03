@@ -10,11 +10,12 @@ import { MIN_GIT, gitVersion } from "@tropero/git";
 import type { HostAdapter } from "@tropero/host";
 import { Ledger, SEAT_ROLES, type LeadMode, type SeatRole } from "@tropero/ledger";
 import { createMcpHandler } from "@tropero/mcp";
-import { MCP_SERVER_NAME, Orchestrator, type DayBudgetView, type InboxItem, type OrchestratorOptions, type ProjectWorkView, type TreeView, type WorkOptions } from "@tropero/orchestrator";
+import { MCP_SERVER_NAME, Orchestrator, TRIGGER_BODY_MAX, type DayBudgetView, type InboxItem, type OrchestratorOptions, type ProjectWorkView, type RemoteLinks, type TreeView, type WorkOptions } from "@tropero/orchestrator";
 import { Rooms } from "@tropero/rooms";
 import { Runtime } from "@tropero/runtime";
 
 import { DEFAULT_MAX_RSS_MB, DEFAULT_PORT } from "./config.ts";
+import { TriggerFiles } from "./triggers.ts";
 
 const LEASE_KEY = "daemon";
 const LEASE_TTL_MS = 30_000;
@@ -29,7 +30,7 @@ export interface DaemonOptions {
   /** Cổng của MCP và API điều khiển. `0`: để hệ điều hành chọn (chỉ dùng cho kiểm thử). */
   port?: number;
   log?: (line: string) => void;
-  orchestrator?: Pick<OrchestratorOptions, "onUnsupported" | "limits" | "coalesceMs" | "sweepMs" | "debounceMs" | "retentionMs" | "expireAfterMs" | "healthEveryMs" | "modelChoices" | "candidates" | "peers">;
+  orchestrator?: Pick<OrchestratorOptions, "onUnsupported" | "limits" | "coalesceMs" | "sweepMs" | "debounceMs" | "retentionMs" | "expireAfterMs" | "healthEveryMs" | "modelChoices" | "candidates" | "peers" | "remote">;
   outbox?: { deliverTimeoutMs?: number; resendGraceMs?: number; confirmGraceMs?: number };
   /** Provider và chế độ của Lead mà tropero mở thay một Manager (G9) hay một Chief (G10). */
   lead?: OrchestratorOptions["lead"];
@@ -83,6 +84,8 @@ export interface StatusReport {
   work: ProjectWorkView[];
   /** Mức dùng hôm nay của cả môi trường so với trần ngày (D107). */
   day: DayBudgetView;
+  /** Đường sang tropero ở các máy khác (D111). */
+  remote: RemoteLinks;
 }
 
 const infoFile = (home: string) => path.join(home, "daemon.json");
@@ -135,7 +138,7 @@ const describeWait = (ms: number) => (ms < 90_000 ? `${Math.round(ms / 1000)}s` 
 
 /**
  * Tiến trình tropero: nối sổ cái với host, chạy bộ điều phối, và mở một cổng HTTP cục bộ cho
- * `/mcp` (agent gọi tool) và `/control/*` (CLI điều khiển).
+ * `/mcp` (agent gọi tool), `/control/*` (CLI điều khiển) và `/hooks/<tên nguồn>` (trigger từ ngoài, D114).
  */
 export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const log = options.log ?? (() => {});
@@ -192,6 +195,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const workOff = found?.supported ? null : `Git ${MIN_GIT.join(".")} or newer is needed, and this machine has ${found ? found.raw : "no git that runs"}`;
     if (workOff !== null) log(`warning: Managers cannot give work to Leads: ${workOff}`);
     const trust = new TrustStore(options.home);
+    const triggerFiles = new TriggerFiles(options.home);
+    let triggerProblem: string | null = null;
     const work: WorkOptions | null = workOff === null ? { dir: options.home } : null;
 
     const runtime = new Runtime({ host: options.host, ledger, onError, ...(options.outbox ? { outbox: options.outbox } : {}) });
@@ -208,6 +213,15 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       trust: (project) => trust.trust(project),
       distrust: (project) => trust.untrust(project),
       home: options.home,
+      triggers: {
+        sources: () => {
+          const sources = triggerFiles.sources();
+          // File khai báo hỏng thì không nguồn nào chạy: nói một lần cho mỗi lần hỏng.
+          if (triggerFiles.problem !== triggerProblem && (triggerProblem = triggerFiles.problem) !== null) log(`warning: ${triggerProblem}`);
+          return sources;
+        },
+        secretOf: (name) => triggerFiles.secretOf(name),
+      },
       ...(options.lead ? { lead: options.lead } : {}),
       ...(work ? { work } : {}),
       ...options.orchestrator,
@@ -269,7 +283,36 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         workOff,
         work: orchestrator.workOverview(),
         day: orchestrator.environmentBudget(),
+        remote: orchestrator.remoteLinks(),
       };
+    };
+    /**
+     * Cửa nhận trigger (D114). Không cần token: thứ xác thực một lần giao là chữ ký trên thân của nó. Thân được đọc thô, vì chữ ký
+     * tính trên đúng các byte đã gửi; quá trần thì phần còn lại bị bỏ mà không giữ trong bộ nhớ.
+     */
+    const hook = async (req: http.IncomingMessage, res: http.ServerResponse, name: string): Promise<void> => {
+      if (req.method !== "POST") return void res.writeHead(405, { allow: "POST" }).end();
+      const chunks: Buffer[] = [];
+      let size = 0;
+      for await (const chunk of req) {
+        size += (chunk as Buffer).length;
+        if (size <= TRIGGER_BODY_MAX) chunks.push(chunk as Buffer);
+        else chunks.length = 0;
+      }
+      const header = (key: string) => (typeof req.headers[key] === "string" ? (req.headers[key] as string) : undefined);
+      const reply = orchestrator.receiveTrigger({
+        name,
+        event: header("x-github-event"),
+        delivery: header("x-github-delivery"),
+        signature: header("x-hub-signature-256"),
+        body: size > TRIGGER_BODY_MAX ? null : Buffer.concat(chunks),
+      });
+      // Lần giao bị từ chối hay bị bỏ qua chỉ để lại một bộ đếm; thứ đã vào sổ cái thì có một dòng log, không kèm chữ nào của thân.
+      if (reply.result === "taken" || reply.result === "waiting" || reply.result === "held") {
+        log(`trigger ${name}: ${reply.result}${reply.reason ? ` (${reply.reason})` : ""}`);
+      }
+      res.writeHead(reply.status, { "content-type": "application/json" });
+      res.end(JSON.stringify({ result: reply.result, ...(reply.reason ? { reason: reply.reason } : {}) }));
     };
     const control = async (req: http.IncomingMessage, res: http.ServerResponse, route: string, query: URLSearchParams): Promise<void> => {
       const send = (code: number, body: unknown) => {
@@ -286,6 +329,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         if (req.method === "GET" && route === "intent") return send(200, { intent: await orchestrator.intentOf(query.get("session") ?? "") });
         if (req.method === "GET" && route === "audit") return send(200, { audit: orchestrator.auditOf(query.get("subject") ?? "") });
         if (req.method === "GET" && route === "inbox") return send(200, { inbox: orchestrator.inbox() });
+        if (req.method === "GET" && route === "triggers") return send(200, { ...orchestrator.triggerOverview(), problem: triggerFiles.problem });
         if (req.method === "POST" && route === "renew") {
           const body = (await readBody(req)) as { session?: unknown; mode?: unknown; note?: unknown };
           if (typeof body.session !== "string") {
@@ -415,6 +459,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         return void res.writeHead(400).end();
       }
       if (url.pathname === "/mcp") return void mcp(req, res);
+      if (url.pathname.startsWith("/hooks/")) {
+        return void hook(req, res, url.pathname.slice("/hooks/".length)).catch((error: unknown) => {
+          onError(error);
+          if (!res.headersSent) res.writeHead(500).end();
+        });
+      }
       if (url.pathname.startsWith("/control/")) return void control(req, res, url.pathname.slice("/control/".length), url.searchParams);
       res.writeHead(404).end();
     });

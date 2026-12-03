@@ -25,6 +25,12 @@ export interface ContractHarness {
   otherCwd: string | null;
   /** `null`: bỏ qua ca khởi động lại. */
   restartHost: (() => Promise<void>) | null;
+  /**
+   * Một host mà `host` đã đăng ký, nhìn từ chính nó: `host` gọi sang nó bằng `serverId` của nó. `null`: bỏ qua ca hai host.
+   */
+  peer: HostAdapter | null;
+  /** Một thư mục chưa có workspace nào, mới ở mỗi lần gọi. */
+  freshDirectory(): string;
   dispose(): Promise<void>;
 }
 
@@ -177,6 +183,56 @@ export function defineHostContract(name: string, setup: () => Promise<ContractHa
         "the project is listed, as the workspace describes it",
       );
       await assert.rejects(h.host.renameWorkspace("ws_does_not_exist", "Nothing"), (error: unknown) => isTroperoError(error) && error.category === "target_not_found");
+    });
+
+    it("opens a workspace that has no session at a directory, and gives that same workspace when asked again", async () => {
+      const directory = h.freshDirectory();
+      const opened = await h.host.openWorkspace(directory, "contract · notes");
+      assert.deepEqual([opened.directory, opened.notes], [directory, {}]);
+      await h.host.patchWorkspace(opened.id, { "contract.kept": 1 });
+      assert.deepEqual(await h.host.openWorkspace(directory, "contract · notes"), { id: opened.id, directory, notes: { "contract.kept": 1 } });
+      assert.deepEqual(
+        (await h.host.listWorkspaces()).filter((workspace) => workspace.id === opened.id).map((workspace) => [workspace.title, workspace.directory]),
+        [["contract · notes", directory]],
+      );
+      assert.ok(!(await h.host.listSessions()).some((session) => session.workspaceId === opened.id), "no session was started for it");
+    });
+
+    it("keeps notes on a workspace key by key: a patch replaces the keys it names, removes those it sets to null, and leaves the rest", async () => {
+      const { id, directory } = await h.host.openWorkspace(h.freshDirectory(), "contract · notes");
+      const key = `contract.${nextMessageId()}`;
+      await h.host.patchWorkspace(id, { [key]: { n: 1, list: ["a"] }, "contract.other": "kept", "contract.gone": true });
+      // Hai lời vá cùng lúc trên hai khoá khác nhau: không bên nào mất gì.
+      await Promise.all([h.host.patchWorkspace(id, { [key]: { n: 2 }, "contract.gone": null }), h.host.patchWorkspace(id, { "contract.also": [1, 2] })]);
+      const notes = { [key]: { n: 2 }, "contract.other": "kept", "contract.also": [1, 2] };
+      assert.deepEqual(await h.host.readWorkspace(id), { id, directory, notes });
+      assert.deepEqual(await h.host.findWorkspaces(key), [{ id, directory, notes }]);
+      assert.deepEqual(await h.host.findWorkspaces(`${key}.absent`), []);
+      assert.equal(await h.host.readWorkspace("ws_does_not_exist"), null);
+      await assert.rejects(h.host.patchWorkspace("ws_does_not_exist", { [key]: 1 }), (error: unknown) => isTroperoError(error) && error.category === "target_not_found");
+    });
+
+    it("says which host it is, and reads and patches a workspace of a host it has registered", async (t) => {
+      const own = await h.host.directory();
+      assert.match(own.self.serverId, /\S/);
+      assert.deepEqual(await h.host.directory(), own, "it is the same host when asked again");
+      await assert.rejects(h.host.readWorkspace("ws_any", "srv_not_registered"), (error: unknown) => isTroperoError(error) && error.category === "target_not_found");
+      if (!h.peer) return t.skip("the harness has no second host");
+      const there = (await h.peer.directory()).self.serverId;
+      assert.notEqual(there, own.self.serverId);
+      assert.deepEqual(own.hosts.filter((host) => host.serverId === there).map((host) => host.online), [true]);
+      assert.ok(!(await h.peer.directory()).hosts.some((host) => host.serverId === own.self.serverId), "the other host has no way back");
+
+      const { id, directory } = await h.peer.openWorkspace(h.freshDirectory(), "contract · notes");
+      const key = `contract.${nextMessageId()}`;
+      await h.peer.patchWorkspace(id, { [key]: "written there" });
+      await h.host.patchWorkspace(id, { [`${key}.across`]: { from: "here" } }, there);
+      const notes = { [key]: "written there", [`${key}.across`]: { from: "here" } };
+      assert.deepEqual(await h.host.readWorkspace(id, there), { id, directory, notes });
+      assert.deepEqual(await h.peer.readWorkspace(id), { id, directory, notes }, "the other host sees what was written across");
+      assert.deepEqual(await h.host.findWorkspaces(`${key}.across`, there), [{ id, directory, notes }]);
+      assert.equal(await h.host.readWorkspace(id), null, "a workspace of the other host is not one of this host");
+      assert.equal(await h.host.readWorkspace("ws_does_not_exist", there), null);
     });
 
     it("runs a child in the directory it was given when its parent works in another one, and keeps the link to the parent", async (t) => {

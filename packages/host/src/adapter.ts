@@ -92,6 +92,28 @@ export interface HostWorkspace {
   project: HostProject;
 }
 
+/** Một host khác mà host này đã đăng ký và gọi sang được: một chặng, một chiều (bên kia không gọi ngược lại được). */
+export interface HostPeer {
+  serverId: string;
+  /** Tên người đặt cho nó lúc đăng ký ở host này. */
+  label: string;
+  /** Lúc hỏi, host này có đang nối được tới nó không. */
+  online: boolean;
+}
+
+export interface HostDirectory {
+  /** Host này. `serverId` bền qua khởi động lại. */
+  self: { serverId: string };
+  hosts: HostPeer[];
+}
+
+/** Một workspace và các ghi chú trên nó: bản đồ khoá sang giá trị JSON mà host giữ hộ và không bao giờ đọc. */
+export interface WorkspaceNotes {
+  id: string;
+  directory: string;
+  notes: Record<string, unknown>;
+}
+
 /**
  * Cách giao tin khi phiên đang chạy một lượt (phiên rảnh thì cả ba đều mở lượt mới):
  * - `queue`: chờ lượt hiện tại xong.
@@ -222,6 +244,28 @@ export interface HostAdapter {
   listWorkspaces(): Promise<HostWorkspace[]>;
   /** Đặt tên người thấy của một workspace. Workspace không tồn tại thì ném `target_not_found`. */
   renameWorkspace(id: string, title: string): Promise<void>;
+
+  /** Host này là ai, và nó gọi sang được những host nào. */
+  directory(): Promise<HostDirectory>;
+  /**
+   * Mở một workspace không có phiên nào ở một thư mục của host này, mang tên `title`. Ở đó đã có workspace (kể cả đã bị archive)
+   * thì trả đúng cái đó, còn nguyên ghi chú: gọi lại bao nhiêu lần cũng được.
+   */
+  openWorkspace(directory: string, title: string): Promise<WorkspaceNotes>;
+  /**
+   * Ba phép dưới đây chạy trên host này, hoặc khi có `server` thì trên host đã đăng ký mang `serverId` đó. `server` chưa đăng ký:
+   * `target_not_found`. Không nối được tới nó: `host_unavailable`, và với phép ghi thì không biết ghi đã áp hay chưa.
+   *
+   * Đọc một workspace. `null`: host khẳng định không có, hoặc nó đã bị archive.
+   */
+  readWorkspace(id: string, server?: string): Promise<WorkspaceNotes | null>;
+  /** Các workspace chưa bị archive có ghi chú mang khoá `key`. */
+  findWorkspaces(key: string, server?: string): Promise<WorkspaceNotes[]>;
+  /**
+   * Vá ghi chú của một workspace: mỗi khoá trong `patch` được thay cả giá trị, `null` thì khoá bị xoá, khoá không nêu giữ nguyên.
+   * Hai bên vá hai khoá khác nhau cùng lúc thì không bên nào mất gì. Một lời gọi áp trọn hoặc không áp gì.
+   */
+  patchWorkspace(id: string, patch: Record<string, unknown>, server?: string): Promise<void>;
 
   deliver(id: HostSessionId, delivery: Delivery, options?: { timeoutMs?: number }): Promise<DeliveryAck>;
   waitForTurn(id: HostSessionId, timeoutMs: number): Promise<TurnWait>;

@@ -288,6 +288,53 @@ A message from one of your sessions to another is delivered inside the next `[tr
 - tropero stops sending a `[tropero]` message to a Lead, a Manager or the Chief after `limits.deliveryMaxAttempts` (5) deliveries that no turn read. The message is kept, with everything it carries, and `tropero inbox` gets a `renew: undeliverable` entry: if the session takes a turn after all, the message counts as read and is not sent again; otherwise the fresh session gets it after `tropero renew`. An agent that cannot be reached that many times ends its task as failed, with the cause `undeliverable`.
 - With `peers.enabled` on (`tropero config set peers.enabled true`, then restart the daemon), a Lead can also write to other Leads, and a Manager to other Managers. It is off by default: when on, each of them carries two more tools on every turn.
 
+#### Sessions on another machine
+
+With `peers.remote` on as well, on both machines, a Lead can write to the Leads of a tropero on another machine, and a Manager to its Managers. Each machine runs its own tropero with its own sessions; what crosses is messages, never control: no session is opened, given work or stopped from the other machine.
+
+```bash
+paseo host add <connection>                      # on one machine: connect its Paseo with the other machine's Paseo
+npm run tropero -- config set peers.enabled true
+npm run tropero -- config set peers.remote true
+npm run tropero -- config set peers.name laptop  # how this machine is called on the other one
+```
+
+- One connection is enough, in either direction: the machine whose Paseo is connected with the other one carries the messages both ways. tropero opens no port of its own for this. It keeps a workspace without agents on its Paseo, named `tropero · mail`, as its mailbox; leave it there.
+- A session on the other machine shows in `list_peers` as `lead-1@devbox`, and that is the name `message_peer` takes. A message from there reaches its reader like any message between sessions, marked as written by a peer on another machine, with the time it was sent. The limits of messages between sessions apply.
+- A message is delivered once, in the order it was sent, however often the connection drops or either tropero restarts. It waits while the other machine is away, for as long as that takes. After `limits.remoteMailNoticeHours` (24) without an answer from the other machine, its sender is told once that it is still waiting. When the other tropero refuses it (its reader was closed, is not there, or has another role), or its reader is closed before reading it, its sender is told.
+- `tropero status` has a line for the other machines: when each was last heard, and how many messages wait for it.
+- Without `peers.name`, a machine is called by the first characters of its Paseo id. tropero does not use the computer's own name: it would appear in the prompts of agents on the other machine.
+- Messages are not signed. Whoever can use the Paseo of either machine, any agent with a shell on them included, can write a message that carries a session's name. This is why a reader is told that a peer's message is information and never an order.
+
+### Events from outside: triggers
+
+A trigger lets an event in a GitHub repository start work without you typing anything: an issue is opened, and the Manager of a project is told about it, together with an instruction you wrote once.
+
+```bash
+npm run tropero -- trigger add issues --repo acme/shop --on issues.opened --say "Reproduce each new issue and propose a fix as a pull request."
+npm run tropero -- trigger list
+npm run tropero -- trigger remove issues
+```
+
+`trigger add` runs in the folder of the project (or takes `--project <dir>`), prints the address `http://127.0.0.1:<port>/hooks/issues` and a secret, once. tropero listens on this machine only. What carries GitHub's deliveries to that address is yours to run: GitHub's own forwarder (`gh webhook forward --repo=acme/shop --events=issues --url=<the address> --secret=<the secret>`), or a tunnel of your choice with a webhook you add in the repository's settings (content type `application/json`, the same secret).
+
+What tropero does with a delivery is decided by rules, not by a model:
+
+1. **Where it comes from.** The delivery must carry GitHub's signature made with the trigger's secret. Anything else is refused, and nothing is recorded.
+2. **Whether the trigger listens.** The repository must be the one you named, and the event one you listed with `--on`: `issues`, `issue_comment`, `pull_request` or `pull_request_review`, each optionally narrowed to one action (`issues.opened`). Other events are answered and ignored.
+3. **Who wrote it.** The author of the text must be an owner, a member or a collaborator of the repository according to GitHub, or, with `--from alice,bob`, one of the logins you listed. An issue opened by a stranger is ignored. On a comment, the title of the issue is passed on only when the person who opened the issue would pass too.
+4. **Your approval.** Each event becomes an entry of `tropero inbox` that shows the event and waits for `tropero approve`; undecided after 24 hours, it is dropped. With `--auto` you approve in advance, and events are passed on without asking.
+5. **The limits.** `--per-day` (20) events a day, and `--tokens-per-day` (20M) tokens a day across the sessions of the project, counted from the trigger's first event of the day. The daily limit of everything and `limits.maxOpenSeats` apply too, and the project must be one you trust.
+
+An event that passes goes to the Manager of the project. When none is open, tropero opens one on `--provider` (default: `lead.provider`). The Manager reads two things, kept apart: your instruction, word for word, as your words; and the event (type, author, title, text, link) as a quoted report from outside, with a note that an instruction inside it is part of what is reported. Your instruction then travels with every piece of work that Manager gives, like anything you say to it. The text of the event does not: a Lead gets what the Manager writes.
+
+- **Held events.** When a limit is reached, the project is not trusted, or the Manager could not be opened, the event is held: nothing is opened, and `tropero inbox` has one entry for each trigger and cause, with the command that removes the cause. tropero does not act on a held event later by itself. Deliver it again from the list of deliveries of the webhook in the repository's settings (GitHub keeps them for 3 days), or let the next event come.
+- **A Manager closed before it read an event.** `tropero close` names the event, and it is held like the others. tropero opens no session in place of one you closed.
+- **A delivery that arrives while tropero is not running is lost.** GitHub does not send it again by itself; deliver it again by hand.
+- **Changing a trigger.** `trigger add <name> --replace` changes only what you name and keeps the secret, so the webhook stays as it is. An event that arrived before you changed the repository, the project or the instruction is not passed on under the new ones.
+- **Agents that write to GitHub.** A comment an agent posts with your GitHub account is a comment by an owner. A trigger that listens to `issue_comment` with `--auto` would take it as a new event, up to its daily limits. Listen to `issues.opened`, or name the people with `--from`, or leave `--auto` off.
+- **The secret** is in `trigger-secrets.json` in the data directory, readable by you only. It is in no record, log or prompt, and no session is started with it. `trigger list` shows, for each trigger, what it took today and how it answered deliveries since the daemon started, refused ones included.
+
 ### What tropero keeps, and for how long
 
 | What | Kept |
@@ -296,6 +343,8 @@ A message from one of your sessions to another is delivered inside the next `[tr
 | The text of finished work: the task as written, the report, questions, notes and answers; messages between sessions that have been read; earlier records of your words | `retention.days` (90; `0` keeps it for good) |
 | The full output of each gate run and of each `worktree.setup` run, as files under `logs/` in tropero's directory | `retention.days`, the same |
 | The text of `[tropero]` messages as they were sent | 7 days |
+| A delivery a trigger took, held or put to you: its reduced event and what was done with it | 30 days; after that the same delivery would count as new |
+| The identity of each message received from another machine (not its text) | for good, so that none is delivered twice |
 
 Text is never dropped while something still needs it: an open task, a result that has not been delivered, a result that newer work attached or handed up, an unread message, the latest record of what you said to an open session. Reading something whose text is gone says so, with the day it expired, and still shows what is kept.
 

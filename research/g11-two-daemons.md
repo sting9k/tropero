@@ -25,6 +25,21 @@ Mục đích: trước khi viết mã G11, biết chắc thứ gì của Paseo c
 | Liệt kê | `workspaces.list` phân trang, mỗi trang nhiều nhất **200** (xin 500 bị từ chối ở phía client) |
 | Archive rồi mở lại | Workspace đã archive **không còn trong danh sách**; ghi metadata vào nó vẫn không báo lỗi. `workspaces.open` với cùng thư mục trả **lại đúng workspace đó**, metadata còn nguyên, kể cả khoá ghi trong lúc nó bị archive |
 | Project | Mở workspace ở một thư mục làm Paseo có một project cho thư mục đó (hiện trong `projects.list`) |
+| Đọc theo id | `workspaces.ref(id).refresh()` trả `null` cho workspace **đã archive**, y như cho một id không tồn tại; cục bộ và qua route như nhau |
+| Ghi vào id không tồn tại | `setMetadata` hỏng với `Workspace not found`, cục bộ và qua route; route vẫn dùng tiếp được |
+| Đặt tên | `setTitle` trên workspace không agent: được, và tên hiện ở cả `title` lẫn `name` |
+
+## 2b. Danh tính và route
+
+| Đo gì | Kết quả |
+| --- | --- |
+| Nhãn daemon tự báo (`hosts.list().self.label`) | Là **tên máy** do hệ điều hành đặt, thường có tên người dùng trong đó. Nhãn của một host đã đăng ký (`hosts[].label`) là chữ người gõ ở `paseo host add --label` |
+| `hosts.client(serverId lạ)` | Hỏng với mã `host_unknown` |
+| Hai client **cùng `clientId`** nối một daemon | Client thứ hai nối vào thì mọi route client thứ nhất đang mở bị đóng (`DAEMON_CONNECTION_LOST`, nguyên nhân `permission_denied` hoặc "Host access was disabled, replaced or removed"); lời gọi thẳng của client thứ nhất vẫn chạy; mở route mới thì cả hai cùng dùng được |
+| Client nối thẳng B và một route từ A vào B, cùng `clientId` | Không đụng nhau |
+| Đóng client khi còn route (lành, hỏng, đã `dispose`) | Không sinh lỗi không được bắt |
+
+Hệ quả: tên một tropero tự xưng với máy khác **không** lấy từ nhãn daemon (tên máy sẽ theo thư vào prompt của agent ở máy khác, tức là tới nhà cung cấp model): D113 dùng khoá `peers.name`, mặc định là mấy ký tự đầu của `serverId`. Và một lời gọi qua route hỏng thì lớp tiếp hợp bỏ route đó, lần gọi sau mở route mới: một lệnh CLI nối cùng daemon với cùng `clientId` chỉ làm hỏng nhiều nhất một vòng quét.
 
 ## 3. Mất và có lại đường nối
 

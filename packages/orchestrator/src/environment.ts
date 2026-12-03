@@ -42,6 +42,8 @@ export class Environment {
     trusted(project: string): boolean;
     inbox(): InboxItem[];
     day(): DayBudgetView;
+    /** Thư mục của hộp thư liên máy (D111): host coi nó là một dự án, nhưng không ai làm việc ở đó. `null`: không có. */
+    mailbox(): string | null;
   };
 
   constructor(deps: Environment["deps"]) {
@@ -64,9 +66,13 @@ export class Environment {
 
     // Host trước: thư mục nó biết cho đúng checkout để mở ghế, kể cả với repo có thư mục Git nằm chỗ khác.
     try {
+      const real = (directory: string) => realpath(directory).catch(() => path.resolve(directory));
+      const mailbox = this.deps.mailbox();
+      const hidden = mailbox === null ? null : await real(mailbox);
       const known = await this.deps.host.listProjects();
       for (let start = 0; start < known.length; start += LOCATE_AT_ONCE) {
-        for (const where of await Promise.all(known.slice(start, start + LOCATE_AT_ONCE).map((project) => locate(project.root)))) at(where);
+        const located = await Promise.all(known.slice(start, start + LOCATE_AT_ONCE).map(async (project) => (hidden !== null && (await real(project.root)) === hidden ? null : locate(project.root))));
+        for (const where of located) if (where) at(where);
       }
     } catch (error) {
       if (!isTroperoError(error)) throw error;

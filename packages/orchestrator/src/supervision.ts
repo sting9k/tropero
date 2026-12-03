@@ -1,6 +1,6 @@
 import { TroperoError, isTroperoError, type Clock, type SessionId, type ToolDefinition } from "@tropero/core";
 import type { HostAdapter } from "@tropero/host";
-import type { Ledger, MailRow, SeatRole, SessionRow } from "@tropero/ledger";
+import type { Ledger, MailRow, RemoteSeatRow, SeatRole, SessionRow } from "@tropero/ledger";
 import type { Audit } from "./audit.ts";
 import type { TreeBudgets } from "./budget.ts";
 import type { Evidence } from "./evidence.ts";
@@ -8,12 +8,11 @@ import { formatTokens, spent } from "./format.ts";
 import type { Intents } from "./intent.ts";
 import { describeLane } from "./lanes.ts";
 import { SEAT_TITLE, criterionId, describeAge, expiredOn, mailLostMessage, plural, quoteAgentText, truncateMiddle, type HandoffMail, type MailView } from "./messages.ts";
+import { MAIL_LOST_KIND, farName, mailParty, type Remote } from "./remote.ts";
 import { INSPECT_STAFF, MESSAGE_PEER, MESSAGE_STAFF, MESSAGE_SUPERVISOR, READ_STAFF_TRANSCRIPT } from "./tools.ts";
 import { frameTranscript } from "./transcript.ts";
 import type { CloseReport, OrchestratorLimits, TreeNodeView } from "./types.ts";
 import type { Views } from "./views.ts";
-
-export const MAIL_LOST_KIND = "mail_lost";
 
 /**
  * Quan hệ giám sát (D58), suy ra từ các ghế đang mở chứ không lưu: không có gì để lệch khi một ghế mở hay nghỉ.
@@ -35,6 +34,9 @@ export function staffOf(seat: SessionRow, open: readonly SessionRow[]): SessionR
 export function peersOf(seat: SessionRow, open: readonly SessionRow[]): SessionRow[] {
   return seat.role === "agent" ? [] : open.filter((other) => other.role === seat.role && other.id !== seat.id);
 }
+
+/** Một peer ở máy khác như `Remote.peersOf` kể: ghế, tên đầy đủ của nó, và máy đó đã im bao lâu (`null`: vừa nghe được). */
+type FarPeer = { seat: RemoteSeatRow; name: string; quietMs: number | null };
 
 /** Thư đi đâu: lên cấp trên hiện tại, xuống một cấp dưới trực tiếp, hoặc sang một peer. */
 export type MailTo = { supervisor: true } | { staff: string } | { peer: string };
@@ -81,6 +83,8 @@ export interface SupervisionDeps {
   renewing(id: SessionId): boolean;
   /** Kênh peer có bật không (D61). */
   peers: boolean;
+  /** Đường sang tropero ở máy khác (D111): ghế cùng vai ở đó cũng là peer. */
+  remote: Remote;
   /** Việc một Manager đã giao, như cấp trên của Lead thấy nó (D88). `line` và `section`: `null` với Lead không mang phân công. */
   work: { line(seat: SessionRow): string | null; section(seat: SessionRow): string | null; unopened(project: string): string[] };
 }
@@ -125,7 +129,7 @@ export class Supervision {
   }
 
   /** Người giữ hiện tại của một ghế đã thấy tool này trong danh sách nó lấy chưa (D66). Chưa có số liệu thì coi như đã thấy. */
-  private has(seat: SessionRow, tool: string): boolean {
+  has(seat: SessionRow, tool: string): boolean {
     return this.ledger.listedBy(seat.id)?.includes(tool) ?? true;
   }
 
@@ -177,28 +181,99 @@ export class Supervision {
     return mail.messageId !== null && this.ledger.getMessage(mail.messageId)?.state === "confirmed";
   }
 
-  /** Peer mang tên `name` của một ghế. Tên lạ và ghế không cùng vai bị từ chối kèm danh sách peer. */
-  private requirePeer(caller: SessionRow, name: string, operation: string): SessionRow {
+  /**
+   * Peer mang tên `name` của một ghế: một ghế ở đây, hoặc một ghế ở máy khác theo tên `handle@máy` (D113). Tên lạ và ghế không
+   * cùng vai bị từ chối kèm danh sách peer.
+   */
+  private requirePeer(caller: SessionRow, name: string, operation: string): SessionRow | FarPeer {
     const peers = peersOf(caller, this.ledger.openSeats());
-    const peer = peers.find((seat) => seat.handle === name);
+    const far = this.deps.remote.peersOf(caller);
+    const peer = peers.find((seat) => seat.handle === name) ?? far.find((entry) => entry.name === name);
     if (peer) return peer;
     const role = `${SEAT_TITLE[caller.role as SeatRole]}s`;
     const target = this.ledger.findSessionByHandle(name);
-    const why = !target ? `No session is called "${name}".` : target.id === caller.id ? "That is you." : target.closedAt !== null ? `${name} is closed.` : `${name} is not a peer of yours: your peers are the other ${role}.`;
+    const elsewhere = far.filter((entry) => entry.seat.handle === name).map((entry) => entry.name);
+    const why =
+      elsewhere.length > 0 && !target
+        ? `No session here is called "${name}". On another machine there is ${elsewhere.join(" and ")}: write the name in full.`
+        : !target
+          ? `No session is called "${name}".`
+          : target.id === caller.id
+            ? "That is you."
+            : target.closedAt !== null
+              ? `${name} is closed.`
+              : `${name} is not a peer of yours: your peers are the other ${role}.`;
+    const names = [...peers.map((seat) => seat.handle ?? seat.id), ...far.map((entry) => entry.name)];
     throw new TroperoError({
       category: "target_not_found",
       operation,
       message: why,
-      nextAction: peers.length > 0 ? `Your peers: ${peers.map((seat) => seat.handle ?? seat.id).join(", ")}.` : `You have no peers right now: no other ${role.slice(0, -1)} is open.`,
+      nextAction: names.length > 0 ? `Your peers: ${names.join(", ")}.` : `You have no peers right now: no other ${role.slice(0, -1)} is open.`,
     });
   }
 
-  /** `list_peers`: mỗi ghế cùng vai một dòng, đọc từ sổ cái. */
+  /** `list_peers`: mỗi ghế cùng vai một dòng, đọc từ sổ cái. Ghế ở máy khác: thứ tropero ở đó công bố lần gần nhất. */
   peers(caller: SessionRow): string {
     const peers = peersOf(caller, this.ledger.openSeats());
+    const far = this.deps.remote.peersOf(caller);
     const role = SEAT_TITLE[caller.role as SeatRole];
-    if (peers.length === 0) return `You have no peers right now: no other ${role} is open.`;
-    return [`You have ${plural(peers.length, "peer", "peers")}:`, ...peers.map((seat) => `- ${seat.handle ?? seat.id} (${role}) in ${seat.cwd}: ${turnOf(seat)}`)].join("\n");
+    if (peers.length + far.length === 0) return `You have no peers right now: no other ${role} is open.`;
+    return [
+      `You have ${plural(peers.length + far.length, "peer", "peers")}:`,
+      ...peers.map((seat) => `- ${seat.handle ?? seat.id} (${role}) in ${seat.cwd}: ${turnOf(seat)}`),
+      ...far.map((entry) => {
+        const waiting = this.ledger.remote.queuedFrom(caller.id, entry.seat.id).length;
+        const parts = [
+          entry.quietMs === null ? "on another machine" : `on another machine, last heard from ${describeAge(entry.quietMs)} ago: a message to it waits until the two machines are connected again`,
+          ...(waiting > 0 ? [`${plural(waiting, "message", "messages")} from you not delivered there yet`] : []),
+          ...(entry.seat.writes ? [] : ["has no tool to write back to you"]),
+        ];
+        return `- ${entry.name} (${role}) ${parts.join("; ")}`;
+      }),
+    ].join("\n");
+  }
+
+  /** Các phép kiểm chung cho mọi thư trước khi nó được ghi: độ dài, thư trùng đang chờ, số thư đang chờ, số thư mỗi giờ. */
+  private admit(operation: string, sender: SessionRow, name: string, body: string, waiting: ReadonlyArray<{ body: string }>, stuck = ""): void {
+    const refuse = (message: string, nextAction: string) => new TroperoError({ category: "invalid_request", operation, message, nextAction });
+    const { mailMaxChars, mailMaxWaiting, mailPerHour } = this.limits;
+    if (body.length > mailMaxChars) {
+      throw refuse(`The message has ${body.length} characters, and the limit is ${mailMaxChars}.`, "Send the conclusion and what you ask for. Point to results by their ref instead of quoting them.");
+    }
+    if (waiting.some((mail) => mail.body === body)) {
+      throw refuse(`${name} has not read that same message yet.`, `Do not send it again: it is already queued for ${name}.`);
+    }
+    if (waiting.length >= mailMaxWaiting) {
+      throw refuse(
+        `${plural(waiting.length, "message", "messages")} from you are waiting for ${name}, and the limit is ${mailMaxWaiting}.`,
+        `Carry on without writing to ${name}: keep what you still have to say for one message later. If it cannot wait, tell the user.${stuck}`,
+      );
+    }
+    const sent = this.ledger.countMailSentSince(sender.id, this.clock.now() - HOUR_MS);
+    if (sent >= mailPerHour) {
+      throw refuse(`You have sent ${plural(sent, "message", "messages")} in the last hour, and the limit is ${mailPerHour}.`, "Carry on without sending more for now. Keep messages for what the other session cannot see for itself.");
+    }
+  }
+
+  /**
+   * Thư sang một ghế ở máy khác (D112): ghi vào sổ cái rồi xếp hàng; vòng chở thư đưa nó đi. Câu trả lời nói thật về đường nối,
+   * để ghế gửi không chờ một máy đang im.
+   */
+  private sendFar(sender: SessionRow, peer: FarPeer, body: string, operation: string): string {
+    const { name, seat } = peer;
+    this.admit(operation, sender, name, body, this.ledger.remote.queuedFrom(sender.id, seat.id));
+    this.ledger.transaction(() => {
+      const mail = this.ledger.insertMail({ senderId: sender.id, senderGeneration: sender.generation, remoteRecipient: seat.id, relation: "peer", body });
+      this.ledger.remote.queue({ kind: "peer", toSeat: seat.id, mailId: mail.id, sender: sender.id });
+    });
+    void this.deps.remote.scan();
+    const hours = this.limits.remoteMailNoticeHours;
+    const link =
+      peer.quietMs === null
+        ? "The tropero on that machine takes it within seconds, and you are told if it refuses the message."
+        : `The tropero on that machine was last heard from ${describeAge(peer.quietMs)} ago: the message is delivered when the two machines are connected again, and you are told if that has not happened after ${plural(hours, "hour", "hours")}. Do not wait for an answer.`;
+    const mute = seat.writes ? "" : ` ${name} has no tool to write back to you: it can tell only its own user.`;
+    return `Queued for ${name}, a ${SEAT_TITLE[sender.role as SeatRole]} on another machine. ${link}${mute}`;
   }
 
   /**
@@ -207,7 +282,9 @@ export class Supervision {
    */
   send(sender: SessionRow, to: MailTo, body: string): string {
     const operation = `tool.${"supervisor" in to ? MESSAGE_SUPERVISOR.name : "staff" in to ? MESSAGE_STAFF.name : MESSAGE_PEER.name}`;
-    const recipient = "supervisor" in to ? supervisorOf(sender, this.ledger.openSeats()) : "staff" in to ? this.requireStaff(sender, to.staff, operation) : this.requirePeer(sender, to.peer, operation);
+    const found = "supervisor" in to ? supervisorOf(sender, this.ledger.openSeats()) : "staff" in to ? this.requireStaff(sender, to.staff, operation) : this.requirePeer(sender, to.peer, operation);
+    if (found && "seat" in found) return this.sendFar(sender, found, body, operation);
+    const recipient = found;
     if (!recipient) {
       throw new TroperoError({
         category: "target_not_found",
@@ -219,34 +296,24 @@ export class Supervision {
       });
     }
     const name = recipient.handle ?? recipient.id;
-    const refuse = (message: string, nextAction: string) => new TroperoError({ category: "invalid_request", operation, message, nextAction });
-    const { mailMaxChars, mailMaxWaiting, mailPerHour } = this.limits;
-    if (body.length > mailMaxChars) {
-      throw refuse(`The message has ${body.length} characters, and the limit is ${mailMaxChars}.`, "Send the conclusion and what you ask for. Point to results by their ref instead of quoting them.");
-    }
+    const gone = recipient.renewReason === "gone" || recipient.renewReason === "undeliverable";
+    this.admit(
+      operation,
+      sender,
+      name,
+      body,
+      this.ledger.unreceivedMail(recipient.id).filter((mail) => mail.senderId === sender.id),
+      gone ? ` ${name} has no session that reads messages right now, and the user has been told to renew it.` : "",
+    );
     // Ghế nhận không có phiên đọc được thư lúc này: nói thật, và nói đúng lý do, để người gửi không ngồi chờ.
     const kept =
       recipient.haltedAt !== null
         ? ` The user halted ${name}: the message is kept, and ${name} reads it when the user resumes it. Only the user can do that.`
-        : recipient.renewReason === "gone" || recipient.renewReason === "undeliverable"
+        : gone
         ? ` ${name} has no session that reads messages right now, and the user has been told to renew it: the message is kept until then. If it cannot wait, tell the user.`
         : this.deps.renewing(recipient.id)
           ? ` ${name} is moving to a fresh session: the message goes to that session.`
           : "";
-    const waiting = this.ledger.unreceivedMail(recipient.id).filter((mail) => mail.senderId === sender.id);
-    if (waiting.some((mail) => mail.body === body)) {
-      throw refuse(`${name} has not read that same message yet.`, `Do not send it again: it is already queued for ${name}.`);
-    }
-    if (waiting.length >= mailMaxWaiting) {
-      throw refuse(
-        `${plural(waiting.length, "message", "messages")} from you are waiting for ${name}, and the limit is ${mailMaxWaiting}.`,
-        `Carry on without writing to ${name}: keep what you still have to say for one message later. If it cannot wait, tell the user.${recipient.renewReason === "gone" || recipient.renewReason === "undeliverable" ? ` ${name} has no session that reads messages right now, and the user has been told to renew it.` : ""}`,
-      );
-    }
-    const sent = this.ledger.countMailSentSince(sender.id, this.clock.now() - HOUR_MS);
-    if (sent >= mailPerHour) {
-      throw refuse(`You have sent ${plural(sent, "message", "messages")} in the last hour, and the limit is ${mailPerHour}.`, "Carry on without sending more for now. Keep messages for what the other session cannot see for itself.");
-    }
     // `relation` là người gửi đối với người nhận: thư đi lên là của một cấp dưới.
     this.ledger.insertMail({ senderId: sender.id, senderGeneration: sender.generation, recipientId: recipient.id, relation: "supervisor" in to ? "staff" : "staff" in to ? "supervisor" : "peer", body });
     this.deps.touch(recipient.id);
@@ -265,9 +332,15 @@ export class Supervision {
    * từ đó, và người đọc trả lời theo quan hệ của bây giờ.
    */
   view(mail: MailRow): MailView {
+    const ageMs = this.clock.now() - mail.createdAt;
+    if (mail.senderId === null) {
+      // Thư từ máy khác: ghế gửi không có trong sổ cái này, nên không có quan hệ nào để tính lại. Giờ gửi là giờ của máy kia.
+      const far = mail.remoteSender === null ? null : this.ledger.remote.seat(mail.remoteSender);
+      return { from: farName(this.ledger, far), role: (far?.role ?? "lead") as SeatRole, relation: "peer", changed: null, ageMs, body: mail.body, far: { sentAt: mail.sentAt ?? mail.createdAt } };
+    }
     const open = this.ledger.openSeats();
     const sender = this.ledger.getSession(mail.senderId);
-    const recipient = this.ledger.getSession(mail.recipientId);
+    const recipient = mail.recipientId === null ? null : this.ledger.getSession(mail.recipientId);
     const live = sender !== null && sender.closedAt === null;
     const closed = live ? "" : "it is closed now; ";
     const answersTo = (seat: SessionRow | null, you: boolean) => {
@@ -288,7 +361,12 @@ export class Supervision {
           : live
             ? null
             : "it is closed now";
-    return { from: sender?.handle ?? mail.senderId, role: (sender?.role ?? "lead") as SeatRole, relation: mail.relation, changed, ageMs: this.clock.now() - mail.createdAt, body: mail.body };
+    return { from: sender?.handle ?? mail.senderId, role: (sender?.role ?? "lead") as SeatRole, relation: mail.relation, changed, ageMs, body: mail.body };
+  }
+
+  /** Thư đã tới nơi chưa: ghế ở đây đã đọc nó, hoặc tropero ở máy kia đã nhận nó (máy này không thấy được nó đã được đọc chưa). */
+  private landed(mail: MailRow): boolean {
+    return mail.recipientId === null ? this.ledger.remote.outOf(mail.id)?.state === "accepted" : this.read(mail);
   }
 
   /**
@@ -300,28 +378,33 @@ export class Supervision {
       .recentMailOf(seat.id, HANDOFF_MAIL)
       .filter((mail) => mail.senderId === seat.id || this.read(mail))
       .map((mail) => ({
-        from: this.nameOf(mail.senderId),
-        to: this.nameOf(mail.recipientId),
+        from: mailParty(this.ledger, mail, "sender"),
+        to: mailParty(this.ledger, mail, "recipient"),
         ageMs: this.clock.now() - mail.createdAt,
         body: truncateMiddle(mail.body, HANDOFF_MAIL_CHARS),
-        unread: !this.read(mail),
+        unread: !this.landed(mail),
       }));
   }
 
   /** Thư các ghế khác gửi mà ghế này chưa đọc, cũ trước: thứ `tropero close` in ra để người đọc thay. */
   unread(seat: SessionRow): CloseReport["mail"] {
-    return this.ledger.unreceivedMail(seat.id).map((mail) => ({ from: this.nameOf(mail.senderId), sentMs: this.clock.now() - mail.createdAt, body: mail.body }));
+    return this.ledger.unreceivedMail(seat.id).map((mail) => ({ from: mailParty(this.ledger, mail, "sender"), sentMs: this.clock.now() - mail.createdAt, body: mail.body }));
   }
 
   /**
    * Ghế nhận vừa bị đóng (D108): mỗi ghế gửi còn mở được báo, bằng một tin, về các thư của nó mà không ai đọc. Gọi trong giao
    * dịch đóng ghế, mà vòng quét ngay sau đó gửi tin đi. `except`: ghế đã tự tay đóng ghế này; nó biết rồi. Trả về tên các ghế
-   * vừa được viết cho.
+   * vừa được viết cho. Ghế gửi ở máy khác: mỗi thư một lời báo xếp hàng sang máy đó, và tropero ở đó viết tin cho ghế của nó.
    */
   tellSenders(closed: SessionRow, except: SessionId | null): string[] {
     const now = this.clock.now();
     const told: string[] = [];
-    for (const [senderId, mail] of Map.groupBy(this.ledger.unreceivedMail(closed.id), (entry) => entry.senderId)) {
+    const unread = this.ledger.unreceivedMail(closed.id);
+    for (const [far, mail] of Map.groupBy(unread.filter((entry) => entry.senderId === null && entry.remoteSender !== null), (entry) => entry.remoteSender as number)) {
+      for (const entry of mail) this.ledger.remote.queue({ kind: "unread", toSeat: far, mailId: entry.id, sender: null });
+      told.push(farName(this.ledger, far));
+    }
+    for (const [senderId, mail] of Map.groupBy(unread.filter((entry) => entry.senderId !== null), (entry) => entry.senderId as SessionId)) {
       const sender = this.ledger.getSession(senderId);
       if (!sender || sender.closedAt !== null || sender.id === except) continue;
       const body = mailLostMessage({ to: closed.handle ?? closed.id, mail: mail.map((entry) => ({ sentMs: now - entry.createdAt, body: entry.body })) });

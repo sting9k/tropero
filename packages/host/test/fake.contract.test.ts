@@ -15,6 +15,9 @@ defineHostContract("fake host", async () => {
 
   const host = new FakeHost();
   await host.connect();
+  const peer = new FakeHost({ serverId: "srv_fake_peer" });
+  await peer.connect();
+  host.link(peer, "peer");
   return {
     host,
     provider: "fake/model",
@@ -32,8 +35,11 @@ defineHostContract("fake host", async () => {
     }),
     otherCwd: path.join(root, "elsewhere"),
     restartHost: () => host.simulateRestart(),
+    peer,
+    freshDirectory: () => mkdtempSync(path.join(root, "fresh-")),
     dispose: async () => {
       await host.close();
+      await peer.close();
       rmSync(root, { recursive: true, force: true });
     },
   };

@@ -5,11 +5,18 @@ import { formatTokens } from "./format.ts";
 import { parseIntent, saidHow } from "./intent.ts";
 import { describeLane } from "./lanes.ts";
 import { SEAT_TITLE, describeAge, expiredOn, plural, truncateMiddle } from "./messages.ts";
+import { mailParty } from "./remote.ts";
 import type { AuditDelivery, AuditLine, AuditNotice, AuditReport, AuditSaid, AuditSeat, AuditTask, AuditWork } from "./types.ts";
 
 /** Số việc một ghế đã giao và số thư gần đây được liệt kê khi chủ thể là một ghế. */
 const SEAT_TASKS = 50;
 const SEAT_MAIL = 20;
+/** Một thư sang máy khác đang ở đâu, theo thứ sổ cái này biết. */
+const FAR_MAIL = {
+  queued: "not taken by the tropero on that machine yet",
+  accepted: "taken by the tropero on that machine; whether it was read is not known here",
+  refused: "refused by the tropero on that machine",
+} as const;
 /** Số thư ghế giao việc đã đọc trước lần giao, in cạnh một việc. */
 const HEARD_MAIL = 10;
 /** Bản in cho người cắt mỗi đoạn văn dài ở chừng này; bản `--json` giữ đủ. */
@@ -115,7 +122,7 @@ export class Audit {
       earlier,
       given: [],
       mail: [],
-      heard: heard.map((mail) => ({ readAt: mail.readAt, from: this.nameOf(mail.senderId), text: mail.body, expiredAt: mail.expiredAt })),
+      heard: heard.map((mail) => ({ readAt: mail.readAt, from: mailParty(this.ledger, mail, "sender"), text: mail.body, expiredAt: mail.expiredAt })),
     };
   }
 
@@ -131,7 +138,10 @@ export class Audit {
       given: this.ledger.requestsOwnedBy(seat.id, SEAT_TASKS).map((request) => this.line(request)),
       mail: this.ledger.recentMailOf(seat.id, SEAT_MAIL).map((mail) => {
         const read = mail.messageId !== null && this.ledger.getMessage(mail.messageId)?.state === "confirmed";
-        return { at: mail.createdAt, from: this.nameOf(mail.senderId), to: this.nameOf(mail.recipientId), read, lost: !read && this.ledger.getSession(mail.recipientId)?.closedAt != null, text: mail.body };
+        const [from, to] = [mailParty(this.ledger, mail, "sender"), mailParty(this.ledger, mail, "recipient")];
+        // Thư sang máy khác: sổ cái này chỉ biết tropero ở đó đã nhận nó chưa, không biết nó đã được đọc chưa.
+        if (mail.recipientId === null) return { at: mail.createdAt, from, to, read: false, lost: false, far: this.ledger.remote.outOf(mail.id)?.state ?? "queued", text: mail.body };
+        return { at: mail.createdAt, from, to, read, lost: !read && this.ledger.getSession(mail.recipientId)?.closedAt != null, text: mail.body };
       }),
       heard: [],
     };
@@ -417,7 +427,7 @@ export function renderAudit(report: AuditReport): string {
     if (report.mail.length > 0) {
       sections.push([
         "# Messages with other sessions",
-        ...report.mail.map((mail) => `- ${stamp(mail.at)} ${mail.from} to ${mail.to} (${mail.read ? "read" : mail.lost ? `no sign that it was read: ${mail.to} was closed first` : "not read yet"}):\n${quoted(mail.text)}`),
+        ...report.mail.map((mail) => `- ${stamp(mail.at)} ${mail.from} to ${mail.to} (${mail.far ? FAR_MAIL[mail.far] : mail.read ? "read" : mail.lost ? `no sign that it was read: ${mail.to} was closed first` : "not read yet"}):\n${quoted(mail.text)}`),
       ]);
     }
   }

@@ -124,6 +124,8 @@ export interface OrchestratorLimits {
   mailMaxWaiting: number;
   /** Số thư một ghế gửi được trong một giờ. */
   mailPerHour: number;
+  /** Thư gửi sang máy khác chưa tới sau chừng này giờ thì ghế gửi được báo một lần (D112). Thư không có hạn: nó vẫn nằm chờ. */
+  remoteMailNoticeHours: number;
   /** Token vào cộng ra mà mọi phiên cùng được dùng trong một ngày theo giờ máy (D107); 0 là tắt. Chạm trần thì không việc mới nào được nhận. */
   environmentTokensPerDay: number;
   /** Số câu một ghế giám sát được để mở với người cùng lúc (D104); câu kế tiếp bị từ chối. */
@@ -168,8 +170,9 @@ export interface InboxItem {
    * `renew`: context của phiên gốc đã lớn tới mức nên đổi phiên (D50).
    * `approval`: một việc chỉ người quyết được (D73); `subject` là loại việc, ví dụ `remove_worktree`.
    * `ask`: câu hỏi một Manager hay Chief gửi người bằng `ask_user` (D104).
+   * `trigger`: sự kiện từ ngoài mà một nguồn đã không làm gì (D115); `subject` là mã lý do, ví dụ `per_day`.
    */
-  kind: "question" | "alert" | "budget" | "renew" | "approval" | "ask";
+  kind: "question" | "alert" | "budget" | "renew" | "approval" | "ask" | "trigger";
   /** Tên của mục trong hàng chờ, không đổi chừng nào mục còn đó: nhịp gọi người đếm theo nó (D103). */
   key: string;
   /** Cảnh báo: mã của điều được báo, ví dụ `stalled`. */
@@ -229,6 +232,8 @@ export interface CloseReport {
   mail: Array<{ from: string; sentMs: number; body: string }>;
   /** Các ghế gửi còn mở, vừa được báo rằng thư của chúng không được đọc (D108). */
   mailTold: string[];
+  /** Sự kiện của trigger đã gửi cho ghế này mà không có dấu hiệu nó đã đọc: chúng trở về hàng chờ của người (D116). */
+  events: Array<{ trigger: string; type: string; author: string; title: string | null; url: string }>;
   /** Các ghế mà ghế này giám sát lúc nghỉ, và ghế chúng thuộc về từ giờ; `null`: không ai giám sát chúng nữa. */
   staff: string[];
   staffNow: string | null;
@@ -297,9 +302,10 @@ export type Decision =
   | { kind: "integrate"; id: number; approved: boolean; what: string; work: { handle: string; branch: string }; landing: Landing }
   /**
    * Việc một phiên đã xin (D103). `request`: loại việc, ví dụ `prepare_repository`. `running`: người đã duyệt và việc còn đang chạy;
-   * kết cục tới phiên đã xin, và `tropero approve <số>` lần nữa in nó ra.
+   * kết cục tới phiên đã xin, và `tropero approve <số>` lần nữa in nó ra. `askedBy` là `null` với mục tropero tự đặt cho một sự
+   * kiện từ ngoài (D115): không phiên nào chờ kết cục.
    */
-  | { kind: "request"; request: string; id: number; approved: boolean; what: string; askedBy: string; state: "denied" | "done" | "failed" | "running"; outcome: string | null };
+  | { kind: "request"; request: string; id: number; approved: boolean; what: string; askedBy: string | null; state: "denied" | "done" | "failed" | "running"; outcome: string | null };
 
 /** Một ghế trong báo cáo của một lần dừng (D102). */
 export interface HaltNode {
@@ -396,6 +402,16 @@ export interface OrchestratorOptions {
   lead?: { provider?: string | null; mode?: LeadMode };
   /** Kênh peer giữa các ghế cùng vai (D61). Mặc định tắt: khi đó không phiên nào thấy `list_peers` và `message_peer`. */
   peers?: boolean;
+  /**
+   * Kênh peer sang tropero ở máy khác (D111): `enabled` là khoá `peers.remote`, và chỉ có nghĩa khi `peers` bật và có `home`
+   * (hộp thư nằm ở `<home>/mailbox`). `name`: tên máy này tự xưng với máy khác; `null`: mấy ký tự đầu của id host.
+   */
+  remote?: { enabled: boolean; name: string | null; everyMs?: number };
+  /**
+   * Trigger từ ngoài (D114, D115): các nguồn người đã khai, đọc mới ở mỗi lần gọi, và bí mật của từng nguồn. Không có: cửa nhận
+   * từ chối mọi lần giao.
+   */
+  triggers?: { sources(): TriggerSource[]; secretOf(name: string): string | null };
   /** Model mà Lead và agent được chọn cho từng lần giao, dạng `provider/model` (D52). Rỗng (mặc định): không có lựa chọn nào. */
   modelChoices?: readonly string[];
   /** Số agent nhiều nhất mà một lần giao được mở cho cùng một việc (D79): 1 (mặc định, tắt), 2 hoặc 3. */
@@ -514,6 +530,66 @@ export interface EnvironmentProject {
   seats: Array<{ handle: string; role: SeatRole; state: string; supervisor: string | null; agents: number; work: string | null }>;
   /** Việc Manager đã giao còn đứng mà không Manager nào đang mở giữ (D89), mỗi việc một dòng. */
   standing: string[];
+}
+
+/**
+ * Một nguồn trigger như người khai bằng `tropero trigger add` (D115). Ví dụ:
+ * `{ name: "issues", repo: "acme/shop", project: "/work/shop", on: ["issues.opened"], say: "Reproduce each new issue.", from: [], auto: false, perDay: 20, tokensPerDay: 20_000_000, provider: "claude/claude-sonnet-5-5" }`.
+ */
+export interface TriggerSource {
+  name: string;
+  /** Repo GitHub mà nguồn nghe, dạng `owner/name`. Lần giao từ repo khác bị bỏ qua. */
+  repo: string;
+  /** Thư mục dự án, đường dẫn tuyệt đối: việc từ nguồn này vào qua Manager của dự án đó. */
+  project: string;
+  /** Sự kiện nguồn nghe: một loại (`issues`) hoặc một loại kèm hành động (`issues.opened`). */
+  on: string[];
+  /** Lời dặn thường trực của người: lời duy nhất mang quyền của người trong mọi việc nguồn này gây ra. */
+  say: string;
+  /** Login được kích hoạt nguồn. Rỗng: người mà GitHub ghi là OWNER, MEMBER hay COLLABORATOR của repo. */
+  from: string[];
+  /** `false` (mặc định): mỗi sự kiện chờ người duyệt. `true`: người đã duyệt trước mọi sự kiện qua được cổng. */
+  auto: boolean;
+  /** Số sự kiện nhiều nhất nguồn nhận trong một ngày, và số token nhiều nhất các phiên của dự án dùng từ sự kiện đầu của ngày (0: không trần riêng). */
+  perDay: number;
+  tokensPerDay: number;
+  /** Provider của Manager mà nguồn này mở, dạng `provider/model`. */
+  provider: string;
+}
+
+/** Các nguồn trigger và việc chúng đã làm, cho `tropero trigger list`. */
+export interface TriggerOverview {
+  /** Số lần giao tới một tên nguồn không có, từ lúc daemon chạy. */
+  unknown: number;
+  sources: Array<{
+    source: TriggerSource;
+    root: string;
+    trusted: boolean;
+    /** Manager đang mở của dự án: sự kiện kế tới nó. `null`: sự kiện kế mở một Manager. */
+    manager: string | null;
+    /** Hôm nay: số lần giao đã qua cổng, theo điều đã xảy ra với chúng. */
+    today: { taken: number; asked: number; acted: number; held: number };
+    tokensToday: number;
+    /** Từ lúc daemon chạy: câu trả lời cho bên gửi và số lần, ví dụ `{ "taken": 2, "ignored:author": 5, "refused:bad_signature": 1 }`. */
+    answers: Record<string, number>;
+  }>;
+}
+
+/** Đường sang tropero ở các máy khác, cho `tropero status` (D111). `name`: tên máy này tự xưng; `null`: chưa nối được host lần nào. */
+export interface RemoteLinks {
+  enabled: boolean;
+  name: string | null;
+  machines: Array<{
+    name: string;
+    /** `calls`: máy này gọi sang được host đó. `called`: chỉ host đó gọi sang được máy này. */
+    reach: "calls" | "called";
+    /** Từ lần cuối nghe được tropero ở đó; `null`: chưa nghe được lần nào. */
+    heardMs: number | null;
+    quiet: boolean;
+    seats: number;
+    /** Thư và lời báo máy này gửi sang đó mà chưa có câu trả lời. */
+    waiting: number;
+  }>;
 }
 
 /** Bản đọc môi trường cho Chief (`list_environment`) và cho người (`tropero status --environment`). */
@@ -694,7 +770,7 @@ export interface AuditReport {
   earlier: AuditLine[];
   given: AuditLine[];
   /** `lost`: ghế nhận đã bị đóng trước khi đọc thư. */
-  mail: Array<{ at: number; from: string; to: string; read: boolean; lost: boolean; text: string }>;
+  mail: Array<{ at: number; from: string; to: string; read: boolean; lost: boolean; far?: "queued" | "accepted" | "refused"; text: string }>;
   /**
    * Chủ thể là một việc mà ghế giao: thư ghế đó đã đọc trước khi giao, từ lần giao gần nhất mang lời cũ hơn của người (D68),
    * mới trước. Sổ cái không biết thư nào, nếu có, đã dẫn tới việc này.
@@ -792,6 +868,7 @@ export const DEFAULT_LIMITS: OrchestratorLimits = {
   mailMaxChars: 4_000,
   mailMaxWaiting: 5,
   mailPerHour: 20,
+  remoteMailNoticeHours: 24,
   askMaxOpen: 3,
   approvalMaxOpen: 5,
   approvalExpireHours: 24,

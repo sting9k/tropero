@@ -18,7 +18,9 @@ import {
   type SessionId,
 } from "@tropero/core";
 import { MIGRATIONS } from "./schema.ts";
-import { WorkStore } from "./work.ts";
+import { RemoteStore } from "./remote.ts";
+import { TriggerStore } from "./triggers.ts";
+import { WorkStore, type Sql } from "./work.ts";
 
 export type SessionRole = "agent" | "lead" | "manager" | "chief";
 /** Vai của một ghế điều phối (D56): mọi vai trừ agent. */
@@ -310,12 +312,21 @@ export type NoticeState = "open" | "answered" | "canceled" | "posted";
 /** Người gửi một thư là gì với người nhận (D59). `supervisor`: thư đi xuống; `staff`: thư đi lên; `peer`: hai ghế cùng vai. */
 export type MailRelation = "supervisor" | "staff" | "peer";
 
-/** Thư giữa hai ghế. `senderGeneration`: phiên host thứ mấy của ghế gửi đã viết thư này, để kiểm toán (D63). */
+/**
+ * Thư giữa hai ghế. `senderGeneration`: phiên host thứ mấy của ghế gửi đã viết thư này, để kiểm toán (D63); 0 với thư từ máy khác.
+ * Mỗi đầu là một ghế của sổ cái này, hoặc (D113) một ghế ở máy khác: đúng một trong `senderId` và `remoteSender` có giá trị, và
+ * cũng thế với người nhận. Ít nhất một đầu ở đây.
+ */
 export interface MailRow {
   id: number;
-  senderId: SessionId;
+  senderId: SessionId | null;
   senderGeneration: number;
-  recipientId: SessionId;
+  recipientId: SessionId | null;
+  /** Dòng `remote_seats` của ghế ở máy khác. */
+  remoteSender: number | null;
+  remoteRecipient: number | null;
+  /** Giờ gửi theo đồng hồ của máy gửi, với thư từ máy khác. Không so được với đồng hồ của máy này. */
+  sentAt: number | null;
   relation: MailRelation;
   body: string;
   messageId: MessageId | null;
@@ -551,15 +562,18 @@ function toResult(row: Row): ResultRow {
   };
 }
 
-const MAIL_COLUMNS = "id, sender_id, sender_generation, recipient_id, relation, body, message_id, created_at, expired_at";
+const MAIL_COLUMNS = "id, sender_id, sender_generation, recipient_id, relation, body, message_id, created_at, expired_at, remote_sender, remote_recipient, sent_at";
 const INTENT_COLUMNS = "id, session_id, body, hash, created_at, expired_at";
 
 function toMail(row: Row): MailRow {
   return {
     id: row.id as number,
-    senderId: asSessionId(row.sender_id as string),
+    senderId: row.sender_id === null ? null : asSessionId(row.sender_id as string),
     senderGeneration: row.sender_generation as number,
-    recipientId: asSessionId(row.recipient_id as string),
+    recipientId: row.recipient_id === null ? null : asSessionId(row.recipient_id as string),
+    remoteSender: (row.remote_sender as number | null) ?? null,
+    remoteRecipient: (row.remote_recipient as number | null) ?? null,
+    sentAt: (row.sent_at as number | null) ?? null,
     relation: row.relation as MailRelation,
     body: row.body as string,
     messageId: (row.message_id as MessageId | null) ?? null,
@@ -645,18 +659,25 @@ export class Ledger {
   private readonly statements = new Map<string, StatementSync>();
   /** Worktree, phân công, mục chờ duyệt và báo cáo lên Manager (G9). */
   readonly work: WorkStore;
+  /** Tropero ở máy khác, ghế của chúng, và thư đi qua lại (G11). */
+  readonly remote: RemoteStore;
+  /** Trigger từ ngoài: các lần giao đã qua cổng (G11). */
+  readonly triggers: TriggerStore;
 
   private constructor(db: DatabaseSync, clock: Clock) {
     this.db = db;
     this.clock = clock;
-    this.work = new WorkStore({
-      run: (sql, ...params) => this.run(sql, ...params),
-      insert: (sql, ...params) => Number(this.statement(sql).run(...params).lastInsertRowid),
-      get: (sql, ...params) => this.get(sql, ...params),
-      all: (sql, ...params) => this.all(sql, ...params),
+    const sql: Sql = {
+      run: (text, ...params) => this.run(text, ...params),
+      insert: (text, ...params) => Number(this.statement(text).run(...params).lastInsertRowid),
+      get: (text, ...params) => this.get(text, ...params),
+      all: (text, ...params) => this.all(text, ...params),
       transaction: (fn) => this.transaction(fn),
       now: () => this.clock.now(),
-    });
+    };
+    this.work = new WorkStore(sql);
+    this.remote = new RemoteStore(sql);
+    this.triggers = new TriggerStore(sql);
   }
 
   /** Mở và nâng cấp sổ cái. Dùng `:memory:` cho kiểm thử. */
@@ -1108,6 +1129,11 @@ export class Ledger {
   /** Tổng của một cây; cây chưa dùng gì thì mọi số là 0. */
   getTree(id: SessionId): TreeRow {
     return toTree(id, this.get(`SELECT ${TREE_COLUMNS} FROM trees WHERE id = ?`, id));
+  }
+
+  /** Token mọi cây của một dự án đã dùng tới giờ, cây đã đóng cũng tính. */
+  tokensOfProject(project: string): number {
+    return (this.get("SELECT COALESCE(SUM(t.tokens), 0) AS n FROM trees t JOIN sessions s ON s.id = t.id WHERE s.project = ?", project)?.n as number | undefined) ?? 0;
   }
 
   /** Mọi phiên từng thuộc một cây, kể cả đã đóng, cũ trước. */
@@ -1672,18 +1698,34 @@ export class Ledger {
 
   // --- Thư giữa các ghế (D59) ---
 
-  insertMail(input: { senderId: SessionId; senderGeneration: number; recipientId: SessionId; relation: MailRelation; body: string }): MailRow {
+  /**
+   * Ghi một thư. Mỗi đầu là một ghế ở đây (`senderId`, `recipientId`) hoặc một ghế ở máy khác (`remoteSender`, `remoteRecipient`:
+   * dòng của `remote_seats`). `sentAt`: giờ gửi theo đồng hồ của máy gửi, với thư từ máy khác.
+   */
+  insertMail(
+    input: { relation: MailRelation; body: string } & ({ senderId: SessionId; senderGeneration: number } | { remoteSender: number; sentAt: number }) & ({ recipientId: SessionId } | { remoteRecipient: number }),
+  ): MailRow {
     const id = Number(
-      this.statement("INSERT INTO mail (sender_id, sender_generation, recipient_id, relation, body, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(
-        input.senderId,
-        input.senderGeneration,
-        input.recipientId,
+      this.statement(
+        "INSERT INTO mail (sender_id, sender_generation, recipient_id, relation, body, created_at, remote_sender, remote_recipient, sent_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      ).run(
+        "senderId" in input ? input.senderId : null,
+        "senderId" in input ? input.senderGeneration : 0,
+        "recipientId" in input ? input.recipientId : null,
         input.relation,
         input.body,
         this.clock.now(),
+        "remoteSender" in input ? input.remoteSender : null,
+        "remoteRecipient" in input ? input.remoteRecipient : null,
+        "remoteSender" in input ? input.sentAt : null,
       ).lastInsertRowid,
     );
-    return toMail(this.get(`SELECT ${MAIL_COLUMNS} FROM mail WHERE id = ?`, id) as Row);
+    return this.getMail(id) as MailRow;
+  }
+
+  getMail(id: number): MailRow | null {
+    const row = this.get(`SELECT ${MAIL_COLUMNS} FROM mail WHERE id = ?`, id);
+    return row ? toMail(row) : null;
   }
 
   /** Thư chưa xếp vào tin nào của một ghế nhận, cũ trước. */
@@ -1692,7 +1734,7 @@ export class Ledger {
   }
 
   ownersWithUndeliveredMail(): SessionId[] {
-    return this.all("SELECT DISTINCT recipient_id FROM mail WHERE message_id IS NULL").map((row) => asSessionId(row.recipient_id as string));
+    return this.all("SELECT DISTINCT recipient_id FROM mail WHERE message_id IS NULL AND recipient_id IS NOT NULL").map((row) => asSessionId(row.recipient_id as string));
   }
 
   assignMail(ids: number[], messageId: MessageId): void {
@@ -1865,6 +1907,17 @@ export class Ledger {
 
   // --- Cấu hình ---
 
+  /** Danh tính của sổ cái này, sinh một lần: thứ phân biệt nó với một sổ cái khác từng dùng cùng host (D112). Ví dụ `9f2c41d07a3be518`. */
+  identity(): string {
+    return this.transaction(() => {
+      const known = this.getConfig("ledger.id");
+      if (known !== null) return known;
+      const id = randomBytes(8).toString("hex");
+      this.setConfig("ledger.id", id);
+      return id;
+    });
+  }
+
   getConfig(key: string): string | null {
     const row = this.get("SELECT value FROM config WHERE key = ?", key);
     return row ? (row.value as string) : null;
@@ -1895,7 +1948,7 @@ export class Ledger {
    * - nhiệm vụ còn mở;
    * - nhiệm vụ có kết quả, câu hỏi hay ghi chú chưa có biên nhận trong khi chủ của nó còn mở;
    * - nhiệm vụ có kết quả đang được một nhiệm vụ chưa hết hạn đính kèm hoặc gửi kèm báo cáo;
-   * - thư chưa có biên nhận khi ghế nhận còn mở;
+   * - thư chưa có biên nhận khi ghế nhận còn mở, và thư gửi sang máy khác chưa có câu trả lời của máy đó;
    * - bản ghi lời mà một nhiệm vụ hay một phân công chưa hết hạn còn trỏ tới, và bản mới nhất của một phiên gốc còn mở;
    * - mọi nhiệm vụ trong cây của một phân công chưa kết thúc (D82): Manager quyết việc tích hợp trên chính những văn bản đó.
    * Mỗi lần gọi làm nhiều nhất `limit` mục mỗi loại, trong một giao dịch: một sổ cái tồn đọng lớn không chặn vòng điều phối.
@@ -1923,13 +1976,22 @@ export class Ledger {
         this.run("UPDATE gate_runs SET excerpt = '' WHERE request_id = ?", id);
         this.run("UPDATE notices SET body = '', answer = CASE WHEN answer IS NULL THEN NULL ELSE '' END WHERE request_id = ?", id);
       }
-      const mail = this.run(
+      const local = this.run(
         "UPDATE mail SET body = '', expired_at = ?1 WHERE id IN (SELECT m.id FROM mail m JOIN sessions s ON s.id = m.recipient_id " +
           `WHERE m.expired_at IS NULL AND m.created_at < ?2 AND (s.closed_at IS NOT NULL OR NOT ${waiting("m")}) ORDER BY m.created_at LIMIT ?3)`,
         now,
         before,
         limit,
       );
+      const mail =
+        local +
+        this.run(
+          "UPDATE mail SET body = '', expired_at = ?1 WHERE id IN (SELECT m.id FROM mail m WHERE m.recipient_id IS NULL AND m.expired_at IS NULL AND m.created_at < ?2 " +
+            "AND NOT EXISTS (SELECT 1 FROM remote_outbox o WHERE o.mail_id = m.id AND o.state = 'queued') ORDER BY m.created_at LIMIT ?3)",
+          now,
+          before,
+          limit - local,
+        );
       const intents = this.run(
         "UPDATE intents SET body = ?1, expired_at = ?2 WHERE id IN (SELECT i.id FROM intents i JOIN sessions s ON s.id = i.session_id " +
           "WHERE i.expired_at IS NULL AND i.created_at < ?3 AND NOT EXISTS (SELECT 1 FROM requests q WHERE q.intent_id = i.id AND q.expired_at IS NULL) " +

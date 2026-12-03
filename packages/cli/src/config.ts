@@ -80,6 +80,7 @@ const LIMITS: LimitRow[] = [
   ["mailMaxChars", "mailMaxChars", "integer", "Most characters in one message from a Lead, Manager or Chief to another", null, 1],
   ["mailMaxWaiting", "mailMaxWaiting", "integer", "Messages from one session that may wait unread for another; the next one is refused", null, 1],
   ["mailPerHour", "mailPerHour", "integer", "Messages one session may send to other sessions in an hour", null, 1],
+  ["remoteMailNoticeHours", "remoteMailNoticeHours", "integer", "Hours a message to a session on another machine may wait undelivered before its sender is told, once; the message stays queued", null, 1],
   ["askMaxOpen", "askMaxOpen", "integer", "Questions one Manager or Chief may have waiting for you at once; the next one is refused", null, 1],
   ["approvalMaxOpen", "approvalMaxOpen", "integer", "Things one session may have waiting for your approval at once; the next request is refused", null, 1],
   ["approvalExpireHours", "approvalExpireHours", "integer", "Hours a request of a session waits for your approval before it lapses with nothing done", null, 1],
@@ -110,6 +111,13 @@ export const SETTINGS: Setting[] = [
     describe: "Days tropero keeps the text of finished work: each task and its report, questions and notes, messages between sessions, and older records of what you said. After that only the outline stays: who gave what to whom, when, the criteria and the status. 0 keeps the text for good",
   },
   { key: "peers.enabled", kind: "boolean", fallback: false, describe: "Let Leads write to other Leads, and Managers to other Managers, with list_peers and message_peer" },
+  {
+    key: "peers.remote",
+    kind: "boolean",
+    fallback: false,
+    describe: "Also let them write to the Leads and Managers of a tropero on another machine, over the Paseo hosts this machine's Paseo is connected with. Needs peers.enabled, and the same setting on the other machine",
+  },
+  { key: "peers.name", kind: "string", fallback: "", describe: "Name sessions on other machines see this machine by, as in lead-1@name; empty: a short form of the id of this machine's Paseo" },
   {
     key: "delegate.models",
     kind: "models",

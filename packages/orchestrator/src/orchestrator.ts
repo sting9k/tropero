@@ -85,13 +85,17 @@ import { HALT_NOTICE_KIND, Halts, STOP_KIND, StopRequests, describeStopRequest, 
 import { DayBudget } from "./day-budget.ts";
 import { Environment, describeEnvironment } from "./environment.ts";
 import { rowOf, toolNames, type Condition } from "./roles.ts";
+import { MAILBOX_DIR, Remote } from "./remote.ts";
 import { Supervision, staffOf, supervisorOf } from "./supervision.ts";
+import { Triggers, type TriggerReply, type TriggerRequest } from "./triggers.ts";
 import type { Place } from "./isolation.ts";
 import { Work } from "./work.ts";
 import { frameTranscript } from "./transcript.ts";
 import {
   AGENT_EVIDENCE,
+  FAR_PEER_TOOLS,
   FIXED_TOOLS,
+  MESSAGE_PEER,
   MESSAGE_SUPERVISOR,
   STAFF_EVIDENCE,
   START_COORDINATOR,
@@ -129,6 +133,8 @@ import {
   type ProjectWorkView,
   type CloseReport,
   type DayBudgetView,
+  type RemoteLinks,
+  type TriggerOverview,
   type EnvironmentView,
   type Decision,
   type HaltReport,
@@ -263,6 +269,8 @@ export class Orchestrator implements ToolSurface {
   private readonly asks: Asks;
   private readonly requests: Requests;
   private readonly halts: Halts;
+  private readonly remote: Remote;
+  private readonly triggers: Triggers;
   private readonly day: DayBudget;
   private readonly environment: Environment;
   private readonly calls: HumanCalls;
@@ -348,6 +356,7 @@ export class Orchestrator implements ToolSurface {
       notify: (item) => this.options.onNeedsHuman?.(item),
     });
     const callHuman = () => this.calls.sweep();
+    const mailbox = options.home === undefined ? null : path.join(options.home, MAILBOX_DIR);
     this.approvals = new Approvals({ ledger: this.ledger, callHuman, lapse: () => this.requests.sweep() });
     this.day = new DayBudget({ ledger: this.ledger, limits: this.limits, clock: this.clock, callHuman, touch: (id) => this.touch(id), exposure: () => this.exposure() });
     this.environment = new Environment({
@@ -358,6 +367,7 @@ export class Orchestrator implements ToolSurface {
       trusted: (project) => this.trusted(project),
       inbox: () => this.inbox(),
       day: () => this.environmentBudget(),
+      mailbox: () => mailbox,
     });
     this.roots = new RootHealth({
       host: this.host,
@@ -389,6 +399,7 @@ export class Orchestrator implements ToolSurface {
       approvals: () => this.approvals.items(),
       asks: () => this.asks.items(),
       day: () => this.day.items(),
+      triggers: () => this.triggers.items(),
     });
     this.evidence = new Evidence({ ledger: this.ledger, limits: this.limits, modelChoices: this.modelChoices, oversees: (callerId, treeId) => this.supervision.oversees(callerId, treeId) });
     this.intents = new Intents({ host: this.host, ledger: this.ledger, limits: this.limits, transcriptLimit: this.transcriptLimit });
@@ -421,7 +432,43 @@ export class Orchestrator implements ToolSurface {
       onError: (error) => options.onError?.(error),
     });
     this.requests.register(STOP_KIND, new StopRequests({ halts: this.halts, clock: this.clock }));
+    this.triggers = new Triggers({
+      ledger: this.ledger,
+      clock: this.clock,
+      limits: this.limits,
+      approvals: this.approvals,
+      requests: this.requests,
+      intents: this.intents,
+      sources: () => options.triggers?.sources() ?? [],
+      secretOf: (name) => options.triggers?.secretOf(name) ?? null,
+      projectOf,
+      trusted: (project) => this.trusted(project),
+      gives: (project) => this.work.gives({ role: "manager", project }),
+      manager: (project) => this.ledger.openSeats().find((seat) => seat.role === "manager" && seat.project === project) ?? null,
+      dayClosed: () => {
+        this.day.sync();
+        return this.day.view().state === "closed";
+      },
+      reachable: () => this.host.isConnected(),
+      seatsFull: () => this.ledger.openSeats().length + this.seating.size >= this.limits.maxOpenSeats,
+      open: (input) => this.openForTrigger(input),
+      callHuman,
+      touch: (id) => this.touch(id),
+      onError: (error) => options.onError?.(error),
+    });
     this.audit = new Audit({ ledger: this.ledger, evidence: this.evidence });
+    this.remote = new Remote({
+      host: this.host,
+      ledger: this.ledger,
+      clock: this.clock,
+      limits: this.limits,
+      peers: options.peers === true,
+      options: { enabled: options.remote?.enabled === true && mailbox !== null, directory: mailbox ?? "", name: options.remote?.name ?? null, ...(options.remote?.everyMs ? { everyMs: options.remote.everyMs } : {}) },
+      has: (seat, tool) => this.supervision.has(seat, tool),
+      writeTool: MESSAGE_PEER.name,
+      touch: (id) => this.touch(id),
+      onError: (error) => options.onError?.(error),
+    });
     this.supervision = new Supervision({
       host: this.host,
       ledger: this.ledger,
@@ -435,6 +482,7 @@ export class Orchestrator implements ToolSurface {
       touch: (id) => this.touch(id),
       renewing: (id) => this.renewing.has(id),
       peers: options.peers === true,
+      remote: this.remote,
       work: { line: (seat) => this.work.staffLine(seat), section: (seat) => this.work.staffSection(seat), unopened: (project) => this.work.unopened(project) },
     });
     this.work = new Work({
@@ -487,6 +535,9 @@ export class Orchestrator implements ToolSurface {
     void this.exclusive(() => this.guarded(() => this.work.recover()));
     // Việc người đã duyệt mà tiến trình trước chưa làm xong (D103).
     this.requests.recover();
+    // Lần giao của một trigger đã ghi mà tiến trình trước chưa làm (D114).
+    this.triggers.sweep();
+    this.remote.start();
     this.detach = this.host.subscribe((event) => this.onEvent(event));
     this.sweep = setInterval(() => this.schedule(0, true), this.sweepMs);
     this.sweep.unref();
@@ -496,6 +547,8 @@ export class Orchestrator implements ToolSurface {
   stop(): void {
     this.work.stop();
     this.requests.stop();
+    this.triggers.stop();
+    this.remote.stop();
     this.detach?.();
     this.detach = null;
     if (this.sweep) clearInterval(this.sweep);
@@ -523,6 +576,14 @@ export class Orchestrator implements ToolSurface {
       }
       if (this.halts.busy) {
         await this.halts.settled();
+        continue;
+      }
+      if (this.remote.busy) {
+        await this.remote.settled();
+        continue;
+      }
+      if (this.triggers.busy) {
+        await this.triggers.settled();
         continue;
       }
       if (seen === this.chain && !this.timer) return;
@@ -595,6 +656,35 @@ export class Orchestrator implements ToolSurface {
       this.requireVacant(role, project, input.operation);
       throw error;
     }
+  }
+
+  /**
+   * Mở Manager của một dự án cho một nguồn trigger (D115). Người gọi đã xét dự án được tin, trần ngày, trần số ghế và việc dự án
+   * chưa có Manager; ở đây chỉ còn phép kiểm của chính việc mở ghế. Chết giữa lúc mở: phiên host tạo dở bị bỏ, vì ghế chỉ có
+   * nghĩa cùng lời dặn mà `onCommit` ghi.
+   */
+  private async openForTrigger(input: { provider: string; cwd: string; project: string; prompt(handle: string): string; onCommit(seat: SessionRow): void }): Promise<SessionRow> {
+    const operation = "triggers.open";
+    const { project } = input;
+    if (this.seating.has(project)) throw new TroperoError({ category: "agent_busy", operation, message: "A session is being opened in this project right now." });
+    const setup = this.seatSetup("manager", input.provider, input.cwd, project, DEFAULT_MODE.manager, operation);
+    this.requireVacant("manager", project, operation);
+    this.seating.add(project);
+    try {
+      return (await this.seatAt({ role: "manager", provider: input.provider, cwd: input.cwd, project, setup, operation, recovery: "discard", prompt: input.prompt, onCommit: input.onCommit })).seat;
+    } finally {
+      this.seating.delete(project);
+    }
+  }
+
+  /** Một lần giao tới cửa nhận trigger (D114). Trả lời ngay: thứ được nhận đã nằm trong sổ cái. */
+  receiveTrigger(request: TriggerRequest): TriggerReply {
+    return this.triggers.receive(request);
+  }
+
+  /** Các nguồn trigger và việc chúng đã làm, cho `tropero trigger list`. */
+  triggerOverview(): TriggerOverview {
+    return this.triggers.overview();
   }
 
   /**
@@ -1043,13 +1133,14 @@ export class Orchestrator implements ToolSurface {
     const staff = staffOf(seat, this.ledger.openSeats());
     // Đóng trong sổ cái ngay, cùng khối đồng bộ với báo cáo ở trên (D68): từ đây thư gửi ghế này bị từ chối và lệnh đổi phiên
     // không chen vào được, nên không gì lọt vào phiên host sắp dừng. Đóng trước cũng để bộ theo dõi không hiểu việc dừng thành mất lượt.
-    const told = this.ledger.transaction(() => {
+    const { told, events } = this.ledger.transaction(() => {
       this.ledger.closeSession(seat.id);
       this.asks.drop(seat.id);
       this.requests.drop(seat.id);
       onClose?.();
-      // Ghế đã gửi thư mà ghế này chưa đọc: nó được báo, để không chờ một câu trả lời sẽ không tới (D108).
-      return this.supervision.tellSenders(seat, by);
+      // Ghế đã gửi thư mà ghế này chưa đọc: nó được báo, để không chờ một câu trả lời sẽ không tới (D108). Sự kiện của trigger mà
+      // ghế này chưa đọc trở về hàng chờ của người (D116).
+      return { told: this.supervision.tellSenders(seat, by), events: this.triggers.seatClosed(seat.id) };
     });
     this.forget(seat.id);
     // Cổng đang chạy cho các nhóm ứng viên của ghế này không còn ai chờ.
@@ -1074,6 +1165,7 @@ export class Orchestrator implements ToolSurface {
       undelivered,
       mail,
       mailTold: told,
+      events,
       staff: staff.map((other) => other.handle ?? other.id),
       staffNow: above ? (above.handle ?? above.id) : null,
       standing: seat.role === "manager" && seat.project !== null ? this.work.standing(seat.project) : [],
@@ -2502,6 +2594,7 @@ export class Orchestrator implements ToolSurface {
     for (const id of [...this.compacted]) await this.guarded(() => this.reanchor(id));
     await this.guarded(() => this.asks.sweep(targets));
     if (full) await this.guarded(async () => this.requests.sweep());
+    if (full) await this.guarded(async () => this.triggers.sweep());
     for (const root of this.roots.ailing(full, targets)) await this.guarded(() => this.roots.mend(root));
     if (full && this.clock.now() - this.lastHealthAt >= this.healthEveryMs) {
       this.lastHealthAt = this.clock.now();
@@ -2574,6 +2667,16 @@ export class Orchestrator implements ToolSurface {
     if (recipient && recipient.closedAt === null && isSeat(recipient.role)) this.roots.advise(recipient.id, "undeliverable");
   }
 
+  /** Đường sang tropero ở các máy khác (D111), cho `tropero status`. */
+  remoteLinks(): RemoteLinks {
+    return this.remote.links();
+  }
+
+  /** Một vòng chở thư liên máy ngay bây giờ, thay vì chờ nhịp kế tiếp. */
+  carryRemote(): Promise<void> {
+    return this.remote.scan();
+  }
+
   /** Số đo nội bộ, để thấy sớm khi một bảng trong bộ nhớ phình ra hoặc một vòng xử lý chậm dần. */
   stats(): Record<string, number> {
     // Bộ đếm hành vi nằm trong sổ cái, theo cây: chúng không về 0 khi tropero khởi động lại.
@@ -2599,6 +2702,8 @@ export class Orchestrator implements ToolSurface {
       ...this.work.counts,
       ...this.requests.counts,
       ...this.halts.counts,
+      ...this.remote.counts,
+      ...this.triggers.counts,
     };
   }
 
@@ -3728,7 +3833,7 @@ export class Orchestrator implements ToolSurface {
     const define = (name: string): ToolDefinition => {
       if (name === "read_evidence") return isSeat(identity.role) && identity.role !== "lead" ? STAFF_EVIDENCE : AGENT_EVIDENCE;
       if (name === "delegate_work") return this.work.delegateWork;
-      if (name !== "delegate_agent") return FIXED_TOOLS.get(name) as ToolDefinition;
+      if (name !== "delegate_agent") return ((this.remote.enabled ? FAR_PEER_TOOLS.get(name) : undefined) ?? FIXED_TOOLS.get(name)) as ToolDefinition;
       let listed: string;
       try {
         listed = delegable().map((definition) => `- ${definition.name}: ${definition.description ?? "(no description)"}`).join("\n");

@@ -5,6 +5,7 @@ import type {
   Delivery,
   DeliveryAck,
   HostAdapter,
+  HostDirectory,
   HostEvent,
   HostInfo,
   HostModel,
@@ -15,6 +16,7 @@ import type {
   SessionSpec,
   TranscriptEntry,
   TurnWait,
+  WorkspaceNotes,
 } from "./adapter.ts";
 import { NEVER_SENT } from "./adapter.ts";
 
@@ -28,6 +30,18 @@ export interface FakeHostOptions {
   eventsOmitTurnId?: boolean;
   /** Model theo provider. Mặc định: provider `fake` có `model`, không có mức suy luận nào. */
   models?: Record<string, HostModel[]>;
+  /** Danh tính của host này (mặc định `srv_fake`). Hai host nối nhau bằng `link` phải khác nhau. */
+  serverId?: string;
+}
+
+/** Nơi một lời gọi sang host đã đăng ký hỏng: trước khi phép ghi áp; phép ghi đã áp mà câu trả lời mất; lúc đọc. */
+export type RouteFault = "before_write" | "after_write" | "read";
+
+interface FakeWorkspace {
+  title: string;
+  directory: string;
+  archived: boolean;
+  notes: Record<string, unknown>;
 }
 
 interface FakeTurn {
@@ -76,7 +90,9 @@ export class FakeHost implements HostAdapter {
   private readonly listeners = new Set<(event: HostEvent) => void>();
   private readonly sessions = new Map<string, FakeSessionState>();
   private readonly specs = new Map<string, SessionSpec>();
-  private readonly workspaces = new Map<string, { title: string; directory: string; archived: boolean }>();
+  private readonly workspaces = new Map<string, FakeWorkspace>();
+  /** Các host đã đăng ký ở host này, theo `serverId`. `faults`: các lỗi còn chờ xảy ra trên đường tới nó, mỗi lời gọi tiêu một cái. */
+  private readonly links = new Map<string, { host: FakeHost; label: string; cut: boolean; faults: RouteFault[] }>();
   private renameFailure: string | null = null;
   private readonly stuck = new Map<string, string>();
 
@@ -162,7 +178,7 @@ export class FakeHost implements HostAdapter {
     // Như Paseo: mỗi phiên gốc một workspace mới, tên là mấy chữ đầu của prompt; phiên con ở thư mục của cha thì chung workspace với cha.
     const workspaceId = spec.workspaceId ?? (parent && parent.session.cwd === spec.cwd ? parent.session.workspaceId : `ws_auto_${this.counter}`);
     if (workspaceId !== null && !this.workspaces.has(workspaceId)) {
-      this.workspaces.set(workspaceId, { title: (spec.prompt ?? "").slice(0, 60) || path.basename(spec.cwd), directory: spec.cwd, archived: false });
+      this.workspaces.set(workspaceId, { title: (spec.prompt ?? "").slice(0, 60) || path.basename(spec.cwd), directory: spec.cwd, archived: false, notes: {} });
     }
     const session: HostSession = {
       id,
@@ -219,6 +235,70 @@ export class FakeHost implements HostAdapter {
     const workspace = this.workspaces.get(id);
     if (!workspace) throw new TroperoError({ category: "target_not_found", operation: "host.renameWorkspace", message: "Workspace not found" });
     workspace.title = title;
+  }
+
+  get serverId(): string {
+    return this.options.serverId ?? "srv_fake";
+  }
+
+  async directory(): Promise<HostDirectory> {
+    this.requireConnected("host.directory");
+    return { self: { serverId: this.serverId }, hosts: [...this.links].map(([serverId, link]) => ({ serverId, label: link.label, online: !link.cut && link.host.connected })) };
+  }
+
+  async openWorkspace(directory: string, title: string): Promise<WorkspaceNotes> {
+    this.requireConnected("host.openWorkspace");
+    // Như Paseo: nhiều workspace ở một thư mục thì cái cũ nhất được trả; cái đã archive được mở lại, ghi chú còn nguyên.
+    let id = [...this.workspaces].find(([, workspace]) => workspace.directory === directory)?.[0];
+    if (id === undefined) {
+      id = `ws_open_${++this.counter}`;
+      this.workspaces.set(id, { title, directory, archived: false, notes: {} });
+    }
+    const workspace = this.workspaces.get(id) as FakeWorkspace;
+    workspace.archived = false;
+    workspace.title = title;
+    return { id, directory, notes: structuredClone(workspace.notes) };
+  }
+
+  /** Host mà một phép trên workspace chạy ở đó, sau khi đường tới nó đã cho qua (hoặc đã hỏng theo lỗi đang chờ). */
+  private async across<T>(operation: string, server: string | undefined, kind: "read" | "write", run: (host: FakeHost) => T): Promise<T> {
+    this.requireConnected(operation);
+    if (server === undefined) return run(this);
+    const link = this.links.get(server);
+    if (!link) throw new TroperoError({ category: "target_not_found", operation, message: `Unknown host ${server}` });
+    const lost = () => new TroperoError({ category: "host_unavailable", operation, message: `The connection to host ${server} was lost.` });
+    if (link.cut || !link.host.connected) throw lost();
+    const at = link.faults.findIndex((fault) => (kind === "read" ? fault === "read" : fault !== "read"));
+    const fault = at < 0 ? null : link.faults.splice(at, 1)[0];
+    if (fault === "read" || fault === "before_write") throw lost();
+    const value = run(link.host);
+    if (fault === "after_write") throw lost();
+    return value;
+  }
+
+  async readWorkspace(id: string, server?: string): Promise<WorkspaceNotes | null> {
+    return this.across("host.readWorkspace", server, "read", (host) => {
+      const workspace = host.workspaces.get(id);
+      return workspace && !workspace.archived ? { id, directory: workspace.directory, notes: structuredClone(workspace.notes) } : null;
+    });
+  }
+
+  async findWorkspaces(key: string, server?: string): Promise<WorkspaceNotes[]> {
+    return this.across("host.findWorkspaces", server, "read", (host) =>
+      [...host.workspaces].filter(([, workspace]) => !workspace.archived && key in workspace.notes).map(([id, workspace]) => ({ id, directory: workspace.directory, notes: structuredClone(workspace.notes) })),
+    );
+  }
+
+  async patchWorkspace(id: string, patch: Record<string, unknown>, server?: string): Promise<void> {
+    await this.across("host.patchWorkspace", server, "write", (host) => {
+      // Như Paseo: workspace đã archive vẫn nhận ghi chú.
+      const workspace = host.workspaces.get(id);
+      if (!workspace) throw new TroperoError({ category: "target_not_found", operation: "host.patchWorkspace", message: "Workspace not found" });
+      for (const [key, value] of Object.entries(structuredClone(patch))) {
+        if (value === null) delete workspace.notes[key];
+        else workspace.notes[key] = value;
+      }
+    });
   }
 
   async deliver(id: HostSessionId, delivery: Delivery): Promise<DeliveryAck> {
@@ -375,6 +455,22 @@ export class FakeHost implements HostAdapter {
   archiveWorkspace(id: string): void {
     const workspace = this.workspaces.get(id);
     if (workspace) workspace.archived = true;
+  }
+
+  /** Người đăng ký `other` ở host này: từ đây gọi sang được nó, còn nó không gọi ngược lại được. */
+  link(other: FakeHost, label: string): void {
+    this.links.set(other.serverId, { host: other, label, cut: false, faults: [] });
+  }
+
+  /** Cắt hoặc nối lại đường tới một host đã đăng ký. */
+  cutLink(serverId: string, cut: boolean): void {
+    const link = this.links.get(serverId);
+    if (link) link.cut = cut;
+  }
+
+  /** Lời gọi kế tiếp thuộc loại đó sang host này hỏng ở điểm `fault`; gọi nhiều lần thì các lỗi xếp hàng. */
+  failRoute(serverId: string, fault: RouteFault): void {
+    this.links.get(serverId)?.faults.push(fault);
   }
 
   /** Làm cho mọi lần đổi tên workspace thất bại như khi host không trả lời; `null` để bỏ. */

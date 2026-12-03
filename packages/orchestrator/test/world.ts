@@ -80,7 +80,7 @@ export const ROSTER = rosterOf(
 );
 
 export type Tuning = Partial<
-  Pick<OrchestratorOptions, "limits" | "coalesceMs" | "onUnsupported" | "mcpUrl" | "neverStartedGraceMs" | "debounceMs" | "sessionDefaults" | "onNeedsHuman" | "retentionMs" | "expireAfterMs" | "transcriptLimit" | "healthEveryMs" | "modelChoices" | "candidates" | "rosterFor" | "peers" | "work" | "trusted" | "trust" | "distrust" | "home" | "approveWaitMs" | "lead">
+  Pick<OrchestratorOptions, "limits" | "coalesceMs" | "onUnsupported" | "mcpUrl" | "neverStartedGraceMs" | "debounceMs" | "sessionDefaults" | "onNeedsHuman" | "retentionMs" | "expireAfterMs" | "transcriptLimit" | "healthEveryMs" | "modelChoices" | "candidates" | "rosterFor" | "peers" | "work" | "trusted" | "trust" | "distrust" | "home" | "approveWaitMs" | "lead" | "remote" | "triggers">
 >;
 
 /** Có URL MCP thì agent có tool của tropero, và phải kết thúc bằng `report_result`. */
@@ -95,8 +95,9 @@ export const NO_INTENT: Tuning = { limits: { intentMaxChars: 0 } };
  * Một "thế giới" kiểm thử. `crash()` bỏ mọi trạng thái trong bộ nhớ; `boot()` dựng lại từ sổ cái, như khởi động lại tiến trình.
  * `resendGraceMs`: ân hạn gửi lại của hộp thư đi, mặc định 0; ca nào cần trạng thái "đã gửi, còn trong ân hạn" thì đặt số dương.
  */
-export async function world(hostOptions: ConstructorParameters<typeof FakeHost>[0] = {}, tuning: Tuning = {}, resendGraceMs = 0) {
-  const host = new FakeHost(hostOptions);
+export async function world(hostOptions: ConstructorParameters<typeof FakeHost>[0] | FakeHost = {}, tuning: Tuning = {}, resendGraceMs = 0) {
+  // Một host có sẵn: một tropero mới (sổ cái mới) trên cùng một host.
+  const host = hostOptions instanceof FakeHost ? hostOptions : new FakeHost(hostOptions);
   await host.connect();
   // Đồng hồ chỉnh được: `advance(ms)` cho thời gian trôi mà không phải chờ thật.
   let skew = 0;
@@ -106,7 +107,10 @@ export async function world(hostOptions: ConstructorParameters<typeof FakeHost>[
   let runtime!: Runtime;
   let orchestrator!: Orchestrator;
 
-  const boot = async () => {
+  /** `over`: cấu hình đổi ở lần khởi động này và các lần sau, như khi người sửa cấu hình rồi chạy lại. */
+  const boot = async (over: Tuning = {}) => {
+    // Sửa tại chỗ: ca kiểm nào giữ chính đối tượng này và đổi nó giữa hai lần khởi động thì vẫn được như cũ.
+    Object.assign(tuning, over);
     runtime = new Runtime({ host, ledger, outbox: { clock, deliverTimeoutMs: 500, resendGraceMs, confirmGraceMs: 300 } });
     orchestrator = new Orchestrator({
       host,

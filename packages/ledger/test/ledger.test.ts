@@ -379,6 +379,53 @@ describe("ledger", () => {
     }
   });
 
+  it("upgrades a ledger from before mail between machines: every message keeps its ends, a message not yet read is still to be delivered, the next message gets a number never used before, and the ledger has one identity from then on", () => {
+    const db = tempDb();
+    try {
+      // Sổ cái ở phiên bản 26 (bản dựng G10): một thư đã đọc, một thư chưa giao, và thư số 9 đã bị xoá sau khi được đánh số.
+      const old = new DatabaseSync(db.file);
+      for (const migration of MIGRATIONS.slice(0, 26)) old.exec(migration);
+      old.exec("PRAGMA user_version = 26");
+      old.exec(`
+        INSERT INTO sessions (id, host, host_session_id, provider, role, cwd, created_at, handle, tree_id) VALUES
+          ('ses_one', 'fake', 'h1', 'fake/model', 'lead', '/tmp', 1, 'lead-1', 'ses_one'),
+          ('ses_two', 'fake', 'h2', 'fake/model', 'lead', '/tmp', 1, 'lead-2', 'ses_two');
+        INSERT INTO outbox (id, recipient_id, kind, body, behavior, state, attempts, created_at) VALUES ('msg_1', 'ses_two', 'update', 'One message.', 'queue', 'confirmed', 1, 5);
+        INSERT INTO receipts (message_id, recipient_id, confirmed_at, evidence) VALUES ('msg_1', 'ses_two', 6, 'transcript');
+        INSERT INTO mail (id, sender_id, sender_generation, recipient_id, relation, body, message_id, created_at) VALUES
+          (1, 'ses_one', 1, 'ses_two', 'peer', 'Read already.', 'msg_1', 5),
+          (2, 'ses_two', 1, 'ses_one', 'peer', 'Not delivered yet.', NULL, 7),
+          (9, 'ses_two', 1, 'ses_one', 'peer', 'Removed.', NULL, 8);
+        DELETE FROM mail WHERE id = 9;
+      `);
+      old.close();
+
+      const ledger = Ledger.open(db.file);
+      assert.equal(ledger.schemaVersion(), MIGRATIONS.length);
+      const [one, two] = [asSessionId("ses_one"), asSessionId("ses_two")];
+      assert.deepEqual(
+        ledger.recentMailOf(one, 10).map(({ id, senderId, recipientId, remoteSender, remoteRecipient, sentAt, body, messageId }) => ({ id, senderId, recipientId, remoteSender, remoteRecipient, sentAt, body, messageId })),
+        [
+          { id: 1, senderId: one, recipientId: two, remoteSender: null, remoteRecipient: null, sentAt: null, body: "Read already.", messageId: "msg_1" },
+          { id: 2, senderId: two, recipientId: one, remoteSender: null, remoteRecipient: null, sentAt: null, body: "Not delivered yet.", messageId: null },
+        ],
+      );
+      assert.deepEqual(ledger.ownersWithUndeliveredMail(), [one]);
+      assert.deepEqual(ledger.unreceivedMail(one).map((mail) => mail.id), [2]);
+      assert.equal(ledger.insertMail({ senderId: one, senderGeneration: 1, recipientId: two, relation: "peer", body: "After the upgrade." }).id, 10);
+      assert.deepEqual(ledger.check(), []);
+      const identity = ledger.identity();
+      assert.match(identity, /^[0-9a-f]{16}$/);
+      ledger.close();
+
+      const again = Ledger.open(db.file);
+      assert.equal(again.identity(), identity);
+      again.close();
+    } finally {
+      db.cleanup();
+    }
+  });
+
   it("usage is counted per task, per session and per tree, and a lead's own turns count toward its tree", () => {
     const ledger = Ledger.open(":memory:");
     const agent = (n: number): NewSession => ({ ...lead(n), role: "agent" });

@@ -23,6 +23,11 @@ export interface RequestKind<P> {
   /** Việc được xin, một cụm danh động từ. Ví dụ: `creating a new Git repository at /work/shop`. */
   what(payload: P): string;
   /**
+   * Loại mà tropero tự đặt mục, không phiên nào xin (một sự kiện từ ngoài, D115): ai đứng tên mục, ví dụ `The trigger "issues"`,
+   * và điều xảy ra khi mục hết hạn, ví dụ `the event is dropped`.
+   */
+  unasked?(payload: P): { by: string; onLapse: string };
+  /**
    * Làm việc người đã duyệt. Có thể được gọi lại sau một lần tiến trình chết: tự xét phần nào đã xong (`approval.progress`).
    * Việc không làm được mà gọi được tên thì trả về `ok: false`. `signal` bật khi tiến trình tắt.
    */
@@ -65,6 +70,11 @@ export class Requests {
 
   private handleOf(id: SessionId | null): string {
     return (id && this.deps.ledger.getSession(id)?.handle) || "a session that is gone";
+  }
+
+  /** Mục do tropero tự đặt: ai đứng tên nó. `null`: mục do một phiên xin. */
+  private unasked(approval: ApprovalRow): { by: string; onLapse: string } | null {
+    return approval.askedBy === null ? (this.kinds.get(approval.kind)?.unasked?.(approval.payload) ?? null) : null;
   }
 
   private whatOf(approval: ApprovalRow): string {
@@ -141,7 +151,8 @@ export class Requests {
   }
 
   private item(approval: ApprovalRow): InboxItem {
-    const by = this.handleOf(approval.askedBy);
+    const unasked = this.unasked(approval);
+    const by = unasked?.by ?? this.handleOf(approval.askedBy);
     const now = this.deps.clock.now();
     return {
       kind: "approval",
@@ -153,7 +164,7 @@ export class Requests {
       title: "",
       what: `${by} asks for your approval: ${this.whatOf(approval)}`,
       text: approval.body,
-      done: `Nothing was done, and nothing is until you approve.${approval.expiresAt === null ? "" : ` Without a decision the request lapses in ${describeAge(approval.expiresAt - now)}, and ${by} is told.`}`,
+      done: `Nothing was done, and nothing is until you approve.${approval.expiresAt === null ? "" : ` Without a decision the request lapses in ${describeAge(approval.expiresAt - now)}, and ${unasked?.onLapse ?? `${by} is told`}.`}`,
       next: [`tropero approve ${approval.id}`, `tropero deny ${approval.id} "<why>"`],
       since: approval.createdAt,
       waitingMs: now - approval.createdAt,
@@ -187,7 +198,7 @@ export class Requests {
     const { ledger, intents } = this.deps;
     const store = ledger.work;
     const what = this.whatOf(approval);
-    const askedBy = this.handleOf(approval.askedBy);
+    const askedBy = this.unasked(approval) ? null : this.handleOf(approval.askedBy);
     const decision = { kind: "request" as const, request: approval.kind, id: approval.id, what, askedBy };
     if (!input.approve) {
       const reason = input.note?.trim() || null;
@@ -198,7 +209,7 @@ export class Requests {
         if (!store.decideApproval(approval.id, "denied", "user", reason)) throw this.alreadyDecided(approval.id);
         if (!seat) return null;
         // Lý do là lời của người với phiên đó: nó vào bản ghi lời, và đi cùng mọi việc phiên đó giao về sau.
-        if (reason) intents.append(seat.id, { text: reason, via: `a refusal of what ${askedBy} asked to do` });
+        if (reason) intents.append(seat.id, { text: reason, via: `a refusal of what ${seat.handle ?? seat.id} asked to do` });
         store.rebaseApproval(approval.id, ledger.latestIntent(seat.id)?.id ?? null);
         return this.tell(approval, { outcome: "denied", detail: reason });
       });

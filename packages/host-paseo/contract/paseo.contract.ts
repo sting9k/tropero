@@ -4,6 +4,7 @@
  *   TROPERO_PASEO_URL        ws://127.0.0.1:6790/ws (thiếu thì bỏ qua toàn bộ)
  *   TROPERO_PASEO_PROVIDERS  ví dụ: claude/claude-haiku-5-5,pi/zai/glm-5.3-flash
  *   TROPERO_PASEO_HOME       home của daemon; có thì chạy thêm các ca khởi động lại
+ *   TROPERO_PASEO_PEER_URL   một daemon thứ hai mà daemon trên đã đăng ký (`paseo host add`); có thì chạy thêm ca hai host
  *   TROPERO_PASEO_BIN        lệnh `paseo` (mặc định: node_modules/.bin/paseo)
  */
 import assert from "node:assert/strict";
@@ -27,6 +28,7 @@ const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
 const url = process.env.TROPERO_PASEO_URL;
 const providers = (process.env.TROPERO_PASEO_PROVIDERS ?? "").split(",").map((p) => p.trim()).filter(Boolean);
 const daemonHome = process.env.TROPERO_PASEO_HOME ?? null;
+const peerUrl = process.env.TROPERO_PASEO_PEER_URL ?? null;
 const paseoBin = process.env.TROPERO_PASEO_BIN ?? path.join(repoRoot, "node_modules/.bin/paseo");
 const skip = !url ? "set TROPERO_PASEO_URL to run" : providers.length === 0 ? "set TROPERO_PASEO_PROVIDERS to run" : false;
 
@@ -100,6 +102,8 @@ for (const provider of providers.length ? providers : ["(not configured)"]) {
     async () => {
       const host = new PaseoHost({ url: url as string, clientId: "tropero-contract" });
       await host.connect();
+      const peer = peerUrl ? new PaseoHost({ url: peerUrl, clientId: "tropero-contract-peer" }) : null;
+      await peer?.connect();
       const tools = await startSlowToolServer();
       const { root, repoPath, worktree } = scratchRepo();
       return {
@@ -113,8 +117,11 @@ for (const provider of providers.length ? providers : ["(not configured)"]) {
         busySession: () => busySessionFor(host, provider, tools),
         otherCwd: worktree,
         restartHost: daemonHome ? restartDaemon : null,
+        peer,
+        freshDirectory: () => mkdtempSync(path.join(root, "fresh-")),
         dispose: async () => {
           await host.close();
+          await peer?.close();
           await tools.close();
           rmSync(root, { recursive: true, force: true });
         },

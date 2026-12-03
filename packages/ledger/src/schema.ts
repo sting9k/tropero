@@ -788,4 +788,126 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE sessions ADD COLUMN halted_at INTEGER;
   CREATE INDEX sessions_halted ON sessions(halted_at) WHERE halted_at IS NOT NULL AND closed_at IS NULL;
   `,
+  // 27: thư liên máy (D111–D113). Bảng mail được dựng lại vì SQLite không gỡ được NOT NULL tại chỗ.
+  `
+  -- Một tropero khác, sau một host khác. routed 1: máy này gọi sang được host đó; 0: nó tự tới hộp thư của máy này.
+  CREATE TABLE remote_hosts (
+    server   TEXT PRIMARY KEY,
+    ledger   TEXT,
+    label    TEXT NOT NULL,
+    routed   INTEGER NOT NULL,
+    mailbox  TEXT,
+    beat     INTEGER,
+    -- Lúc nhịp đếm của nó đổi lần cuối, theo đồng hồ của máy này.
+    heard_at INTEGER
+  ) STRICT;
+  -- Ghế ở máy khác từng thấy trong một danh bạ. Dòng không bị xoá: thư cũ còn trỏ tới.
+  CREATE TABLE remote_seats (
+    id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    server TEXT NOT NULL,
+    ledger TEXT NOT NULL,
+    seat   TEXT NOT NULL,
+    handle TEXT NOT NULL,
+    role   TEXT NOT NULL,
+    writes INTEGER NOT NULL,
+    listed INTEGER NOT NULL,
+    UNIQUE (ledger, seat)
+  ) STRICT;
+  CREATE INDEX remote_seats_listed ON remote_seats(role) WHERE listed = 1;
+
+  -- Người gửi hoặc người nhận của một thư có thể là một ghế ở máy khác; ít nhất một đầu là ghế của sổ cái này.
+  CREATE TABLE mail_v27 (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    sender_id         TEXT REFERENCES sessions(id),
+    sender_generation INTEGER NOT NULL,
+    recipient_id      TEXT REFERENCES sessions(id),
+    relation          TEXT NOT NULL CHECK (relation IN ('supervisor', 'staff', 'peer')),
+    body              TEXT NOT NULL,
+    message_id        TEXT REFERENCES outbox(id),
+    created_at        INTEGER NOT NULL,
+    expired_at        INTEGER,
+    remote_sender     INTEGER REFERENCES remote_seats(id),
+    remote_recipient  INTEGER REFERENCES remote_seats(id),
+    -- Giờ gửi theo đồng hồ của máy gửi, với thư từ máy khác. Chỉ để in ra: không so với đồng hồ của máy này.
+    sent_at           INTEGER,
+    CHECK ((sender_id IS NULL) <> (remote_sender IS NULL)),
+    CHECK ((recipient_id IS NULL) <> (remote_recipient IS NULL)),
+    CHECK (sender_id IS NOT NULL OR recipient_id IS NOT NULL)
+  ) STRICT;
+  INSERT INTO mail_v27 (id, sender_id, sender_generation, recipient_id, relation, body, message_id, created_at, expired_at)
+    SELECT id, sender_id, sender_generation, recipient_id, relation, body, message_id, created_at, expired_at FROM mail;
+  DELETE FROM sqlite_sequence WHERE name = 'mail_v27';
+  INSERT INTO sqlite_sequence (name, seq) SELECT 'mail_v27', seq FROM sqlite_sequence WHERE name = 'mail';
+  DROP TABLE mail;
+  ALTER TABLE mail_v27 RENAME TO mail;
+  -- Thư gửi đi máy khác không bao giờ được xếp vào tin nào ở đây: nó không thuộc chỉ mục của thư còn phải giao.
+  CREATE INDEX mail_undelivered ON mail(recipient_id) WHERE message_id IS NULL AND recipient_id IS NOT NULL;
+  CREATE INDEX mail_by_message ON mail(message_id) WHERE message_id IS NOT NULL;
+  CREATE INDEX mail_by_recipient ON mail(recipient_id, created_at);
+  CREATE INDEX mail_by_sender ON mail(sender_id, created_at);
+  CREATE INDEX mail_unexpired ON mail(created_at) WHERE expired_at IS NULL;
+
+  -- Thứ máy này gửi sang máy khác. id là số trong id của bản ghi trên đường, nên không bao giờ được dùng lại.
+  CREATE TABLE remote_outbox (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind       TEXT NOT NULL CHECK (kind IN ('peer', 'unread')),
+    to_seat    INTEGER NOT NULL REFERENCES remote_seats(id),
+    mail_id    INTEGER NOT NULL REFERENCES mail(id),
+    after_id   INTEGER REFERENCES remote_outbox(id),
+    state      TEXT NOT NULL CHECK (state IN ('queued', 'accepted', 'refused')),
+    reason     TEXT,
+    created_at INTEGER NOT NULL,
+    noticed_at INTEGER,
+    settled_at INTEGER
+  ) STRICT;
+  CREATE INDEX remote_outbox_queued ON remote_outbox(to_seat) WHERE state = 'queued';
+  CREATE INDEX remote_outbox_by_mail ON remote_outbox(mail_id);
+  -- Mọi bản ghi từng nhận từ máy khác và câu trả lời đã cho. Dòng không bao giờ bị xoá.
+  CREATE TABLE remote_inbox (
+    origin    TEXT NOT NULL,
+    origin_id INTEGER NOT NULL,
+    hash      TEXT NOT NULL,
+    state     TEXT NOT NULL CHECK (state IN ('accepted', 'refused')),
+    reason    TEXT,
+    mail_id   INTEGER REFERENCES mail(id),
+    at        INTEGER NOT NULL,
+    PRIMARY KEY (origin, origin_id)
+  ) STRICT, WITHOUT ROWID;
+  CREATE INDEX remote_inbox_by_mail ON remote_inbox(mail_id) WHERE mail_id IS NOT NULL;
+  `,
+  // 28: trigger từ ngoài (D114, D115).
+  `
+  -- Một lần giao của một nguồn sau khi qua cổng. (source, delivery) là khoá khử trùng: cùng id tới lại không được làm lần hai.
+  CREATE TABLE trigger_deliveries (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    source      TEXT NOT NULL,
+    delivery    TEXT NOT NULL,
+    -- Ngày theo giờ máy lúc nhận: trần mỗi ngày của nguồn đếm theo cột này.
+    day         TEXT NOT NULL,
+    -- JSON: sự kiện đã rút gọn (loại, tác giả, tiêu đề, thân đã cắt, đường dẫn). Thân thô của lần giao không được giữ.
+    event       TEXT NOT NULL,
+    -- Dấu của khai báo nguồn lúc nhận.
+    rule        TEXT NOT NULL,
+    state       TEXT NOT NULL CHECK (state IN ('taken', 'asked', 'acted', 'held')),
+    reason      TEXT,
+    seat_id     TEXT REFERENCES sessions(id),
+    opened      INTEGER NOT NULL DEFAULT 0,
+    received_at INTEGER NOT NULL,
+    settled_at  INTEGER,
+    UNIQUE (source, delivery)
+  ) STRICT;
+  CREATE INDEX trigger_deliveries_by_day ON trigger_deliveries(source, day);
+  CREATE INDEX trigger_deliveries_taken ON trigger_deliveries(id) WHERE state = 'taken';
+  CREATE INDEX trigger_deliveries_by_time ON trigger_deliveries(received_at);
+  -- Điều sổ cái nhớ về một nguồn. Khai báo và bí mật của nguồn nằm trong file của người, không ở đây.
+  CREATE TABLE trigger_sources (
+    source      TEXT PRIMARY KEY,
+    -- Ghế đã nghe lời dặn của nguồn, và dấu của bản lời dặn nó đã nghe.
+    seat_id     TEXT REFERENCES sessions(id),
+    rule        TEXT,
+    -- Token dự án của nguồn đã dùng tính tới lần kích hoạt đầu của ngày này.
+    day         TEXT,
+    tokens_base INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
+  `,
 ];

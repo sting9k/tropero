@@ -1,5 +1,5 @@
 import path from "node:path";
-import { createPaseoClient, type PaseoAgent, type PaseoAgentHandle, type PaseoClient } from "@getpaseo/client";
+import { createPaseoClient, type PaseoAgent, type PaseoAgentHandle, type PaseoApi, type PaseoClient } from "@getpaseo/client";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { TroperoError, asHostSessionId, isTroperoError, sleep, type HostSessionId } from "@tropero/core";
@@ -10,6 +10,7 @@ import {
   type Delivery,
   type DeliveryAck,
   type HostAdapter,
+  type HostDirectory,
   type HostEvent,
   type HostInfo,
   type HostModel,
@@ -23,6 +24,7 @@ import {
   type TurnOutcome,
   type TurnUsage,
   type TurnWait,
+  type WorkspaceNotes,
 } from "@tropero/host";
 
 /** Bản Paseo thấp nhất được hỗ trợ (ROADMAP.md, D3). */
@@ -188,6 +190,8 @@ export class PaseoHost implements HostAdapter {
   private releaseDirectory: (() => void) | null = null;
   private readonly listeners = new Set<(event: HostEvent) => void>();
   private readonly tracked = new Map<string, () => void>();
+  /** Client tới từng host đã đăng ký, theo `serverId`. Một lời gọi qua nó hỏng thì bỏ: route đã đóng không dùng lại được. */
+  private readonly routes = new Map<string, Promise<PaseoApi>>();
   private readonly callTimeoutMs: number;
   private readonly createTimeoutMs: number;
   private timedOut = 0;
@@ -249,6 +253,8 @@ export class PaseoHost implements HostAdapter {
     this.tracked.clear();
     this.releaseDirectory?.();
     this.releaseDirectory = null;
+    for (const route of this.routes.values()) void route.then((api) => api.dispose()).catch(() => {});
+    this.routes.clear();
     this.connected = false;
     const client = this.client;
     this.client = null;
@@ -446,6 +452,83 @@ export class PaseoHost implements HostAdapter {
     const operation = "host.renameWorkspace";
     const client = this.requireClient(operation);
     await this.guard(operation, () => client.workspaces.ref(id).setTitle(title));
+  }
+
+  async directory(): Promise<HostDirectory> {
+    const operation = "host.directory";
+    const client = this.requireClient(operation);
+    const listed = await this.guard(operation, () => client.hosts.list());
+    return {
+      self: { serverId: listed.self.serverId },
+      // Host chưa nối được lần nào thì chưa có `serverId`: chưa gọi sang được, nên chưa kể.
+      hosts: listed.hosts.flatMap((host) => (host.enabled && host.serverId ? [{ serverId: host.serverId, label: host.label ?? "", online: host.status === "online" }] : [])),
+    };
+  }
+
+  async openWorkspace(directory: string, title: string): Promise<WorkspaceNotes> {
+    const operation = "host.openWorkspace";
+    const client = this.requireClient(operation);
+    const workspace = await this.guard(operation, () => client.workspaces.open(directory));
+    if (workspace.current()?.title !== title) await this.guard(operation, () => workspace.setTitle(title));
+    return { id: workspace.id, directory, notes: workspace.metadata ?? {} };
+  }
+
+  /**
+   * Chạy một lời gọi trên host này, hoặc trên một host đã đăng ký. Mọi lỗi qua route làm route bị bỏ: lần gọi sau mở route mới.
+   * Đo trên 0.18.2: host đích tắt thì lời gọi hỏng ngay với `DAEMON_CONNECTION_LOST`, và Paseo tự nối lại sau khoảng nửa phút.
+   */
+  private async across<T>(operation: string, server: string | undefined, run: (api: PaseoApi) => Promise<T>): Promise<T> {
+    const client = this.requireClient(operation);
+    if (server === undefined) return this.guard(operation, () => run(client));
+    let route = this.routes.get(server);
+    if (!route) {
+      route = client.hosts.client(server);
+      this.routes.set(server, route);
+      route.catch(() => {});
+    }
+    try {
+      const api = await this.withTimeout(operation, route, this.callTimeoutMs);
+      return await this.withTimeout(operation, run(api), this.callTimeoutMs);
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code ?? "";
+      if (code === "host_unknown") {
+        this.routes.delete(server);
+        throw new TroperoError({ category: "target_not_found", operation, message: `This Paseo daemon has no host ${server} registered.`, cause: error });
+      }
+      // Host kia trả lời "không có": đường vẫn tốt.
+      if (this.isNotFound(error)) throw new TroperoError({ category: "target_not_found", operation, message: error instanceof Error ? error.message : String(error), cause: error });
+      if (this.routes.get(server) === route) this.routes.delete(server);
+      void route.then((api) => api.dispose()).catch(() => {});
+      // Lỗi nào khác trên đường sang host kia cũng là "không nối được": phép ghi có thể đã áp.
+      throw new TroperoError({ category: "host_unavailable", operation, message: `Paseo host ${server} could not be reached: ${error instanceof Error ? error.message : String(error)}`, cause: error });
+    }
+  }
+
+  async readWorkspace(id: string, server?: string): Promise<WorkspaceNotes | null> {
+    // Đo trên 0.18.2: workspace không có, hay đã bị archive, thì `refresh` trả `null`.
+    const workspace = await this.across("host.readWorkspace", server, (api) => api.workspaces.ref(id).refresh());
+    return workspace ? { id: workspace.id, directory: workspace.workspaceDirectory ?? workspace.projectRootPath, notes: workspace.metadata ?? {} } : null;
+  }
+
+  async findWorkspaces(key: string, server?: string): Promise<WorkspaceNotes[]> {
+    return this.across("host.findWorkspaces", server, async (api) => {
+      const found: WorkspaceNotes[] = [];
+      let cursor: string | undefined;
+      for (let page = 0; page < 50; page++) {
+        const result = await api.workspaces.list({ page: { limit: 200, ...(cursor ? { cursor } : {}) } });
+        for (const entry of result.entries) {
+          if (entry.metadata && key in entry.metadata) found.push({ id: entry.id, directory: entry.workspaceDirectory ?? entry.projectRootPath, notes: entry.metadata });
+        }
+        const next = result.pageInfo as { hasMore?: boolean; nextCursor?: string | null };
+        if (!next.hasMore || !next.nextCursor) break;
+        cursor = next.nextCursor;
+      }
+      return found;
+    });
+  }
+
+  async patchWorkspace(id: string, patch: Record<string, unknown>, server?: string): Promise<void> {
+    await this.across("host.patchWorkspace", server, (api) => api.workspaces.ref(id).setMetadata(patch as Parameters<ReturnType<PaseoApi["workspaces"]["ref"]>["setMetadata"]>[0]));
   }
 
   async deliver(id: HostSessionId, delivery: Delivery, options: { timeoutMs?: number } = {}): Promise<DeliveryAck> {

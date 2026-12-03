@@ -626,6 +626,26 @@ export const MESSAGE_PEER: ToolDefinition = {
   },
 };
 
+/**
+ * Tool peer khi kênh liên máy bật (D113): cùng tên, cùng tham số, thêm đúng điều một ghế cần biết về peer ở máy khác.
+ * Ví dụ tên: `lead-1@devbox`.
+ */
+export const FAR_PEER_TOOLS: ReadonlyMap<string, ToolDefinition> = new Map(
+  [
+    { ...LIST_PEERS, description: `${LIST_PEERS.description} A peer on another machine of the same user is named with that machine, for example lead-1@devbox.` },
+    {
+      ...MESSAGE_PEER,
+      description:
+        `${MESSAGE_PEER.description} A peer named like lead-1@devbox works on another machine: it sees none of your files, branches or results, so write what it needs into the message. ` +
+        "Such a message waits while the two machines are not connected, and tropero tells you when it is refused or still waiting after a long time.",
+      inputSchema: {
+        ...MESSAGE_PEER.inputSchema,
+        properties: { ...(MESSAGE_PEER.inputSchema.properties as Record<string, unknown>), peer: { type: "string", description: "Name of a peer as list_peers shows it, for example lead-2 or lead-1@devbox." } },
+      },
+    },
+  ].map((tool) => [tool.name, tool]),
+);
+
 /** Đọc một tham số chuỗi bắt buộc; lỗi nêu đúng tên trường để agent tự sửa. */
 export function requireText(input: Record<string, unknown>, tool: string, field: string): string {
   const value = input[field];
