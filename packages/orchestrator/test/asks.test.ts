@@ -23,7 +23,7 @@ describe("a question from a Manager or the Chief to the user", () => {
     const s = await shop({ tuning: { onNeedsHuman: (item) => calls.push(item) } });
     const told = await s.w.ok(s.manager, "ask_user", { question: WHICH });
 
-    assert.equal(told, "Asked. The user is told now, and again until they answer. Their answer reaches you as a message, in their own words. Until then, leave undone what depends on it: carry on with the rest, or end your turn.");
+    assert.equal(told, "Asked. The user is told now, and again until they answer. Their answer reaches you as a message, in their own words. Anything the user says to you in this session also closes the question: if it leaves the question undecided, ask again. Until then, leave undone what depends on it: carry on with the rest, or end your turn.");
     assert.deepEqual(asked(s), [["manager-1", WHICH, true, 'tropero answer manager-1 "<your answer>"']]);
     assert.equal(calls.length, 1, "the user is called when the question is asked, not at the next sweep");
     await quiesce(s.w);
@@ -99,6 +99,10 @@ describe("a question from a Manager or the Chief to the user", () => {
       "3 questions of yours are waiting for the user, and the limit is 3.\nWait for the user's answer: one answer closes them all. Until then, carry on with what does not depend on them.",
     );
     assert.match(await s.refused(s.manager, "ask_user", { question: "x".repeat(201) }), /^The question has 201 characters, and the limit is 200\./);
+
+    const one = await shop({ tuning: { limits: { askMaxOpen: 1 } } });
+    await one.w.ok(one.manager, "ask_user", { question: WHICH });
+    assert.match(await one.refused(one.manager, "ask_user", { question: WHEN }), /^1 question of yours is waiting for the user, and the limit is 1\./);
     assert.equal(asked(s).length, 3);
   });
 

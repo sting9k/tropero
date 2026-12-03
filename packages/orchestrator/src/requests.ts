@@ -126,7 +126,7 @@ export class Requests {
       payload: built.payload,
       expiresAt: clock.now() + limits.approvalExpireHours * HOUR,
     });
-    return `Asked: item ${approval.id} waits for the user's approval. tropero does it only if the user approves, and tells you the outcome in a message: done, refused, or lapsed after ${limits.approvalExpireHours}h without a decision. Do not ask again and do not reach the same end another way. Carry on with what does not depend on it, or end your turn.`;
+    return `Asked: item ${approval.id} waits for the user, who decides with "tropero approve ${approval.id}" or "tropero deny ${approval.id} <why>"; tell them so if they are reading this session. The outcome reaches you as a message, also when ${limits.approvalExpireHours}h pass without a decision. Do not ask again and do not reach the same end another way. Carry on with what does not depend on it, or end your turn.`;
   }
 
   private item(approval: ApprovalRow): InboxItem {
@@ -198,10 +198,14 @@ export class Requests {
     if (!store.decideApproval(approval.id, "approved", "user")) throw this.alreadyDecided(approval.id);
     this.deps.callHuman();
     const run = this.carryOut(store.getApproval(approval.id) as ApprovalRow);
-    let timer: NodeJS.Timeout | undefined;
-    const waited = new Promise<"waiting">((resolve) => (timer = setTimeout(() => resolve("waiting"), this.deps.approveWaitMs)));
+    // Lệnh duyệt chờ kết cục một lúc rồi trả về. Tiến trình đang tắt thì nó trả về ngay: một đồng hồ còn chờ sẽ giữ tiến trình sống.
+    let wake!: () => void;
+    const waited = new Promise<"waiting">((resolve) => (wake = () => resolve("waiting")));
+    const timer = setTimeout(wake, this.deps.approveWaitMs);
+    this.closing.signal.addEventListener("abort", wake, { once: true });
     const performed = await Promise.race([run, waited]);
     clearTimeout(timer);
+    this.closing.signal.removeEventListener("abort", wake);
     if (performed === "waiting" || performed === null) return { ...decision, approved: true, state: "running", outcome: null };
     return { ...decision, approved: true, state: performed.ok ? "done" : "failed", outcome: performed.outcome };
   }
@@ -256,6 +260,10 @@ export class Requests {
 
   get busy(): boolean {
     return this.running.size > 0;
+  }
+
+  get counts(): Record<string, number> {
+    return { requestsRunning: this.running.size };
   }
 
   async settled(): Promise<void> {

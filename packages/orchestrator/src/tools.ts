@@ -520,8 +520,8 @@ export const MESSAGE_STAFF: ToolDefinition = {
 export const ASK_USER: ToolDefinition = {
   name: "ask_user",
   description:
-    "Ask the user something only they can decide, when they did not start this turn: your reply in such a turn is read only when they next open this session. " +
-    "The question goes to their inbox and they are reminded until they answer; the answer reaches you as a message, in their own words. Until then, leave undone what depends on it.",
+    "Ask the user something only they can decide, when they are not reading this session. " +
+    "The question goes to their inbox and they are reminded until they answer; the answer reaches you as a message, in their own words.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -536,9 +536,9 @@ export const ASK_USER: ToolDefinition = {
 export const LIST_ENVIRONMENT: ToolDefinition = {
   name: "list_environment",
   description:
-    "Show every project on this machine: its folder, whether it is a Git repository, whether the user trusted it, the sessions of tropero open in it (also those you do not supervise), " +
+    "Show the projects that the agent host or tropero knows on this machine, and no other folder: for each its folder, whether it is a Git repository, whether the user trusted it, the sessions of tropero open in it (also those you do not supervise), " +
     "and work a Manager gave there that no open Manager holds. Then what is waiting for the user, and today's tokens against the daily limit. " +
-    "It only reads records. The user sees the same with `tropero status --environment`.",
+    "The user sees the same with `tropero status --environment`.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -550,7 +550,7 @@ export const LIST_ENVIRONMENT: ToolDefinition = {
 export const START_COORDINATOR: ToolDefinition = {
   name: "start_coordinator",
   description:
-    "Open a Manager or a Lead in a project the user trusted, for something the user asked you for. tropero gives it the user's messages to you, unchanged, then your `part`; it answers to you. " +
+    "Open a Manager or a Lead in a project the user trusted, for something the user asked you for. tropero gives it the user's messages to you, unchanged, then your `part`; you supervise it. " +
     "A Manager for work in a Git repository that splits into pieces (it gives each to a Lead on a branch of its own); a Lead for one piece of work, or for a folder that is not a Git repository.",
   inputSchema: {
     type: "object",
@@ -577,7 +577,7 @@ export const PREPARE_REPOSITORY: ToolDefinition = {
     additionalProperties: false,
     required: ["directory"],
     properties: {
-      directory: { type: "string", description: "Absolute path the repository will have. Nothing may be there yet, or an empty folder; the folder above it must exist." },
+      directory: { type: "string", description: "Absolute path for the repository, as the user named it; if they named none, ask them. Nothing may be there but an empty folder, and the folder above it must exist." },
       clone: { type: "string", description: "Address to fetch from: https://, ssh://, or host:path. Leave out for a new, empty repository." },
     },
   },
@@ -587,8 +587,8 @@ export const PREPARE_REPOSITORY: ToolDefinition = {
 export const STOP_HIERARCHY: ToolDefinition = {
   name: "stop_hierarchy",
   description:
-    "Ask the user to let tropero halt sessions: their running turns are cancelled, their agents are stopped, and nothing there runs until the user resumes it; you cannot. Nothing is deleted. " +
-    "Nothing happens until the user approves, and the outcome reaches you as a message. Use it when the user tells you to stop work, or when work must not go on and the user should decide.",
+    "Ask the user to let tropero halt sessions: their running turns are cancelled, their agents are stopped, and nothing there runs until the user resumes them, which you cannot do. Nothing is deleted. " +
+    "Nothing happens until the user approves, and the outcome reaches you as a message. Use it when the user tells you to stop work, or when work does harm by going on and the user has not seen it.",
   inputSchema: {
     type: "object",
     additionalProperties: false,

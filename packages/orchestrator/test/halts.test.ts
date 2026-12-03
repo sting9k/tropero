@@ -4,7 +4,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { isTroperoError, sleep } from "@tropero/core";
 import type { SeatRole, SessionRow, SubmissionRow } from "@tropero/ledger";
-import { describeHalt } from "@tropero/orchestrator";
+import { describeHalt, haltNotice, staffHaltedMessage } from "@tropero/orchestrator";
 import { DONE, MINUTE, TOOLS, WORK, busy, commit, nest, project, quiesce, sh, shop, until, workReport, world, type World } from "./world.ts";
 
 const SAID = "Stop the work at once if the migration starts to fail.";
@@ -32,7 +32,8 @@ const whenHalted = (w: World, seat: SessionRow) => {
   const at = new Date(now(w, seat).haltedAt as number).toISOString();
   return `${at.slice(0, 10)} at ${at.slice(11, 16)} UTC`;
 };
-const REFUSED = "The user halted this session 0s ago: no tool of tropero runs here until the user resumes it.\nEnd your turn now. Only the user can resume it. Nothing was deleted, and what is sent here meanwhile is kept.";
+const END = (name: string) => `End your turn now. Only the user can resume it, with "tropero resume ${name}": tell them that if they wrote to you. Nothing was deleted, and what is sent here meanwhile is kept.`;
+const REFUSED = (name: string) => `The user halted this session 0s ago: no tool of tropero runs here until the user resumes it.\n${END(name)}`;
 const NOTICE = (when: string, agents: string) =>
   [
     `[tropero] Automated system notice. The user halted this session on ${when}, and has now resumed it.`,
@@ -96,8 +97,8 @@ describe("tropero halt, typed by the user", () => {
     assert.deepEqual(w.orchestrator.trees().map((tree) => [tree.nodes[0]?.handle, tree.nodes[0]?.state]), [["chief-1", "halted"], ["manager-1", "halted"], ["lead-1", "halted"], ["lead-2", "halted"]]);
     for (const seat of [f.chief, f.manager, f.lead, f.other]) assert.ok(await w.host.getSession(seat.hostSessionId), `${seat.handle} keeps its host session`);
     // Mọi tool của một ghế bị dừng bị từ chối, kể cả tool chỉ đọc.
-    assert.equal(steady(await refused(w, f.lead, "list_agents")), REFUSED);
-    assert.equal(steady(await refused(w, f.chief, "list_staff")), REFUSED);
+    assert.equal(steady(await refused(w, f.lead, "list_agents")), REFUSED("lead-1"));
+    assert.equal(steady(await refused(w, f.chief, "list_staff")), REFUSED("chief-1"));
 
     // Dừng lần nữa không đổi gì: mốc cũ được giữ, và người đọc đúng điều đó.
     const stamps = w.ledger.haltedSeats().map((seat) => seat.haltedAt);
@@ -120,7 +121,7 @@ describe("tropero halt, typed by the user", () => {
     const when = whenHalted(w, f.lead);
     w.orchestrator.resumeSeats({ session: "lead-1" });
     await until(async () => (await mail(w, f.lead)).length === 1, "lead-1 to read that it was halted");
-    assert.deepEqual(await mail(w, f.lead), [NOTICE(when, " These agents of yours were stopped with it, and no result message will arrive for them: implementer-1 (what it had done is kept as result:implementer-1#2).")]);
+    assert.deepEqual(await mail(w, f.lead), [NOTICE(when, " This agent of yours was stopped by the halt, and no result message will arrive for it: implementer-1 (what it had done is kept as result:implementer-1#2).")]);
     await quiesce(w);
   });
 
@@ -132,7 +133,7 @@ describe("tropero halt, typed by the user", () => {
     assert.deepEqual(halted(w), ["lead-1", "manager-1"]);
     await until(async () => (await mail(w, f.chief)).length === 1, "the Chief to be told");
     assert.deepEqual(await mail(w, f.chief), [
-      "[tropero] Automated system notice. The user halted manager-1, with the 1 session under it. Nothing runs there until the user resumes them: their tools are refused, what you write to them is kept, and their submissions are not examined. Work, branches and worktrees are as they were. Do not hand that work to another session and do not work around the halt: only the user ends it.",
+      "[tropero] Automated system notice. The user halted manager-1, with the session under it. Nothing runs there until the user resumes them: their tools are refused, what you write to them is kept, and their submissions are not examined. Work, branches and worktrees are as they were. Do not hand that work to another session and do not work around the halt: only the user ends it.",
     ]);
     // Chief còn chạy: nó thấy cấp dưới bị dừng, và thư nó viết được giữ lại kèm lý do.
     assert.match(steady(await w.ok(f.chief, "list_staff")), /^You supervise 2 sessions:\n- manager-1 \(Manager\) in \/tmp: halted by the user, runs again only when the user resumes it; supervises lead-1\n- lead-2 \(Lead\) in [^\n]+: idle; no agents open\n/);
@@ -155,10 +156,10 @@ describe("tropero halt, typed by the user", () => {
     assert.equal(notice, NOTICE(when[0] as string, ""));
     assert.match(kept as string, /<seat-message from="chief-1" [^>]*>\nTell me where the migration stands\.\n<\/seat-message>/);
     assert.deepEqual((await mail(w, f.lead)).slice(before.lead), [
-      NOTICE(when[1] as string, " These agents of yours were stopped with it, and no result message will arrive for them: implementer-1 (what it had done is kept as result:implementer-1#1)."),
+      NOTICE(when[1] as string, " This agent of yours was stopped by the halt, and no result message will arrive for it: implementer-1 (what it had done is kept as result:implementer-1#1)."),
     ]);
     await until(async () => (await mail(w, f.chief)).length === 2, "the Chief to be told of the resume");
-    assert.equal((await mail(w, f.chief))[1], "[tropero] Automated system notice. The user resumed manager-1, with the 1 session under it: they run again, and what was kept for them is being delivered.");
+    assert.equal((await mail(w, f.chief))[1], "[tropero] Automated system notice. The user resumed manager-1, with the session under it: they run again, and what was kept for them is being delivered.");
     // Ghế chạy lại như trước: tool của nó trả lời.
     assert.equal(await w.ok(f.lead, "list_agents"), "No agents are working for you.");
     await quiesce(w);
@@ -187,12 +188,12 @@ describe("tropero halt, typed by the user", () => {
         "- manager-1 (Manager): halted",
         "- lead-1 (Lead): halted; still running, because the agent host would not stop it: implementer-1",
         "- lead-2 (Lead): halted; the agent host would not cancel the turn it was in (the host is not answering), but its tools are refused",
-        "Some agents are still running. Run the same command again in a moment.",
+        'Some agents are still running. To stop them, halt again in a moment: "tropero halt <name>" for one session and those under it, or "tropero halt --all".',
       ].join("\n"),
     );
     assert.deepEqual([halted(w).length, now(w, f.builder).closedAt, f.resultOf(f.builder)], [4, null, null]);
     // Agent còn chạy đó cũng không gọi được tool nào: nó thuộc một cây đang bị dừng.
-    assert.equal(steady(await refused(w, f.builder, "notify_owner", { message: "Still migrating." })), "The user halted lead-1, the session you work for 0s ago: no tool of tropero runs here until the user resumes it.\nEnd your turn now. Only the user can resume it. Nothing was deleted, and what is sent here meanwhile is kept.");
+    assert.equal(steady(await refused(w, f.builder, "notify_owner", { message: "Still migrating." })), `The user halted lead-1, the session you work for 0s ago: no tool of tropero runs here until the user resumes it.\n${END("lead-1")}`);
 
     w.host.terminate = terminate;
     w.host.cancelTurn = cancelTurn;
@@ -203,7 +204,7 @@ describe("tropero halt, typed by the user", () => {
     const when = whenHalted(w, f.lead);
     w.orchestrator.resumeSeats({ session: "lead-1" });
     await until(async () => (await mail(w, f.lead)).length === 1, "lead-1 to read that it was halted");
-    assert.deepEqual(await mail(w, f.lead), [NOTICE(when, " These agents of yours were stopped with it, and no result message will arrive for them: implementer-1 (what it had done is kept as result:implementer-1#1).")]);
+    assert.deepEqual(await mail(w, f.lead), [NOTICE(when, " This agent of yours was stopped by the halt, and no result message will arrive for it: implementer-1 (what it had done is kept as result:implementer-1#1).")]);
     await quiesce(w);
   });
 
@@ -219,7 +220,7 @@ describe("tropero halt, typed by the user", () => {
     const when = whenHalted(w, f.lead);
     w.orchestrator.resumeSeats({ session: "lead-1" });
     await until(async () => (await mail(w, f.lead)).length === 1, "lead-1 to read that it was halted");
-    assert.deepEqual(await mail(w, f.lead), [NOTICE(when, " These could not be stopped then: implementer-1. Their results arrive as usual.")]);
+    assert.deepEqual(await mail(w, f.lead), [NOTICE(when, " implementer-1 could not be stopped then. Its result arrives as usual.")]);
     // Lượt của agent đó đã bị huỷ lúc dừng: khi cây chạy lại, nó được xét như mọi agent khác và lead-1 đọc kết quả của nó.
     await until(async () => (await mail(w, f.lead)).length === 2, "lead-1 to read the result");
     assert.match((await mail(w, f.lead))[1] as string, /<agent-result agent="implementer-1" [^>]*status="canceled" ref="result:implementer-1#1" cause="turn_canceled"/);
@@ -373,7 +374,7 @@ describe("tropero halt, typed by the user", () => {
     await quiesce(w);
     assert.equal(halted(w).length, 4);
     assert.deepEqual([now(w, f.builder).closedAt !== null, f.resultOf(f.builder)?.slice(0, 2)], [true, ["canceled", "stopped"]]);
-    assert.equal(steady(await refused(w, f.lead, "list_agents")), REFUSED);
+    assert.equal(steady(await refused(w, f.lead, "list_agents")), REFUSED("lead-1"));
     // Một tin cho mỗi ghế, còn nằm chờ: vòng quét sau không viết thêm tin nào.
     w.advance(2 * MINUTE);
     await w.orchestrator.pump();
@@ -388,11 +389,55 @@ describe("tropero halt, typed by the user", () => {
   });
 });
 
+describe("what a halt is told in, for one and for several", () => {
+  const AT = Date.UTC(2026, 11, 3, 9, 30);
+  const WHEN = "2026-12-03 at 09:30 UTC";
+
+  it("names one stopped agent or several, and one agent the host would not stop or several, each in its own number", () => {
+    const one = { agent: "scout-1", ref: "result:scout-1#1" };
+    assert.equal(haltNotice({ at: AT, stopped: [one], running: [] }), NOTICE(WHEN, " This agent of yours was stopped by the halt, and no result message will arrive for it: scout-1 (what it had done is kept as result:scout-1#1)."));
+    assert.equal(
+      haltNotice({ at: AT, stopped: [one, { agent: "scout-2", ref: null }], running: [] }),
+      NOTICE(WHEN, " These agents of yours were stopped by the halt, and no result message will arrive for them: scout-1 (what it had done is kept as result:scout-1#1), scout-2."),
+    );
+    assert.equal(haltNotice({ at: AT, stopped: [], running: ["scout-1"] }), NOTICE(WHEN, " scout-1 could not be stopped then. Its result arrives as usual."));
+    assert.equal(haltNotice({ at: AT, stopped: [], running: ["scout-1", "scout-2"] }), NOTICE(WHEN, " These could not be stopped then: scout-1, scout-2. Their results arrive as usual."));
+    assert.equal(haltNotice({ at: AT, stopped: [], running: [] }), NOTICE(WHEN, ""));
+  });
+
+  it("tells a supervisor of one session or of several, with none, one or several sessions under them", () => {
+    const rest = (many: boolean) =>
+      many
+        ? "Nothing runs there until the user resumes them: their tools are refused, what you write to them is kept, and their submissions are not examined."
+        : "Nothing runs there until the user resumes it: its tools are refused, what you write to it is kept, and its submissions are not examined.";
+    const tail = "Work, branches and worktrees are as they were. Do not hand that work to another session and do not work around the halt: only the user ends it.";
+    const told = (who: string, many: boolean) => `[tropero] Automated system notice. The user halted ${who}. ${rest(many)} ${tail}`;
+    assert.equal(staffHaltedMessage({ staff: ["lead-2"], below: 0 }), told("lead-2", false));
+    assert.equal(staffHaltedMessage({ staff: ["manager-1"], below: 1 }), told("manager-1, with the session under it", true));
+    assert.equal(staffHaltedMessage({ staff: ["manager-1"], below: 3 }), told("manager-1, with the 3 sessions under it", true));
+    assert.equal(staffHaltedMessage({ staff: ["manager-1", "manager-2", "lead-2"], below: 1 }), told("manager-1, manager-2 and lead-2, with the session under them", true));
+  });
+
+  it("reports to the Chief that asked in the number of what was halted, and says how the user stops what is still running", () => {
+    const node = (handle: string, running: string[] = []) => ({ handle, role: "lead" as const, state: "halted" as const, turnKept: null, stopped: [], running });
+    assert.equal(describeHalt({ nodes: [node("lead-2")] }, false), "Halted 1 session: nothing in it runs until the user resumes it, and only the user can. Nothing was deleted.\n- lead-2 (Lead): halted");
+    assert.equal(
+      describeHalt({ nodes: [node("lead-2"), node("lead-3", ["scout-1"])] }, false),
+      [
+        "Halted 2 sessions: nothing in them runs until the user resumes them, and only the user can. Nothing was deleted.",
+        "- lead-2 (Lead): halted",
+        "- lead-3 (Lead): halted; still running, because the agent host would not stop it: scout-1",
+        'Some agents are still running: tell the user, who stops them by halting again, with "tropero halt <name>" or "tropero halt --all".',
+      ].join("\n"),
+    );
+  });
+});
+
 describe("a Chief asking to halt sessions", () => {
   it("halts nothing by asking: the user reads the scope as it is now and the Chief's reason, and approving halts whatever is in the scope then, a session opened since included", async () => {
     const f = await floor();
     const { w } = f;
-    assert.match(await w.ok(f.chief, "stop_hierarchy", { scope: "staff", reason: WHY }), /^Asked: item 1 waits for the user's approval\. /);
+    assert.match(await w.ok(f.chief, "stop_hierarchy", { scope: "staff", reason: WHY }), /^Asked: item 1 waits for the user, who decides with "tropero approve 1" or "tropero deny 1 <why>"; /);
     assert.deepEqual(halted(w), []);
     assert.deepEqual(
       w.orchestrator.inbox().filter((item) => item.kind === "approval").map((item) => [item.what, item.text]),
@@ -429,7 +474,7 @@ describe("a Chief asking to halt sessions", () => {
     // Chief đã đọc rằng các ghế đó bị dừng, nên nó phải được báo khi người cho chúng chạy lại.
     assert.deepEqual(w.orchestrator.resumeSeats({ all: true }), { resumed: ["manager-1", "lead-1", "lead-2", "lead-3"] });
     await until(async () => (await mail(w, f.chief)).length === 2, "the Chief to be told of the resume");
-    assert.equal((await mail(w, f.chief))[1], "[tropero] Automated system notice. The user resumed manager-1, lead-2 and lead-3, with the 1 session under them: they run again, and what was kept for them is being delivered.");
+    assert.equal((await mail(w, f.chief))[1], "[tropero] Automated system notice. The user resumed manager-1, lead-2 and lead-3, with the session under them: they run again, and what was kept for them is being delivered.");
     await quiesce(w);
   });
 
@@ -492,6 +537,23 @@ describe("a Chief asking to halt sessions", () => {
     await w.ok(f.chief, "stop_hierarchy", { scope: "target", staff: "lead-3", reason: WHY });
     assert.match(steady(await ask({ scope: "target", staff: "lead-3" })), /^You asked for exactly this 0s ago \(item 3\), and it is still waiting for the user\.\n/);
     await quiesce(w);
+  });
+});
+
+describe("an approved halt that the agent host leaves unanswered", () => {
+  it("does not keep a stopping tropero waiting: the approving command returns at once and says the halt is still to be finished", async () => {
+    const f = await floor();
+    const { w } = f;
+    await w.ok(f.chief, "stop_hierarchy", { scope: "staff", reason: WHY });
+    // Host không trả lời lời huỷ lượt: việc đã duyệt không tự kết thúc được, kể cả khi tiến trình được bảo dừng.
+    w.host.cancelTurn = () => new Promise<never>(() => undefined);
+    const began = Date.now();
+    const deciding = w.orchestrator.decide({ id: 1, approve: true });
+    await until(() => halted(w).length > 0, "the halt to begin");
+    w.crash();
+    const decided = await deciding;
+    assert.deepEqual([decided.kind === "request" && decided.state, decided.kind === "request" && decided.outcome], ["running", null]);
+    assert.ok(Date.now() - began < 5_000, "the command did not wait out its 20 s limit");
   });
 });
 

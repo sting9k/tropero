@@ -38,13 +38,13 @@ export class Asks {
     }
     if (open.length >= limits.askMaxOpen) {
       throw refuse(
-        `${plural(open.length, "question", "questions")} of yours are waiting for the user, and the limit is ${limits.askMaxOpen}.`,
+        `${plural(open.length, "question of yours is", "questions of yours are")} waiting for the user, and the limit is ${limits.askMaxOpen}.`,
         "Wait for the user's answer: one answer closes them all. Until then, carry on with what does not depend on them.",
       );
     }
     ledger.insertAsk({ sessionId: seat.id, question, heard: intents.heard(intent) });
     this.deps.callHuman();
-    return "Asked. The user is told now, and again until they answer. Their answer reaches you as a message, in their own words. Until then, leave undone what depends on it: carry on with the rest, or end your turn.";
+    return "Asked. The user is told now, and again until they answer. Their answer reaches you as a message, in their own words. Anything the user says to you in this session also closes the question: if it leaves the question undecided, ask again. Until then, leave undone what depends on it: carry on with the rest, or end your turn.";
   }
 
   /** Các câu đang mở, dưới dạng mục của `tropero inbox`. */

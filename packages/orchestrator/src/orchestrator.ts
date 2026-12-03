@@ -679,7 +679,7 @@ export class Orchestrator implements ToolSurface {
     if (!path.isAbsolute(input.directory)) throw refuse(`"directory" must be an absolute path; you passed ${quotePath(input.directory)}.`, "Take the path from list_environment.");
     const cwd = await realpath(input.directory).catch(() => null);
     if (cwd === null || !(await stat(cwd)).isDirectory()) {
-      throw refuse(`There is no folder at ${quotePath(input.directory)}.`, "Take the path from list_environment. A folder that does not exist yet is for the user to create.");
+      throw refuse(`There is no folder at ${quotePath(input.directory)}.`, "Take the path from list_environment. For a project that has no folder yet, ask for a repository there with prepare_repository.");
     }
     if (await this.work.owns(cwd)) {
       throw refuse(`${quotePath(cwd)} is a worktree that tropero made for one piece of work, and it is removed when that work ends: no session is opened there.`, "Take the folder of the project from list_environment.");
@@ -700,7 +700,10 @@ export class Orchestrator implements ToolSurface {
       });
     }
     // Chỗ đã có ghế giữ, và trần số ghế: xét lại sau lần chờ đọc transcript, ngay trước khi mở.
-    const toIt = (name: string) => `Nothing was opened, and nothing was sent to ${name}. What the user wants there, the user says to ${name} in the Paseo app: tell them its name.`;
+    const toIt = (name: string) => {
+      const stopped = this.ledger.findSessionByHandle(name)?.haltedAt != null ? ` The user halted ${name}: it runs again only after "tropero resume ${name}".` : "";
+      return `Nothing was opened, and nothing was sent to ${name}. What the user wants there, the user says to ${name} in the Paseo app: tell them its name.${stopped}`;
+    };
     const held = (): string | null => {
       const here = this.ledger.openSeats().filter((seat) => seat.project === project);
       const manager = here.find((seat) => seat.role === "manager")?.handle;
@@ -716,7 +719,7 @@ export class Orchestrator implements ToolSurface {
       if (open < this.limits.maxOpenSeats) return;
       throw refuse(
         `${plural(open, "Lead, Manager or Chief is", "Leads, Managers and Chiefs are")} open, and from ${this.limits.maxOpenSeats} on you cannot open another.`,
-        'Only the user can make room: "tropero close <name>" retires one, and the limit is theirs to raise. Tell them which sessions list_environment shows without work.',
+        'Only the user can make room: "tropero close <name>" retires a session, and "tropero config set limits.maxOpenSeats <n>" raises the limit from the next start of the daemon. Tell them which sessions list_environment shows idle with no agent open.',
       );
     };
     const already = held();
@@ -750,8 +753,8 @@ export class Orchestrator implements ToolSurface {
       });
       return [
         `Started: ${seat.handle}, ${role === "manager" ? "the Manager of the project" : "a Lead"} in ${root}, on ${provider}.`,
-        `It opened with ${shown ? "the user's messages to you, unchanged, and with " : ""}your part.${tookOver ? " It also took over the unfinished work that the Manager before it gave in this project." : ""}`,
-        `It answers to you: list_staff shows it. The user talks to it in the Paseo app, in the workspace named "${workspaceTitle(seat)}".`,
+        `It opened with ${shown ? "the user's messages to you, unchanged, and with your part." : "your part only: this environment does not copy the user's words (limits.intentMaxChars is 0), so it has none of their messages."}${tookOver ? " It also took over the unfinished work that the Manager before it gave in this project." : ""}`,
+        `You supervise it: list_staff shows it. The user talks to it in the Paseo app, in the workspace named "${workspaceTitle(seat)}".`,
       ].join("\n");
     } finally {
       this.seating.delete(project);
@@ -2558,6 +2561,8 @@ export class Orchestrator implements ToolSurface {
       budgetStops: behaviour.budgetStops,
       reanchors: behaviour.reanchors,
       starting: this.starting.size,
+      seating: this.seating.size,
+      renewing: this.renewing.size,
       hints: this.hints.size,
       dirty: this.dirty.size,
       watchedStatuses: this.lastStatus.size,
@@ -2566,6 +2571,8 @@ export class Orchestrator implements ToolSurface {
       compacted: this.compacted.size,
       cutTurns: this.roots.cutTurnCount,
       ...this.work.counts,
+      ...this.requests.counts,
+      ...this.halts.counts,
     };
   }
 

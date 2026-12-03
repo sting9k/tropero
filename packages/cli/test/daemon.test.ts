@@ -328,8 +328,9 @@ describe("tropero daemon", () => {
       assert.ok(s.log.includes("the user approved item 1: the integration of tropero/lead-1-add-a-reviewer into main (integrated)"));
 
       await submitAndDecide("You review, strictly.\n");
-      const denied = await s.cli("deny", "2");
-      assert.equal(denied.out, "Denied item 2: the integration of tropero/lead-1-add-a-reviewer into main does not happen. lead-1 and its Manager are told that you declined; tell the Manager what you want changed.", denied.err);
+      // Lý do gõ kèm chỉ tới được một Chief đã xin: ở mục tích hợp, lệnh nói rõ là nó không được chuyển đi.
+      const denied = await s.cli("deny", "2", "Too", "strict.");
+      assert.equal(denied.out, "Denied item 2: the integration of tropero/lead-1-add-a-reviewer into main does not happen. lead-1 and its Manager are told that you declined, but not your reason; tell the Manager what you want changed.", denied.err);
       assert.equal(git(repo, "rev-parse", "main"), first);
       assert.ok(s.log.includes("the user denied item 2: the integration of tropero/lead-1-add-a-reviewer into main (returned)"));
       await until(async () => (await s.received(session)).some((text) => text.includes("Reason: declined.")), "lead-1 to be told that the user declined");
@@ -350,7 +351,7 @@ describe("tropero daemon", () => {
       const chief = await s.mcpFor("fake_1");
       const ask = async (name: string) => textOf(await chief.callTool({ name: "prepare_repository", arguments: { directory: path.join(root, name) } }));
 
-      assert.match(await ask("shop"), /^Asked: item 1 waits for the user's approval\./);
+      assert.match(await ask("shop"), /^Asked: item 1 waits for the user, who decides with "tropero approve 1" or "tropero deny 1 <why>"; /);
       const inbox = (await s.cli("inbox")).out;
       assert.ok(inbox.includes(`chief-1 asks for your approval: creating a new Git repository at ${root}/shop`), inbox);
       assert.match(inbox, /\n {3}Next: {3}tropero approve 1\n {6}or: {2}tropero deny 1 "<why>"\n/);
@@ -653,7 +654,7 @@ describe("tropero daemon", () => {
         [
           1,
           "",
-          'Halted 1 session: nothing in it runs until you run "tropero resume <name>", or "tropero resume --all". Nothing was deleted.\n- lead-1 (Lead): halted; still running, because the agent host would not stop it: generalist-1\nSome agents are still running. Run the same command again in a moment.',
+          'Halted 1 session: nothing in it runs until you run "tropero resume <name>", or "tropero resume --all". Nothing was deleted.\n- lead-1 (Lead): halted; still running, because the agent host would not stop it: generalist-1\nSome agents are still running. To stop them, halt again in a moment: "tropero halt <name>" for one session and those under it, or "tropero halt --all".',
         ],
       );
       const again = await s.cli("halt", "lead-1");
@@ -846,6 +847,31 @@ describe("tropero daemon", () => {
     }
   });
 
+  it("lists a question a Manager asked the user with the command that answers it, and says after the answer that the session reads it and its question is closed", async () => {
+    const s = await sandbox();
+    try {
+      await s.start();
+      await s.cli("manager", "--provider", "fake/model", "--cwd", s.home);
+      const manager = await s.mcpFor("fake_1");
+      await manager.callTool({ name: "ask_user", arguments: { question: "Staging or production first?" } });
+
+      const listed = (await s.cli("inbox")).out;
+      assert.match(listed, /^1\. manager-1 asks you /);
+      assert.match(listed, /\n   Staging or production first\?\n/);
+      assert.match(listed, /\n   Next:   tropero answer manager-1 "<your answer>"\n/);
+
+      const answered = await s.cli("answer", "manager-1", "Staging", "first.");
+      assert.equal(answered.code, 0, answered.err);
+      assert.equal(answered.out, "Answer sent to manager-1: it reads it at the start of its next turn. Its question is closed.");
+      await until(async () => (await s.received("fake_1")).some((text) => text.includes("<user-answer>\nStaging first.\n</user-answer>")), "the answer reaches the Manager in the user's words");
+      assert.equal((await s.cli("inbox")).out, "Nothing is waiting for you, and no question or alert is open.");
+      await manager.close();
+      assert.deepEqual(s.log.filter((line) => line.startsWith("error")), []);
+    } finally {
+      await s.cleanup();
+    }
+  });
+
   it("keeps a session's tools working across a daemon restart and delivers a result that finished meanwhile", async () => {
     const s = await sandbox();
     try {
@@ -985,7 +1011,7 @@ describe("tropero prepare, typed by the user", () => {
         [await s.cli("prepare", shop), await s.cli("prepare", root), await s.cli("prepare")].map((result) => [result.code, result.err]),
         [
           [1, `error: ${shop} is already a Git repository.\nNothing needs preparing there. Sessions open in it once it is trusted: tropero trust ${shop}`],
-          [1, `error: A repository cannot be put at ${root}: the folder there is not empty.\nPick a path where nothing is yet, or an empty folder, under a folder that exists.`],
+          [1, `error: A repository cannot be put at ${root}: the folder there is not empty.\nGive a path where nothing is yet, or an empty folder, under a folder that exists.`],
           [1, "error: prepare needs a folder, and an address after --clone, for example: tropero prepare ~/work/shop --clone https://example.com/team/shop.git"],
         ],
       );

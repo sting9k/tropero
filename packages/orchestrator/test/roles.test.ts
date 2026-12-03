@@ -4,7 +4,7 @@ import { before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { SessionRole, SessionRow } from "@tropero/ledger";
 import { renderToolTable, TOOL_TABLE, type Scope } from "../src/roles.ts";
-import { busy, DONE, repo, shop } from "./world.ts";
+import { busy, DONE, project, repo, shop } from "./world.ts";
 
 const ROLES: readonly SessionRole[] = ["agent", "lead", "manager", "chief"];
 const GOLDEN = fileURLToPath(new URL("../tool-table.md", import.meta.url));
@@ -123,5 +123,19 @@ describe("the tool and role table", () => {
     // Đổi bảng có chủ ý: chạy lại với TROPERO_WRITE_TOOL_TABLE=1 rồi xem diff của file.
     if (process.env.TROPERO_WRITE_TOOL_TABLE === "1") writeFileSync(GOLDEN, printed);
     assert.equal(readFileSync(GOLDEN, "utf8"), printed);
+  });
+
+  it("is what the standing instructions agree with: a Lead, a Manager and a Chief are told of no tool that they do not have", async () => {
+    const { s, seats, elsewhere } = shared;
+    // Thêm một Manager ở thư mục không phải repo Git: nó không giao việc được, nên đọc bản chỉ dẫn khác.
+    const watching = await s.w.orchestrator.openSeat({ role: "manager", provider: "fake/model", cwd: project() });
+    const known = new Set(TOOL_TABLE.map((row) => row.name));
+    for (const seat of [s.w.lead, seats.lead, seats.manager, elsewhere, watching, seats.chief]) {
+      const prompt = s.w.host.specOf(seat.hostSessionId)?.systemPrompt ?? "";
+      const has = new Set(s.w.orchestrator.toolsFor(seat.id).map((tool) => tool.name));
+      const named = [...new Set([...prompt.matchAll(/`([a-z_]+)`/g)].map((match) => match[1] as string).filter((name) => known.has(name)))];
+      assert.ok(named.length > 0, `${seat.handle} is told of its tools by name`);
+      assert.deepEqual(named.filter((name) => !has.has(name)), [], `${seat.handle} is told of a tool it does not have`);
+    }
   });
 });

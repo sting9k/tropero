@@ -47,7 +47,7 @@ export function describeHalt(report: HaltReport, forUser: boolean): string {
   const head =
     fresh === 0
       ? "Nothing new was halted: every session in that scope was halted already."
-      : `Halted ${plural(fresh, "session", "sessions")}: nothing in ${fresh === 1 ? "it" : "them"} runs until ${forUser ? 'you run "tropero resume <name>", or "tropero resume --all"' : "the user resumes them, and only the user can"}. Nothing was deleted.`;
+      : `Halted ${plural(fresh, "session", "sessions")}: nothing in ${fresh === 1 ? "it" : "them"} runs until ${forUser ? 'you run "tropero resume <name>", or "tropero resume --all"' : `the user resumes ${fresh === 1 ? "it" : "them"}, and only the user can`}. Nothing was deleted.`;
   const line = (node: HaltNode) => {
     const parts = [node.state === "halted" ? "halted" : "was already halted"];
     if (node.turnKept !== null) parts.push(`the agent host would not cancel the turn it was in (${node.turnKept}), but its tools are refused`);
@@ -55,7 +55,7 @@ export function describeHalt(report: HaltReport, forUser: boolean): string {
     if (node.running.length > 0) parts.push(`still running, because the agent host would not stop ${node.running.length === 1 ? "it" : "them"}: ${node.running.join(", ")}`);
     return `- ${node.handle} (${SEAT_TITLE[node.role]}): ${parts.join("; ")}`;
   };
-  const again = running.length === 0 ? [] : [forUser ? "Some agents are still running. Run the same command again in a moment." : "Some agents are still running: tell the user, who can run the halt again."];
+  const again = running.length === 0 ? [] : [forUser ? 'Some agents are still running. To stop them, halt again in a moment: "tropero halt <name>" for one session and those under it, or "tropero halt --all".' : 'Some agents are still running: tell the user, who stops them by halting again, with "tropero halt <name>" or "tropero halt --all".'];
   return [head, ...report.nodes.map(line), ...again].join("\n");
 }
 
@@ -105,7 +105,7 @@ export class Halts {
       category: "not_authorized",
       operation,
       message: `The user halted ${who} ${describeAge(this.deps.clock.now() - (halted.haltedAt as number))} ago: no tool of tropero runs here until the user resumes it.`,
-      nextAction: "End your turn now. Only the user can resume it. Nothing was deleted, and what is sent here meanwhile is kept.",
+      nextAction: `End your turn now. Only the user can resume it, with "tropero resume ${handleOf(halted)}": tell them that if they wrote to you. Nothing was deleted, and what is sent here meanwhile is kept.`,
       details: { code: "halted" },
     });
   }
@@ -252,6 +252,10 @@ export class Halts {
 
   get busy(): boolean {
     return this.recovering !== null;
+  }
+
+  get counts(): Record<string, number> {
+    return { haltsActive: this.active.size };
   }
 
   async settled(): Promise<void> {

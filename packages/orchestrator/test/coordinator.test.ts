@@ -51,7 +51,7 @@ describe("a Chief opening a Manager or a Lead for something the user asked it fo
       [
         `Started: manager-1, the Manager of the project in ${d.dir}, on fake/chief.`,
         "It opened with the user's messages to you, unchanged, and with your part.",
-        'It answers to you: list_staff shows it. The user talks to it in the Paseo app, in the workspace named "manager-1 · repo".',
+        'You supervise it: list_staff shows it. The user talks to it in the Paseo app, in the workspace named "manager-1 · repo".',
       ].join("\n"),
     );
     assert.equal(
@@ -62,13 +62,15 @@ describe("a Chief opening a Manager or a Lead for something the user asked it fo
         fromChief(PART),
         [
           "# From here",
-          "- Act on it as a Manager does: tropero puts the user's messages above, unchanged, into every piece of work you give to a Lead. What only the user can decide, ask with `ask_user`: the user may not be reading this session.",
+          "- Act on it as a Manager does: tropero puts the user's messages above, unchanged, into every piece of work you give to a Lead.",
           SPOKEN_HERE,
         ].join("\n"),
       ].join("\n\n"),
     );
     assert.equal(d.seat("manager-1").provider, "fake/chief");
     assert.match(await d.w.ok(d.chief, "list_staff"), new RegExp(`\n- manager-1 \\(Manager\\) in ${d.dir}: `));
+    // Chief nhìn ghế nó vừa mở: lời người ở đó là lời đã nói với chính Chief, và bản đọc nói rõ tên đó là nó.
+    assert.match(await d.w.ok(d.chief, "inspect_staff", { staff: "manager-1" }), /those marked "said to" another session were said to that session \(chief-1, which is you\), through which manager-1 got its work/);
     await quiesce(d.w);
     assert.deepEqual(d.w.errors, []);
   });
@@ -108,7 +110,7 @@ describe("a Chief opening a Manager or a Lead for something the user asked it fo
       [
         `Started: lead-2, a Lead in ${notes}, on fake/lead.`,
         "It opened with the user's messages to you, unchanged, and with your part.",
-        `It answers to you: list_staff shows it. The user talks to it in the Paseo app, in the workspace named "lead-2 · ${path.basename(notes)}".`,
+        `You supervise it: list_staff shows it. The user talks to it in the Paseo app, in the workspace named "lead-2 · ${path.basename(notes)}".`,
       ].join("\n"),
     );
     assert.equal(
@@ -119,7 +121,7 @@ describe("a Chief opening a Manager or a Lead for something the user asked it fo
         fromChief("Tidy the notes."),
         [
           "# From here",
-          "- Plan, delegate and check as a Lead does: tropero puts the user's messages above, unchanged, into every task you delegate. When the work waits on a decision of the user, tell `chief-1` with `message_supervisor`: the user may not be reading this session.",
+          "- Plan, delegate and check as a Lead does: tropero puts the user's messages above, unchanged, into every task you delegate. When the work waits on a decision of the user, put the question in your reply here, and tell `chief-1` with `message_supervisor` that you wait for the user: they may not be reading this session.",
           SPOKEN_HERE,
         ].join("\n"),
       ].join("\n\n"),
@@ -146,7 +148,7 @@ describe("a Chief opening a Manager or a Lead for something the user asked it fo
     assert.equal(await d.refused({ role: "chief" }), '"role" must be "manager" or "lead"; you passed "chief".\nCall again with one of the two.');
     assert.equal(await d.refused({ directory: "repo" }), '"directory" must be an absolute path; you passed repo.\nTake the path from list_environment.');
     for (const missing of [path.join(notes, "gone"), file]) {
-      assert.equal(await d.refused({ directory: missing }), `There is no folder at ${missing}.\nTake the path from list_environment. A folder that does not exist yet is for the user to create.`);
+      assert.equal(await d.refused({ directory: missing }), `There is no folder at ${missing}.\nTake the path from list_environment. For a project that has no folder yet, ask for a repository there with prepare_repository.`);
     }
     assert.equal(
       await d.refused({ part: "x".repeat(201) }),
@@ -199,7 +201,7 @@ describe("a Chief opening a Manager or a Lead for something the user asked it fo
       await d.refused({ role: "lead", directory: project() }),
       [
         "3 Leads, Managers and Chiefs are open, and from 3 on you cannot open another.",
-        'Only the user can make room: "tropero close <name>" retires one, and the limit is theirs to raise. Tell them which sessions list_environment shows without work.',
+        'Only the user can make room: "tropero close <name>" retires a session, and "tropero config set limits.maxOpenSeats <n>" raises the limit from the next start of the daemon. Tell them which sessions list_environment shows idle with no agent open.',
       ].join("\n"),
     );
     await d.w.orchestrator.openSeat({ role: "lead", provider: "fake/model", cwd: project() });
@@ -225,6 +227,10 @@ describe("a Chief opening a Manager or a Lead for something the user asked it fo
       `Already open: manager-1 is the Manager of this project, and work in a project that has a Manager goes through it. ${untouched("manager-1")}`,
     );
     assert.deepEqual(await d.w.inboxOf(d.seat("manager-1")), heard);
+    // Ghế giữ chỗ đang bị người dừng: Chief chỉ người tới nó, kèm lệnh cho nó chạy lại.
+    await d.w.orchestrator.haltSeats({ session: "manager-1" });
+    assert.equal(await d.start({ part: "Also the logout." }), `Already open: manager-1 is the Manager of this project. ${untouched("manager-1")} The user halted manager-1: it runs again only after "tropero resume manager-1".`);
+    d.w.orchestrator.resumeSeats({ session: "manager-1" });
 
     // Một thư mục thường đã có Lead: Lead thứ hai không được mở ở đó.
     const notes = project();
@@ -333,13 +339,13 @@ describe("a Chief opening a Manager or a Lead for something the user asked it fo
 
   it("opens the seat with the Chief's part alone when the user turned off the copying of their words", async () => {
     const d = await desk({ tuning: { limits: { intentMaxChars: 0 } } });
-    assert.equal((await d.start()).split("\n")[1], "It opened with your part.");
+    assert.equal((await d.start()).split("\n")[1], "It opened with your part only: this environment does not copy the user's words (limits.intentMaxChars is 0), so it has none of their messages.");
     assert.equal(
       d.promptOf("manager-1"),
       [
         `[tropero] You are \`manager-1\`, the Manager of the project in ${d.dir}. \`chief-1\`, the Chief, opened you for something the user asked it for. This message is all you have been told so far.`,
         fromChief(PART, "of what the user asked it"),
-        ["# From here", "- Act on it as a Manager does. What only the user can decide, ask with `ask_user`: the user may not be reading this session.", SPOKEN_HERE].join("\n"),
+        ["# From here", "- Act on it as a Manager does.", SPOKEN_HERE].join("\n"),
       ].join("\n\n"),
     );
     await quiesce(d.w);

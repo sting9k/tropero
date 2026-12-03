@@ -127,7 +127,7 @@ export async function loadedFiles(repo: string, commit: string): Promise<string[
   const one = (file: string, what: string) => (files.includes(file) ? [`${file}: ${what}`] : []);
   const filters: string[] = [];
   for (const file of files.filter((entry) => path.posix.basename(entry) === ".gitattributes")) {
-    if (/(^|\s)filter=/m.test((await fileAt(repo, commit, file)) ?? "")) filters.push(`${file}: names a Git filter, which runs a program on checkout if your Git configuration defines one by that name`);
+    if (/(^|\s)filter=/m.test((await fileAt(repo, commit, file)) ?? "")) filters.push(`${file}: names a Git filter, which runs a program on checkout if the Git configuration of this machine defines one by that name`);
   }
   return [
     ...counted(".claude", "settings, hooks and commands that Claude Code loads"),
@@ -136,7 +136,7 @@ export async function loadedFiles(repo: string, commit: string): Promise<string[
     ...one("AGENTS.md", "instructions an agent reads"),
     ...one(".gitmodules", "submodules; none was fetched"),
     ...filters,
-    ...counted(".tropero", "what the project declares to tropero; nothing in it runs until you trust the project"),
+    ...counted(".tropero", "what the project declares to tropero; nothing in it runs until the project is trusted"),
   ];
 }
 

@@ -37,7 +37,7 @@ Commands:
   resume <lead|manager|chief> | --all  Let halted sessions run again: each is told it was halted, then gets what was kept for it
   inbox [--all] [--json]               List what is waiting for you, each with the command to deal with it; --all adds what is still with the agents' owners
   approve <item> [<branch>] [--yes]    Approve an item of the inbox that asks for your approval; one that deletes files wants the branch name repeated, or --yes
-  deny <item> [reason...]              Deny it: nothing it asked for happens. A session that asked is told your reason, in your words
+  deny <item> [reason...]              Deny it: nothing it asked for happens. A Chief that asked is told your reason, in your words; for other items no reason is passed on
   answer <session> <text...>           Answer an agent's question in place of its owner, or a question a Manager or the Chief asked you
   budget <session> [--add <tokens>]    Show the token limit of a session's tree, or raise it (for example --add 5M)
   budget --environment [--add <tokens>]  Show what all sessions used today against the daily limit, or raise it for today
@@ -320,7 +320,7 @@ async function decide(args: Parsed, io: CliIo, approve: boolean): Promise<number
     return done.state === "failed" ? 1 : 0;
   }
   if (done.kind === "integrate") {
-    io.out(done.approved ? describeLanding(done.landing, done.work, true) : `Denied item ${done.id}: ${done.what} does not happen. ${done.work.handle} and its Manager are told that you declined; tell the Manager what you want changed.`);
+    io.out(done.approved ? describeLanding(done.landing, done.work, true) : `Denied item ${done.id}: ${done.what} does not happen. ${done.work.handle} and its Manager are told that you declined${rest === "" ? "" : ", but not your reason"}; tell the Manager what you want changed.`);
     return 0;
   }
   if (!done.approved) {

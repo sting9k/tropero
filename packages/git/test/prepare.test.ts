@@ -169,8 +169,8 @@ describe("a repository fetched from a server", () => {
       ".mcp.json: MCP servers that Claude Code starts",
       "CLAUDE.md: instructions an agent reads",
       ".gitmodules: submodules; none was fetched",
-      "assets/.gitattributes: names a Git filter, which runs a program on checkout if your Git configuration defines one by that name",
-      ".tropero/ (1 file): what the project declares to tropero; nothing in it runs until you trust the project",
+      "assets/.gitattributes: names a Git filter, which runs a program on checkout if the Git configuration of this machine defines one by that name",
+      ".tropero/ (1 file): what the project declares to tropero; nothing in it runs until the project is trusted",
     ]);
 
     assert.deepEqual(await placeRepository(built.temp, target), { placed: true });

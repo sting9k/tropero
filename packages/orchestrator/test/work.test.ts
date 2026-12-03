@@ -192,7 +192,7 @@ describe("a Manager stopping the work of a Lead", () => {
     await until(async () => (await s.w.inboxOf(lead)).some((text) => text.includes("stopped your work")), "the Lead to be told");
     const told = (await s.w.inboxOf(lead)).find((text) => text.includes("stopped your work")) as string;
     assert.match(told, /^\[tropero\] `manager-1`, the Manager of this project, stopped your work, and gave this reason:\n(> )?The user changed the request\./);
-    assert.match(told, /These agents of yours were stopped with it, and no result message will arrive for them: implementer-1/);
+    assert.match(told, /This agent of yours was stopped with it, and no result message will arrive for it: implementer-1/);
     assert.notEqual(s.w.ledger.getSession(worker.id)?.closedAt, null);
     assert.deepEqual([s.stateOf("lead-2"), s.w.ledger.getSession(lead.id)?.closedAt, existsSync(lead.cwd), s.branches()], ["open", null, true, [`refs/heads/${BRANCH}`]]);
     assert.match(await s.refused(s.manager, "stop_lead", { staff: "lead-1" }), /^"lead-1" is not a Lead that was given work in this project\.[\s\S]*Work open in this project: lead-2 \("Retry the login"\)\./);
