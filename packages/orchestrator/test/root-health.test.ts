@@ -215,11 +215,13 @@ describe("a lead that shows no sign of receiving messages", () => {
     const restore = deaf(w);
     await givenUp(w);
 
-    assert.deepEqual(advice(w).map((item) => [item.subject, item.what, item.next]), [["undeliverable", "lead-1 shows no sign of receiving messages", ["tropero renew lead-1"]]]);
-    assert.equal(w.ledger.undeliveredResults(w.lead.id).length, 1, "the result is kept, not lost with the message");
+    assert.deepEqual(advice(w).map((item) => [item.subject, item.what, item.next]), [["undeliverable", "lead-1 is not taking tropero's updates", ["tropero renew lead-1"]]]);
+    assert.match(advice(w)[0]?.text ?? "", /^tropero sent lead-1 the same update 2 times, and no turn of lead-1 ever read it\./);
+    assert.match(advice(w)[0]?.done ?? "", /If you talk to lead-1 in the Paseo app and it completes a turn, this item goes away and what was kept is delivered then; otherwise give it a fresh session\.$/);
+    assert.equal(w.ledger.unreceivedResults(w.lead.id).length, 1, "the result is kept");
     await quiesce(w);
     await quiesce(w);
-    assert.deepEqual(batches(w), [["failed", 2, "no receipt after 2 deliveries"]], "nothing more is sent while the lead is unreachable");
+    assert.deepEqual(batches(w), [["sent", 2, null]], "nothing more is sent while the lead does not read, and the message is kept as it is");
 
     // Người gõ một câu vào phiên của Lead và lượt đó chạy xong: phiên vẫn sống.
     restore();
@@ -228,6 +230,49 @@ describe("a lead that shows no sign of receiving messages", () => {
     await quiesce(w);
     assert.deepEqual(advice(w), []);
     assert.equal(await w.deliveries("scout-1"), 1);
+    assert.deepEqual(batches(w), [["confirmed", 3, null]], "the same message went out once more");
+  });
+
+  it("is given a result once when it reads the queued deliveries late, after tropero had stopped sending", async () => {
+    const w = await world({}, { ...TOOLS, limits: { deliveryMaxAttempts: 2 } });
+    // Host nhận và xếp hàng từng bản, nhưng phiên chưa đọc tới: chẳng hạn nó đang đứng ở một lời nhắc.
+    const deliver = w.host.deliver.bind(w.host);
+    const id = w.lead.hostSessionId;
+    const queued: Array<() => Promise<unknown>> = [];
+    w.host.deliver = async (to, delivery) => (to === id ? (queued.push(() => deliver(to, delivery)), { accepted: true }) : deliver(to, delivery));
+    await givenUp(w);
+
+    // Phiên chạy lại và đọc hết những gì host đã xếp hàng cho nó.
+    w.host.deliver = deliver;
+    for (const go of queued) await go();
+    await w.host.waitForTurn(id, 2_000);
+    await until(() => advice(w).length === 0, "the advice to go away");
+    await quiesce(w);
+    await quiesce(w);
+    const read = (await w.host.readTranscript(id, { limit: 500 })).filter((entry) => entry.role === "user" && entry.turnId !== null && entry.text.includes("RESULT-ONE body."));
+    assert.deepEqual([...new Set(read.map((entry) => /<tropero-message id="([^"]+)"/.exec(entry.text)?.[1]))].length, 1, "the result did not travel again in a second message");
+    assert.deepEqual(batches(w), [["confirmed", 2, null]]);
+  });
+
+  it("is renewed while tropero still waits on its last delivery: the session that replaces it is given the result, and is not reported", async () => {
+    const w = await world({}, { ...TOOLS, limits: { deliveryMaxAttempts: 2, renewNoteWaitMs: 300 } }, 1_000);
+    deaf(w);
+    const scout = await w.delegate("scout", "Map the module", reply("MAPPED"));
+    await w.report(scout, "RESULT-ONE body.");
+    await until(() => batches(w)[0]?.[1] === 1, "the first delivery");
+    w.advance(1_001);
+    await w.orchestrator.pump({ full: true });
+    await until(() => batches(w)[0]?.[1] === 2, "the second delivery");
+    assert.deepEqual([batches(w), advice(w)], [[["sent", 2, null]], []]);
+
+    await w.orchestrator.renewSeat({ session: "lead-1", note: false });
+    const received = async () =>
+      (await w.host.readTranscript(leadNow(w).hostSessionId, { limit: 200 })).filter((entry) => entry.role === "user" && entry.text.includes("RESULT-ONE body.")).length;
+    await until(async () => (await received()) === 1, "the result to reach the new session");
+    w.advance(60_000);
+    await quiesce(w);
+    assert.deepEqual(advice(w), []);
+    assert.deepEqual(batches(w), [["confirmed", 3, null]]);
   });
 
   it("has what was kept delivered to the session that replaces it", async () => {

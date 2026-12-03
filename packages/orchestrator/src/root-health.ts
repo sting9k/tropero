@@ -145,6 +145,8 @@ export class RootHealth {
     // Thứ ở lại khi ghế không nhận được tin: Lead có agent đang làm; ghế giám sát chỉ có thư gửi cho nó.
     const kept = root.role === "lead" ? `The agents of ${handle} keep working and their results are kept` : `What is addressed to ${handle} is kept`;
     const keptReports = root.role === "lead" ? `The agents of ${handle} keep working and what they report is kept` : `What is addressed to ${handle} is kept`;
+    // Tin đang nằm yên vì chạm trần (D67). Không có tin nào như vậy thì ghế bị giữ vì host đã từ chối hẳn một tin gửi nó.
+    const stalled = this.ledger.unconfirmedMessages(root.id).some((message) => message.attempts - message.attemptsBase >= this.limits.deliveryMaxAttempts);
     const words = {
       large: {
         what: `The session of ${handle} has grown very large`,
@@ -162,9 +164,11 @@ export class RootHealth {
         done: `tropero can deliver nothing to it. ${kept}; a fresh session starts from ${root.role === "lead" ? "them" : "it"}.`,
       },
       undeliverable: {
-        what: `${handle} shows no sign of receiving messages`,
-        text: `tropero sent ${handle} a message ${this.limits.deliveryMaxAttempts} times, and no turn of ${handle} ever read it. Its session is on the agent host but does not take what is queued for it.`,
-        done: `Stopped sending to it. ${keptReports}. This item goes away once ${handle} completes a turn, and what was kept is delivered then.`,
+        what: `${handle} is not taking tropero's updates`,
+        text: stalled
+          ? `tropero sent ${handle} the same update ${this.limits.deliveryMaxAttempts} times, and no turn of ${handle} ever read it. Its session is still on the agent host, but does not take what tropero queues for it.`
+          : `The agent host refused an update tropero sent to ${handle}. Its session is still on the agent host.`,
+        done: `Stopped sending to it. ${keptReports}. If you talk to ${handle} in the Paseo app and it completes a turn, this item goes away and what was kept is delivered then; otherwise give it a fresh session.`,
       },
     }[why];
     return {

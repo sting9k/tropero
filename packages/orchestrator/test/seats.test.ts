@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { isTroperoError } from "@tropero/core";
+import { isTroperoError, sleep } from "@tropero/core";
 import type { SeatRole } from "@tropero/ledger";
 import { busy, project, quiesce, reply, until, world, type World } from "./world.ts";
 
@@ -43,8 +43,9 @@ describe("the Manager of a project", () => {
     const first = await open(w, "manager", main);
     assert.deepEqual([first.handle, first.mode, first.project], ["manager-1", "orchestrate", path.join(main, ".git")]);
 
-    assert.deepEqual(await refusal(open(w, "manager", main)), taken("manager-1", "Manager of this project"));
-    assert.deepEqual(await refusal(open(w, "manager", worktree)), taken("manager-1", "Manager of this project"));
+    const whole = `Manager of this project (the Git repository at ${main}, every worktree of it included)`;
+    assert.deepEqual(await refusal(open(w, "manager", main)), taken("manager-1", whole));
+    assert.deepEqual(await refusal(open(w, "manager", worktree)), taken("manager-1", whole));
     assert.equal((await open(w, "manager", project())).handle, "manager-2", "another project has its own Manager, and a refused one uses up no name");
     assert.equal((await open(w, "lead", worktree)).project, first.project, "a Lead in a worktree belongs to the project of the repository");
 
@@ -61,7 +62,7 @@ describe("the Manager of a project", () => {
     const lost = outcomes.flatMap((outcome) => (outcome.status === "rejected" ? [outcome.reason as unknown] : []));
     assert.equal(won.length, 1);
     const handle = won[0]?.handle as string;
-    assert.deepEqual(await refusal(Promise.reject(lost[0])), taken(handle, "Manager of this project"));
+    assert.deepEqual(await refusal(Promise.reject(lost[0])), taken(handle, `Manager of this project (the directory ${cwd})`));
     await quiesce(w);
     assert.deepEqual((await w.host.listSessions()).filter((session) => !session.archived).map((session) => session.id).sort(), [w.lead.hostSessionId, won[0]?.hostSessionId].sort());
     assert.deepEqual(w.ledger.check(), []);
@@ -180,8 +181,11 @@ describe("closing a lead", () => {
       handle: "lead-1",
       role: "lead",
       hostSessionId: w.lead.hostSessionId,
+      stopError: null,
       undelivered: [{ ref: "result:scout-1#1", agent: "scout-1", title: "Look", status: "completed" }],
       mail: [],
+      staff: [],
+      staffNow: null,
     });
     assert.ok(await gone(w, w.lead));
     await quiesce(w);
@@ -190,6 +194,50 @@ describe("closing a lead", () => {
     assert.deepEqual(await refusal(w.orchestrator.closeSeat({ session: "lead-1" })), ["invalid_request", "lead-1 is closed.", 'Open a new one with "tropero lead".']);
     assert.deepEqual(await refusal(w.orchestrator.closeSeat({ session: "scout-1" })), ["target_not_found", 'No Lead, Manager or Chief is called "scout-1".', 'Run "tropero status" to see them.']);
     assert.deepEqual(w.ledger.check(), []);
+  });
+});
+
+describe("closing a seat while the agent host is still stopping its session", () => {
+  /** Host dừng phiên chậm: việc đóng ghế đứng chờ ở giữa. */
+  async function slowStop(w: World) {
+    const terminate = w.host.terminate.bind(w.host);
+    w.host.terminate = async (id) => {
+      await sleep(150);
+      return terminate(id);
+    };
+    const closing = w.orchestrator.closeSeat({ session: "lead-1" });
+    await sleep(30);
+    return closing;
+  }
+
+  it("refuses a message written to it meanwhile, so that nothing is delivered into the session being stopped", async () => {
+    const w = await world();
+    const manager = await open(w, "manager", "/tmp");
+    const closing = slowStop(w);
+    await sleep(30);
+    const sent = await w.tool(manager, "message_staff", { staff: "lead-1", message: "The user moved the deadline to Thursday." });
+    assert.deepEqual([sent.isError, sent.text], [true, "lead-1 is closed.\nYou supervise no session right now."]);
+    assert.deepEqual((await closing).mail, []);
+    assert.equal(w.ledger.counts().mail, 0);
+  });
+
+  it("refuses a renewal started meanwhile, so that no session is left running for a closed seat", async () => {
+    const w = await world({}, { limits: { renewNoteWaitMs: 300 } });
+    const closing = slowStop(w);
+    await sleep(30);
+    assert.deepEqual(await refusal(w.orchestrator.renewSeat({ session: "lead-1", note: false })), ["invalid_request", "lead-1 is closed.", 'Open a new one with "tropero lead".']);
+    await closing;
+    await quiesce(w);
+    assert.deepEqual((await w.host.listSessions()).filter((session) => !session.archived), []);
+  });
+
+  it("closes the seat and tells the user when the agent host could not stop the session", async () => {
+    const w = await world();
+    w.host.terminate = async () => {
+      throw new Error("The agent host is not answering.");
+    };
+    const report = await w.orchestrator.closeSeat({ session: "lead-1" });
+    assert.deepEqual([report.stopError, w.ledger.getSession(w.lead.id)?.closedAt !== null], ["The agent host is not answering.", true]);
   });
 });
 

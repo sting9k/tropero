@@ -331,7 +331,7 @@ export class Orchestrator implements ToolSurface {
       intents: this.intents,
       budgets: this.budgets,
       touch: (id) => this.touch(id),
-      heldWhy: (recipient) => this.heldWhy(recipient),
+      renewing: (id) => this.renewing.has(id),
       peers: options.peers === true,
     });
   }
@@ -397,10 +397,15 @@ export class Orchestrator implements ToolSurface {
     }
   }
 
-  /** Cấp trên và các cấp dưới trực tiếp của một ghế lúc này, theo tên (D58). */
-  supervisionOf(seat: SessionRow): { supervisor: string | null; staff: string[] } {
+  /**
+   * Cấp trên và các cấp dưới trực tiếp của một ghế lúc này, theo tên (D58). `mute`: các cấp dưới mà người giữ hiện tại
+   * không có tool viết lên (D66), vì phiên của chúng mở khi chưa có cấp trên.
+   */
+  supervisionOf(seat: SessionRow): { supervisor: string | null; staff: string[]; mute: string[] } {
     const open = this.ledger.openSeats();
-    return { supervisor: supervisorOf(seat, open)?.handle ?? null, staff: staffOf(seat, open).map((other) => other.handle ?? other.id) };
+    const staff = staffOf(seat, open);
+    const name = (other: SessionRow) => other.handle ?? other.id;
+    return { supervisor: supervisorOf(seat, open)?.handle ?? null, staff: staff.map(name), mute: staff.filter((other) => !this.supervision.canWriteUp(other)).map(name) };
   }
 
   /** Ném lỗi khi ghế Manager của dự án, hoặc ghế Chief, đang có phiên giữ. */
@@ -412,7 +417,11 @@ export class Orchestrator implements ToolSurface {
     throw new TroperoError({
       category: "invalid_request",
       operation,
-      message: role === "chief" ? `${handle} is already the Chief.` : `${handle} is already the Manager of this project.`,
+      // Dự án của một repo là thư mục `.git` chung của nó (D57): nói bằng thư mục repo, thứ người nhận ra.
+      message:
+        role === "chief"
+          ? `${handle} is already the Chief.`
+          : `${handle} is already the Manager of this project (${project.endsWith(`${path.sep}.git`) ? `the Git repository at ${path.dirname(project)}, every worktree of it included` : `the directory ${project}`}).`,
       nextAction: `Talk to ${handle}. "tropero renew ${handle}" gives it a fresh session; "tropero close ${handle}" retires it, and a new one can be opened after that.`,
     });
   }
@@ -553,18 +562,31 @@ export class Orchestrator implements ToolSurface {
       return { ref, agent, title, status };
     });
     const mail = this.supervision.unread(seat);
-    // Đặt `idle` trước, để bộ theo dõi không hiểu việc dừng phiên thành mất lượt.
-    this.ledger.setTurnState(seat.id, "idle");
+    const staff = staffOf(seat, this.ledger.openSeats());
+    // Đóng trong sổ cái ngay, cùng khối đồng bộ với báo cáo ở trên (D68): từ đây thư gửi ghế này bị từ chối và lệnh đổi phiên
+    // không chen vào được, nên không gì lọt vào phiên host sắp dừng. Đóng trước cũng để bộ theo dõi không hiểu việc dừng thành mất lượt.
+    this.ledger.closeSession(seat.id);
+    this.forget(seat.id);
+    const above = staff[0] ? supervisorOf(staff[0], this.ledger.openSeats()) : null;
+    let stopError: string | null = null;
     try {
       await this.host.terminate(seat.hostSessionId);
     } catch (error) {
-      if (!(isTroperoError(error) && error.category === "target_not_found")) throw error;
+      // Ghế đã nghỉ trong sổ cái; phiên host còn sống thì người dừng nó bằng tay.
+      if (!(isTroperoError(error) && error.category === "target_not_found")) stopError = error instanceof Error ? error.message : String(error);
     }
-    this.ledger.closeSession(seat.id);
-    this.forget(seat.id);
     // Tin còn chờ của ghế hỏng ở vòng sau, và agent đã xong của nó được dọn.
     this.schedule(0, true);
-    return { handle, role: seat.role, hostSessionId: seat.hostSessionId, undelivered, mail };
+    return {
+      handle,
+      role: seat.role,
+      hostSessionId: seat.hostSessionId,
+      stopError,
+      undelivered,
+      mail,
+      staff: staff.map((other) => other.handle ?? other.id),
+      staffNow: above ? (above.handle ?? above.id) : null,
+    };
   }
 
   /** Hỏi phiên host sắp bị thay một ghi chú bàn giao. Không có ghi chú thì `text` là `null` kèm lý do, và việc đổi phiên vẫn đi tiếp. */
@@ -1766,6 +1788,12 @@ export class Orchestrator implements ToolSurface {
       if (recipient && this.ledger.openRequestOf(recipient)) this.touch(recipient);
     }
     for (const failure of report.failed) this.afterFailure(failure.id);
+    // Ghế không đọc tin sau đủ số lần gửi (D62, D67): tin nằm yên với nguyên id, người được khuyên đổi phiên, và mọi thứ
+    // gửi ghế đó chờ tới khi nó chạy xong một lượt hoặc được đổi phiên.
+    for (const id of report.stalled) {
+      const recipient = this.ledger.getMessage(id)?.recipientId;
+      if (recipient) this.roots.advise(recipient, "undeliverable");
+    }
   }
 
   /**
@@ -1776,13 +1804,14 @@ export class Orchestrator implements ToolSurface {
     // Tin gửi lúc này tới phiên host sắp bị dừng.
     if (this.renewing.has(recipient.id)) return "recipient is moving to a new host session";
     if (this.roots.awaitsMending(recipient)) return "the turn of the recipient was cut short and has not been looked at yet";
-    if (recipient.renewReason === "undeliverable") return "recipient shows no sign of receiving messages";
+    if (recipient.renewReason === "undeliverable") return "recipient is not taking tropero's updates";
     return null;
   }
 
   /**
-   * Một tin xếp hàng hỏng khi phiên gốc nhận nó còn mở (D62): phiên đó không nhận được tin. Thứ tin mang đã trở lại "chưa giao";
-   * người được khuyên đổi phiên, và thư của phiên nằm yên tới khi nó chạy xong một lượt hoặc được đổi phiên.
+   * Một tin xếp hàng hỏng khi ghế nhận nó còn mở: host đã từ chối hẳn tin đó (tin chỉ chạm trần thì nằm yên, xem `afterFlush`).
+   * Thứ tin mang đã trở lại "chưa giao"; người được khuyên đổi phiên, và mọi thứ gửi ghế nằm yên tới khi nó chạy xong một lượt
+   * hoặc được đổi phiên, để cùng một lô không bị dựng lại rồi bị từ chối lại ở mỗi vòng.
    * Agent thì khác: `settle` kết thúc nhiệm vụ của nó với lý do `undeliverable`.
    */
   private afterFailure(id: MessageId): void {
@@ -1896,6 +1925,8 @@ export class Orchestrator implements ToolSurface {
         if (event.outcome.kind === "failed" && event.turnId !== null) this.roots.noteCut(row.id, event.turnId);
         // Phiên gốc từng bị báo là hỏng hoặc mất, nay chạy xong một lượt: nó sống lại.
         const revived = event.outcome.kind === "completed" && row.renewReason !== null && row.renewReason !== "large" && this.ledger.adviseRenew(row.id, null);
+        // Tin đang nằm yên vì chạm trần được xét lại (D67): lượt vừa xong đã đọc nó thì có biên nhận, chưa thì gửi tiếp.
+        if (revived) this.ledger.regrantDeliveries(row.id);
         if (usage?.contextWindowUsedTokens !== undefined) this.roots.adviseRenew(revived ? { ...row, renewReason: null } : row, usage.contextWindowUsedTokens);
       }
     }
@@ -2381,10 +2412,7 @@ export class Orchestrator implements ToolSurface {
     const body = formatUpdates(
       notices.map((notice) => this.views.notice(notice, ownerId)),
       results.map((result) => this.evidence.view(result)),
-      mail.map((entry) => {
-        const sender = this.ledger.getSession(entry.senderId);
-        return { from: sender?.handle ?? entry.senderId, role: (sender?.role ?? "lead") as SeatRole, relation: entry.relation, ageMs: this.clock.now() - entry.createdAt, body: entry.body };
-      }),
+      mail.map((entry) => this.supervision.view(entry)),
       {
         // Ghế giám sát không có agent của riêng nó: không có gì để kể ở dòng trạng thái.
         working: owner && owner.role !== "lead" && owner.role !== "agent" ? null : open.filter((agent) => !agent.blocked),
@@ -2393,6 +2421,7 @@ export class Orchestrator implements ToolSurface {
         evidenceMaxChars: this.limits.evidenceMaxChars,
         largeContextTokens: this.limits.largeContextTokens,
         toRoot: owner ? isSeat(owner.role) : false,
+        canWriteUp: owner ? this.supervision.canWriteUp(owner) : false,
       },
     );
     // Tin và việc gắn các mục vào tin nằm trong một giao dịch: không mục nào đi hai tin.

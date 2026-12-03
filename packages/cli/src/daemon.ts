@@ -223,7 +223,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     };
     const startedAt = Date.now();
 
-    const mcp = createMcpHandler({ resolveToken: (token) => ledger.resolveToken(token), surface: orchestrator });
+    const mcp = createMcpHandler({ resolveToken: (token) => ledger.resolveToken(token), surface: orchestrator, onList: (token, names) => ledger.noteListed(token, names) });
     const status = (): StatusReport => {
       const trees = orchestrator.trees();
       return {
@@ -298,10 +298,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             ...(typeof body.title === "string" && body.title !== "" ? { title: body.title } : {}),
           });
           log(`${seat.role} ${seat.handle} created on ${seat.provider} in ${seat.mode} mode (${seat.hostSessionId})`);
-          const { supervisor, staff } = orchestrator.supervisionOf(seat);
-          // Cấp dưới của một ghế không có cấp trên thì trước đó cũng không có ai giám sát: phiên của chúng mở khi chưa có tool nhắn lên (D59).
-          const late = supervisor === null ? staff : [];
-          return send(200, { handle: seat.handle, id: seat.id, role: seat.role, hostSessionId: seat.hostSessionId, provider: seat.provider, cwd: seat.cwd, mode: seat.mode, staff, late });
+          const { staff, mute } = orchestrator.supervisionOf(seat);
+          return send(200, { handle: seat.handle, id: seat.id, role: seat.role, hostSessionId: seat.hostSessionId, provider: seat.provider, cwd: seat.cwd, mode: seat.mode, staff, mute });
         }
         if (req.method === "POST" && route === "close") {
           const body = (await readBody(req)) as { session?: unknown };

@@ -4,18 +4,20 @@
  * Ghế trong các ca này thụ động (chỉ xác nhận tin của tropero), trừ ca cuối: ở đó Manager thật tự quyết.
  */
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
+import { promisify } from "node:util";
 import { sleep, type HostSessionId } from "@tropero/core";
 import type { AuditReport } from "@tropero/orchestrator";
-import { PASSIVE_SEAT, createHarness, family, nonce, providers, skip, until } from "./harness.ts";
+import { PASSIVE_SEAT, createHarness, daemonHome, family, nonce, paseoBin, providers, skip, until } from "./harness.ts";
 
 /**
- * Phiên đã mở có thấy tool mới khi tropero bắt đầu chào tool đó không. Đo trên Paseo 0.18.2: Claude Code hỏi lại danh sách tool
- * ở mỗi lượt, Pi chỉ lấy lúc phiên mở. Ca đầu giữ kết quả này: client nào đổi cách làm thì ca đó đỏ, và lời `tropero manager` in ra phải xét lại.
+ * Phiên đã mở có thấy tool mới khi tropero bắt đầu chào tool đó không. Đo trên Paseo 0.18.2: cả hai client chỉ lấy danh sách tool
+ * lúc phiên mở. Ca đầu giữ kết quả này: client nào đổi cách làm thì ca đó đỏ, và câu "can answer only through you until it gets a fresh session" phải xét lại (D66).
  */
-const RELISTS: Record<string, boolean> = { claude: true, pi: false };
+const RELISTS: Record<string, boolean> = { claude: false, pi: false };
 /** Ghế giám sát cần provider giới hạn được tool gốc. */
 const supervisorProvider = providers.find((provider) => family(provider) === "claude");
 const otherProvider = providers.find((provider) => family(provider) !== "claude") ?? (providers[0] as string);
@@ -30,9 +32,9 @@ async function arrivesOnce(h: Harness, seat: HostSessionId, from: string, code: 
   assert.equal((await h.mailFrom(seat, from)).filter((body) => body.includes(code)).length, 1, `${code} is read exactly once`);
 }
 const sendUp = (code: string) =>
-  `If you have a tool named message_supervisor (its full name may carry a prefix, such as mcp__tropero__message_supervisor), call it once with message "${code}" and then reply SENT. If you have no such tool, call no tool and reply ABSENT.`;
+  `If you have a tool named message_supervisor (its full name may carry a prefix, such as mcp__tropero__message_supervisor), call it once with message "${code}" and then reply WROTE-IT. If you have no such tool, call no tool and reply NO-SUCH-TOOL.`;
 
-describe("supervising sessions, on a real Paseo daemon", { skip: skip || (supervisorProvider ? false : "needs a Claude provider for the supervising seats"), timeout: 2_400_000 }, () => {
+describe("supervising sessions, on a real Paseo daemon", { skip: skip || (supervisorProvider ? false : "needs a Claude provider for the supervising seats") || (daemonHome ? false : "set TROPERO_PASEO_HOME: one case deletes a session on the daemon"), timeout: 2_400_000 }, () => {
   const h = createHarness("seats");
   before(() => h.start());
   after(() => h.stop({ measure: true }));
@@ -46,21 +48,25 @@ describe("supervising sessions, on a real Paseo daemon", { skip: skip || (superv
     const handle = /^(manager-\d+) is ready on \S+ in \S+ \(it supervises: it reads, and cannot change files or run commands\)$/m.exec(opened.out)?.[1] as string;
     assert.ok(handle, opened.out);
     assert.ok(opened.out.includes(`\nIt supervises: ${leads.map((lead) => lead.handle).join(", ")}\n`), opened.out);
-    assert.match(opened.out, new RegExp(`^${leads.map((lead) => lead.handle).join(", ")} (was|were) opened before ${handle}: .* can write back after: tropero renew <name>$`, "m"));
+    // tropero biết từ danh sách tool mỗi phiên đã lấy (D66), không đoán theo thứ tự mở.
+    assert.match(
+      opened.out,
+      new RegExp(`^${leads.map((lead) => lead.handle).join(", ")} (was|were) opened before (it|they) had a supervisor and cannot write to ${handle}: .* When that is worth it, run: ${leads.map((lead) => `tropero renew ${lead.handle}`).join("; ")}$`, "m"),
+    );
     const manager = h.track(/^Paseo agent: (\S+)$/m.exec(opened.out)?.[1] as string);
     assert.match((await h.host.waitForTurn(manager, 180_000)).lastMessage ?? "", /READY/);
 
     for (const lead of leads) {
       const code = `UP-${nonce()}`;
-      // Lời "SENT" của model chưa là bằng chứng: thư có tới Manager hay không mới là thứ được xét, ở cuối vòng.
-      const relisted = /SENT/.test(await h.say(lead.id, sendUp(code)));
+      // Lời của model chưa là bằng chứng: thư có tới Manager hay không mới là thứ được xét, ở cuối vòng.
+      const relisted = /WROTE-IT/.test(await h.say(lead.id, sendUp(code)));
       console.log(`[measure] ${family(lead.provider)} session opened before its supervisor: ${relisted ? "sees message_supervisor without being renewed" : "does not see message_supervisor until it is renewed"}`);
       assert.equal(relisted, RELISTS[family(lead.provider)], `${family(lead.provider)} ${relisted ? "now re-lists" : "no longer re-lists"} its tools between turns: revisit what "tropero manager" prints`);
       if (!relisted) {
         const renewed = await h.cli("renew", lead.handle, "--no-note");
         assert.equal(renewed.code, 0, renewed.err);
         lead.id = h.track(freshOf(renewed.out));
-        assert.match(await h.say(lead.id, sendUp(code)), /SENT/, "the fresh session has the tool");
+        assert.match(await h.say(lead.id, sendUp(code)), /WROTE-IT/, "the fresh session has the tool");
       }
       await arrivesOnce(h, manager, lead.handle, code);
     }
@@ -110,12 +116,13 @@ describe("supervising sessions, on a real Paseo daemon", { skip: skip || (superv
     const lead = await h.openPassiveLead({ provider: otherProvider, cwd: there });
     const [first, kept, down] = [`FIRST-${nonce()}`, `KEPT-${nonce()}`, `DOWN-${nonce()}`];
 
-    assert.match(await h.say(lead.id, sendUp(first)), /SENT/, "a Lead opened after its Manager has the tool from the start");
+    assert.match(await h.say(lead.id, sendUp(first)), /WROTE-IT/, "a Lead opened after its Manager has the tool from the start");
     await arrivesOnce(h, manager.id, lead.handle, first);
 
-    await h.host.terminate(manager.id);
+    // Xoá hẳn phiên trên host: phiên chỉ bị archive thì Paseo mở lại nó ở lần giao kế tiếp, nên chưa phải là mất.
+    await promisify(execFile)(paseoBin, ["delete", manager.id, "--home", daemonHome as string], { timeout: 120_000 });
     await until(async () => (await h.status()).inbox.some((item) => item.kind === "renew" && item.session === manager.handle && item.subject === "gone"), "the user to be told that the Manager's session is gone", 180_000);
-    assert.match(await h.say(lead.id, sendUp(kept)), /SENT/);
+    assert.match(await h.say(lead.id, sendUp(kept)), /WROTE-IT/);
     const audit = async () => (JSON.parse((await h.cli("audit", manager.handle, "--json")).out) as AuditReport).mail.map((entry) => [entry.from, entry.to, entry.read, entry.text]);
     assert.deepEqual(await audit(), [[lead.handle, manager.handle, true, first], [lead.handle, manager.handle, false, kept]]);
 

@@ -25,7 +25,7 @@ Commands:
   audit <session|result-ref> [--json]  Trace one piece of work through tropero's records: your words, each hand it passed through, its result
   call <session> <tool> [json]         Call one of a session's tools in its place, for example to delegate or steer; the session is told
   renew <lead|manager|chief> [--mode <flexible|orchestrate>] [--no-note]
-                                       Move a Lead, a Manager or a Chief to a fresh session that starts from tropero's records; its agents keep working
+                                       Move a Lead, a Manager or a Chief to a fresh session that starts from tropero's records; a Lead's agents keep working
   stop <session> [reason...]           Stop an agent and every agent it started; with a Lead's name, stop all of its agents
   inbox [--all] [--json]               List what is waiting for you, each with the command to deal with it; --all adds what is still with the agents' owners
   answer <agent> <text...>             Answer an agent's question yourself, in place of its owner
@@ -237,7 +237,7 @@ async function seat(role: "lead" | "manager" | "chief", args: Parsed, io: CliIo)
   const title = args.flags.get("title");
   // Chế độ là của Lead; ghế giám sát không có lựa chọn, và một `--mode` gõ nhầm cho nó bị daemon từ chối.
   const mode = args.flags.get("mode") ?? (role === "lead" ? config.get<string>("lead.mode") : undefined);
-  const created = await controlRequest<{ handle: string; hostSessionId: string; provider: string; cwd: string; mode: string; staff: string[]; late: string[] }>(troperoHome(), "POST", "seat", {
+  const created = await controlRequest<{ handle: string; hostSessionId: string; provider: string; cwd: string; mode: string; staff: string[]; mute: string[] }>(troperoHome(), "POST", "seat", {
     role,
     provider,
     cwd,
@@ -250,9 +250,13 @@ async function seat(role: "lead" | "manager" | "chief", args: Parsed, io: CliIo)
   io.out(`Paseo agent: ${created.hostSessionId}`);
   io.out(`Talk to it in the Paseo app, or run: paseo attach ${created.hostSessionId}`);
   if (role !== "lead") io.out(created.staff.length > 0 ? `It supervises: ${created.staff.join(", ")}` : "It supervises no one yet.");
-  // Danh sách tool của một phiên đóng băng từ lúc nó mở (D59): phiên mở trước khi có cấp trên chưa thấy tool nhắn lên.
-  if (created.late.length > 0) {
-    io.out(`${created.late.join(", ")} ${created.late.length === 1 ? "was" : "were"} opened before ${created.handle}: ${created.handle} can write to ${created.late.length === 1 ? "it" : "them"}, and ${created.late.length === 1 ? "it" : "each"} can write back after: tropero renew <name>`);
+  // Danh sách tool của một phiên đóng băng từ lúc nó mở (D59, D66): phiên mở trước khi có cấp trên không có tool viết lên.
+  if (created.mute.length > 0) {
+    const one = created.mute.length === 1;
+    const them = one ? "it" : "them";
+    io.out(
+      `${created.mute.join(", ")} ${one ? "was" : "were"} opened before ${one ? "it" : "they"} had a supervisor and cannot write to ${created.handle}: ${created.handle} can write to ${them}, but ${one ? "it" : "they"} can answer only through you until ${one ? "it gets" : "each gets"} a fresh session. When that is worth it, run: ${created.mute.map((name) => `tropero renew ${name}`).join("; ")}`,
+    );
   }
   return 0;
 }
@@ -263,10 +267,18 @@ async function close(args: Parsed, io: CliIo): Promise<number> {
   const session = args.positional[1];
   if (!session) throw new Error("close needs a Lead, a Manager or a Chief, for example: tropero close lead-1");
   const report = await controlRequest<import("@tropero/orchestrator").CloseReport>(troperoHome(), "POST", "close", { session });
-  io.out(`${report.handle} is closed, and its session ${report.hostSessionId} is stopped.`);
+  io.out(
+    report.stopError === null
+      ? `${report.handle} is closed, and its session ${report.hostSessionId} is stopped.`
+      : `${report.handle} is closed, but the agent host did not stop its session ${report.hostSessionId} (${report.stopError}). Stop it in the Paseo app: tropero no longer follows it.`,
+  );
+  if (report.staff.length > 0) {
+    io.out(report.staffNow ? `${report.staff.join(", ")} now ${report.staff.length === 1 ? "answers" : "answer"} to ${report.staffNow}.` : `No session supervises ${report.staff.join(", ")} now.`);
+  }
   if (report.undelivered.length > 0) {
     io.out(`${report.undelivered.length === 1 ? "1 result" : `${report.undelivered.length} results`} had not reached it:`);
     for (const result of report.undelivered) io.out(`  ${result.ref}: ${result.agent} "${result.title}", ${result.status}`);
+    io.out("Read one in full with: tropero audit <ref>");
   }
   if (report.mail.length > 0) {
     io.out(`${report.mail.length === 1 ? "1 message" : `${report.mail.length} messages`} from other sessions had not reached it:`);
@@ -286,9 +298,10 @@ async function renew(args: Parsed, io: CliIo): Promise<number> {
     ...(mode !== undefined ? { mode } : {}),
     ...(args.flags.has("no-note") ? { note: false } : {}),
   });
-  io.out(`${report.handle} continues in a fresh session on ${report.provider} (${report.mode}); this is its session ${report.generation}.`);
+  // Chế độ là lựa chọn của Lead; ghế giám sát không có chế độ nào để in.
+  io.out(`${report.handle} continues in a fresh session on ${report.provider}${report.role === "lead" ? ` (${report.mode})` : ""}; this is its session ${report.generation}.`);
   const working = report.agents === 0 ? "no agent is working for it" : `${report.agents} agent${report.agents === 1 ? " is" : "s are"} still working for it`;
-  io.out(report.role === "lead" ? `It starts from tropero's records: your messages, its agents (${working}) and the latest results.` : "It starts from tropero's records: your messages.");
+  io.out(report.role === "lead" ? `It starts from tropero's records: your messages, its agents (${working}), the latest results and its recent messages with other sessions.` : "It starts from tropero's records: your messages and its recent messages with other sessions.");
   io.out(report.note ? "The earlier session wrote a handoff note, passed on as its own account." : `There is no handoff note from the earlier session: ${report.noteMissing}.`);
   io.out(`Paseo agent: ${report.hostSessionId} (replaces ${report.replaced}, which is stopped)`);
   io.out(`Talk to it in the Paseo app, or run: paseo attach ${report.hostSessionId}`);

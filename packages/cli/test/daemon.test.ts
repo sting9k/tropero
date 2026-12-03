@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
@@ -123,17 +123,21 @@ describe("tropero daemon", () => {
     try {
       await s.start();
       await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
+      // Phiên của Lead nối vào cổng MCP và lấy danh sách tool lúc nó chưa có cấp trên; client không hỏi lại về sau (D66).
+      const lead = await s.mcpFor("fake_1");
+      assert.ok(!(await lead.listTools()).tools.some((tool) => tool.name === "message_supervisor"));
       // Lượt mở đầu của Manager kéo dài: thư gửi cho nó trong lúc đó nằm chờ.
       const manager = await s.cli("manager", "--provider", "fake/model", "--cwd", s.home, "[[sleep:5000]]", "Watch", "this", "project.");
       assert.equal(manager.code, 0, manager.err);
       assert.equal(
         manager.out,
         `manager-1 is ready on fake/model in ${s.home} (it supervises: it reads, and cannot change files or run commands)\nPaseo agent: fake_2\nTalk to it in the Paseo app, or run: paseo attach fake_2\n` +
-          "It supervises: lead-1\nlead-1 was opened before manager-1: manager-1 can write to it, and it can write back after: tropero renew <name>",
+          "It supervises: lead-1\nlead-1 was opened before it had a supervisor and cannot write to manager-1: manager-1 can write to it, but it can answer only through you until it gets a fresh session. When that is worth it, run: tropero renew lead-1",
       );
       assert.ok(s.log.includes("manager manager-1 created on fake/model in orchestrate mode (fake_2)"));
+      // Phiên của Manager chưa hỏi danh sách tool lần nào: nó sẽ thấy tool viết lên khi hỏi, nên không có gì để báo.
       const chief = await s.cli("chief", "--provider", "fake/model", "--cwd", s.home);
-      assert.match(chief.out, /^chief-1 is ready on fake\/model in \S+ \(it supervises: [^\n]+\n[^\n]+\n[^\n]+\nIt supervises: manager-1\nmanager-1 was opened before chief-1: /);
+      assert.match(chief.out, /^chief-1 is ready on fake\/model in \S+ \(it supervises: [^\n]+\n[^\n]+\n[^\n]+\nIt supervises: manager-1$/);
       assert.match((await s.cli("manager", "--provider", "fake/model", "--cwd", path.dirname(s.home))).out, /\nIt supervises no one yet\.$/, "a seat opened under a supervisor has nothing to add");
 
       const headers = (await s.cli("status")).out.split("\n").flatMap((line) => /^(\S+-1(?: \(\w+\))?) in \S+?(, [^:]+)?: /.exec(line)?.slice(1, 3).join("") ?? []);
@@ -143,15 +147,15 @@ describe("tropero daemon", () => {
       assert.equal(second.code, 1);
       assert.equal(
         second.err,
-        'error: manager-1 is already the Manager of this project.\nTalk to manager-1. "tropero renew manager-1" gives it a fresh session; "tropero close manager-1" retires it, and a new one can be opened after that.',
+        `error: manager-1 is already the Manager of this project (the directory ${realpathSync(s.home)}).\nTalk to manager-1. "tropero renew manager-1" gives it a fresh session; "tropero close manager-1" retires it, and a new one can be opened after that.`,
       );
       assert.equal((await s.cli("manager", "--provider", "fake/model", "--cwd", s.home, "--mode", "flexible")).err, 'error: A Manager has no "flexible" mode: it supervises and does not carry out work.\nLeave the mode out.');
 
-      const lead = await s.mcpFor("fake_1");
-      assert.match(textOf(await lead.callTool({ name: "message_supervisor", arguments: { message: "The user wants the API\nfrozen until Friday." } })), /^Sent to manager-1, the Manager of your project\. /);
+      // Lời gọi vẫn được nhận dù tool không nằm trong danh sách phiên đã lấy: quyền xét lúc gọi.
+      assert.equal(textOf(await lead.callTool({ name: "message_supervisor", arguments: { message: "The user wants the API\nfrozen until Friday." } })), "Sent to manager-1, the Manager of your project.");
       await lead.close();
       assert.equal((await s.cli("close")).err, "error: close needs a Lead, a Manager or a Chief, for example: tropero close lead-1");
-      assert.match((await s.cli("close", "manager-1")).out, /^manager-1 is closed, and its session fake_2 is stopped\.\n1 message from other sessions had not reached it:\n {2}lead-1, \ds ago: The user wants the API frozen until Friday\.$/);
+      assert.match((await s.cli("close", "manager-1")).out, /^manager-1 is closed, and its session fake_2 is stopped\.\nlead-1 now answers to chief-1\.\n1 message from other sessions had not reached it:\n {2}lead-1, \ds ago: The user wants the API frozen until Friday\.$/);
       assert.ok(s.log.includes("manager manager-1 closed (fake_2 stopped; 0 result(s) and 1 message(s) had not reached it)"));
       assert.match((await s.cli("manager", "--provider", "fake/model", "--cwd", s.home)).out, /^manager-3 is ready /);
     } finally {
@@ -215,7 +219,7 @@ describe("tropero daemon", () => {
         renewed.out,
         [
           "lead-1 continues in a fresh session on fake/model (flexible); this is its session 2.",
-          "It starts from tropero's records: your messages, its agents (no agent is working for it) and the latest results.",
+          "It starts from tropero's records: your messages, its agents (no agent is working for it), the latest results and its recent messages with other sessions.",
           "There is no handoff note from the earlier session: not asked for.",
           "Paseo agent: fake_2 (replaces fake_1, which is stopped)",
           "Talk to it in the Paseo app, or run: paseo attach fake_2",

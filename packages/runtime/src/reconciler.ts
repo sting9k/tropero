@@ -26,7 +26,7 @@ export interface ReconcileReport {
   outbox: FlushReport;
 }
 
-const emptyFlush = (): FlushReport => ({ confirmed: [], resent: [], failed: [], deferred: [] });
+const emptyFlush = (): FlushReport => ({ confirmed: [], resent: [], failed: [], deferred: [], stalled: [] });
 
 /** Đưa sổ cái về khớp với host. Chạy lúc khởi động và sau mỗi lần nối lại. */
 export class Reconciler {

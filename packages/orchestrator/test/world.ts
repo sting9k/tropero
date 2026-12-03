@@ -69,8 +69,11 @@ export const DONE = "The task is done.";
 /** Ca nào lái Lead bằng chỉ thị của host giả thì tắt việc chép lời của người, để chỉ thị đó không lọt vào lời giao của agent con. */
 export const NO_INTENT: Tuning = { limits: { intentMaxChars: 0 } };
 
-/** Một "thế giới" kiểm thử. `crash()` bỏ mọi trạng thái trong bộ nhớ; `boot()` dựng lại từ sổ cái, như khởi động lại tiến trình. */
-export async function world(hostOptions: ConstructorParameters<typeof FakeHost>[0] = {}, tuning: Tuning = {}) {
+/**
+ * Một "thế giới" kiểm thử. `crash()` bỏ mọi trạng thái trong bộ nhớ; `boot()` dựng lại từ sổ cái, như khởi động lại tiến trình.
+ * `resendGraceMs`: ân hạn gửi lại của hộp thư đi, mặc định 0; ca nào cần trạng thái "đã gửi, còn trong ân hạn" thì đặt số dương.
+ */
+export async function world(hostOptions: ConstructorParameters<typeof FakeHost>[0] = {}, tuning: Tuning = {}, resendGraceMs = 0) {
   const host = new FakeHost(hostOptions);
   await host.connect();
   // Đồng hồ chỉnh được: `advance(ms)` cho thời gian trôi mà không phải chờ thật.
@@ -82,7 +85,7 @@ export async function world(hostOptions: ConstructorParameters<typeof FakeHost>[
   let orchestrator!: Orchestrator;
 
   const boot = async () => {
-    runtime = new Runtime({ host, ledger, outbox: { clock, deliverTimeoutMs: 500, resendGraceMs: 0, confirmGraceMs: 300 } });
+    runtime = new Runtime({ host, ledger, outbox: { clock, deliverTimeoutMs: 500, resendGraceMs, confirmGraceMs: 300 } });
     orchestrator = new Orchestrator({
       host,
       ledger,
@@ -159,11 +162,24 @@ export async function world(hostOptions: ConstructorParameters<typeof FakeHost>[
   const inboxOf = async (agent: SessionRow) =>
     (await host.readTranscript(agent.hostSessionId, { limit: 500 })).filter((entry) => entry.role === "user" && entry.text.startsWith("[tropero]")).map((entry) => entry.text);
 
+  /**
+   * Đóng vai client của một phiên hỏi danh sách tool: ghi lại đúng thứ cổng MCP ghi cho lần hỏi đó (D66), với token mà
+   * phiên host của nó được cấp. Cần `TOOLS`.
+   */
+  const listTools = (session: SessionRow) => {
+    const now = ledger.getSession(session.id) as SessionRow;
+    const server = host.specOf(now.hostSessionId)?.mcpServers?.tropero;
+    const token = /^Bearer (\S+)$/.exec((server?.type === "http" && server.headers?.Authorization) || "")?.[1];
+    assert.ok(token, `${now.handle} was given no token`);
+    ledger.noteListed(token, orchestrator.toolsFor(now.id).map((entry) => entry.name));
+  };
+
   return {
     host,
     ledger,
     lead,
     errors,
+    listTools,
     boot,
     crash,
     delegate,

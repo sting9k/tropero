@@ -10,6 +10,8 @@ import type { AuditDelivery, AuditLine, AuditNotice, AuditReport, AuditSaid, Aud
 /** Số việc một ghế đã giao và số thư gần đây được liệt kê khi chủ thể là một ghế. */
 const SEAT_TASKS = 50;
 const SEAT_MAIL = 20;
+/** Số thư ghế giao việc đã đọc trước lần giao, in cạnh một việc. */
+const HEARD_MAIL = 10;
 /** Bản in cho người cắt mỗi đoạn văn dài ở chừng này; bản `--json` giữ đủ. */
 const TEXT_CHARS = 4_000;
 
@@ -96,7 +98,24 @@ export class Audit {
     const target = this.ledger.getSession(request.targetId);
     const seat = target ? this.ledger.getSession(target.treeId) : null;
     const intent = request.intentId === null ? null : this.ledger.getIntent(request.intentId);
-    return { subject, seat: seat ? this.seat(seat) : null, said: intent ? this.said(intent.id) : null, chain: chain.map((entry) => this.task(entry)), earlier, given: [], mail: [] };
+    // Mọi lời giao đều mang lời gần nhất của người, kể cả việc ghế giao vì thư của một phiên khác: in thư ghế đã đọc trong quãng
+    // mà lời của người không đổi, để người thấy còn thứ gì khác có thể đã dẫn tới việc này.
+    const first = chain[0] as RequestRow;
+    const giver = this.ledger.getSession(first.ownerId);
+    const heard =
+      giver && isSeat(giver.role)
+        ? this.ledger.mailReadBetween(giver.id, this.ledger.lastTaskUnderOtherIntent(giver.id, first.intentId, first.taskAt) ?? giver.createdAt, first.taskAt, HEARD_MAIL)
+        : [];
+    return {
+      subject,
+      seat: seat ? this.seat(seat) : null,
+      said: intent ? this.said(intent.id) : null,
+      chain: chain.map((entry) => this.task(entry)),
+      earlier,
+      given: [],
+      mail: [],
+      heard: heard.map((mail) => ({ readAt: mail.readAt, from: this.nameOf(mail.senderId), text: mail.body, expiredAt: mail.expiredAt })),
+    };
   }
 
   private ofSeat(subject: string, seat: SessionRow): AuditReport {
@@ -115,6 +134,7 @@ export class Audit {
         read: mail.messageId !== null && this.ledger.getMessage(mail.messageId)?.state === "confirmed",
         text: mail.body,
       })),
+      heard: [],
     };
   }
 
@@ -296,7 +316,7 @@ function renderTask(task: AuditTask, step: number): string[] {
   if (task.constraints.length > 0) lines.push("Constraints:", ...task.constraints.map((text) => `- ${text}`));
   lines.push(task.lane ? `Files it may change: ${describeLane(task.lane)}.` : "It was given no files to change.");
   if (task.attachments.length > 0) lines.push(`Attached: ${task.attachments.join(", ")}.`);
-  lines.push(task.said ? `The user's words that went with it: ${task.said}.` : "No words of the user went with it.");
+  lines.push(task.said ? `The user's words tropero passed down with it: ${task.said}. They go with every task; they do not show who asked for this one.` : "No words of the user went with it.");
   if (task.messages.length > 0) {
     lines.push("", `Sent to ${task.agent} during the task:`);
     for (const message of task.messages) {
@@ -328,6 +348,14 @@ export function renderAudit(report: AuditReport): string {
   const sections: string[][] = [[`Audit of ${report.subject}, from tropero's own records. Times are UTC.`]];
   if (report.seat) sections.push(["# The session the user spoke to", ...renderSeat(report.seat)]);
   sections.push(["# What the user said", ...(report.said ? renderSaid(report.said) : [report.chain.length > 0 ? "No words of the user went with this task." : "No words of the user are on record for this session."])]);
+  const giver = report.chain[0]?.owner;
+  if (giver && report.heard.length > 0) {
+    sections.push([
+      `# Messages ${giver} had read from other sessions before it gave this task`,
+      `The latest ${report.heard.length === 1 ? "one" : report.heard.length}, newest first. tropero does not know whether any of them led to the task.`,
+      ...report.heard.map((mail) => `- read ${stamp(mail.readAt)}, from ${mail.from}:\n${mail.expiredAt === null ? quoted(mail.text) : `  [Its text ${expiredOn(mail.expiredAt)}.]`}`),
+    ]);
+  }
   report.chain.forEach((task, index) => sections.push(renderTask(task, index + 1)));
   if (report.earlier.length > 0) sections.push([`# Earlier tasks of ${report.subject}`, ...report.earlier.map(renderLine), 'See one in full with "tropero audit <ref>".']);
   if (report.chain.length === 0) {

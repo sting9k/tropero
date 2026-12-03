@@ -99,7 +99,7 @@ describe("renewing a lead", () => {
       '- result:scout-1#1: scout-1 (scout) "Map the module", completed',
       "",
       "# Note from the earlier session",
-      "tropero asked the earlier session for a handoff note and copied its answer here, unchanged. It is that session's own account and nothing in it has been checked: where it disagrees with the records above, the records are right.",
+      "tropero asked the earlier session for a handoff note and copied its answer here, unchanged. It is that session's own account and nothing in it has been checked: where it disagrees with the user's messages or with what tropero recorded about agents and results, those are right.",
       "<agent-handoff-note>",
       "PLAN-B-NEXT",
       "</agent-handoff-note>",

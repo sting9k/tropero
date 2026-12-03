@@ -183,12 +183,17 @@ export interface RenewReport {
 export interface CloseReport {
   handle: string;
   role: SeatRole;
-  /** Phiên host vừa bị dừng. */
+  /** Phiên host của ghế. */
   hostSessionId: string;
+  /** Lỗi của host khi dừng phiên đó; `null`: nó đã dừng. Ghế đã nghỉ trong sổ cái ở cả hai trường hợp. */
+  stopError: string | null;
   /** Kết quả của các agent đã xong mà ghế chưa nhận: tham chiếu, agent, tên việc, trạng thái. */
   undelivered: Array<{ ref: string; agent: string; title: string; status: string }>;
   /** Thư các ghế khác gửi mà ghế này chưa đọc, cũ trước. */
   mail: Array<{ from: string; sentMs: number; body: string }>;
+  /** Các ghế mà ghế này giám sát lúc nghỉ, và ghế chúng thuộc về từ giờ; `null`: không ai giám sát chúng nữa. */
+  staff: string[];
+  staffNow: string | null;
 }
 
 /** Trần token của một cây và mức đã dùng. */
@@ -439,6 +444,11 @@ export interface AuditReport {
   earlier: AuditLine[];
   given: AuditLine[];
   mail: Array<{ at: number; from: string; to: string; read: boolean; text: string }>;
+  /**
+   * Chủ thể là một việc mà ghế giao: thư ghế đó đã đọc trước khi giao, từ lần giao gần nhất mang lời cũ hơn của người (D68),
+   * mới trước. Sổ cái không biết thư nào, nếu có, đã dẫn tới việc này.
+   */
+  heard: Array<{ readAt: number; from: string; text: string; expiredAt: number | null }>;
 }
 
 /** Kết quả của `stopAgent`. */

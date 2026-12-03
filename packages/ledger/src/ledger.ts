@@ -172,7 +172,10 @@ export interface OutboxRow {
   body: string;
   behavior: DeliveryBehavior;
   state: OutboxState;
+  /** Tổng số lần gửi trong đời tin; id phía host của mỗi lần gửi lấy từ số này. */
   attempts: number;
+  /** Số lần gửi đã có lúc người nhận sống lại hoặc đổi phiên host (D67): trần gửi tính trên `attempts - attemptsBase`. */
+  attemptsBase: number;
   refId: string | null;
   createdAt: number;
   lastAttemptAt: number | null;
@@ -384,7 +387,7 @@ const TREE_COUNTER_COLUMNS: Record<TreeCounter, string> = { nudges: "nudges", re
 const RESULT_COLUMNS = "id, request_id, session_id, result_index, status, body, detail, message_id, inline, created_at, context_tokens, reason, claims";
 const NOTICE_COLUMNS =
   "id, kind, session_id, owner_id, request_id, body, state, answer, message_id, created_at, closed_at, reminders, reminded_at, escalations, escalated_at, human_at, answered_by, subject, ref";
-const OUTBOX_COLUMNS = "id, recipient_id, kind, body, behavior, state, attempts, ref_id, created_at, last_attempt_at, last_error";
+const OUTBOX_COLUMNS = "id, recipient_id, kind, body, behavior, state, attempts, attempts_base, ref_id, created_at, last_attempt_at, last_error";
 
 function toSession(row: Row): SessionRow {
   return {
@@ -544,6 +547,7 @@ function toOutbox(row: Row): OutboxRow {
     behavior: row.behavior as DeliveryBehavior,
     state: row.state as OutboxState,
     attempts: row.attempts as number,
+    attemptsBase: row.attempts_base as number,
     refId: (row.ref_id as string | null) ?? null,
     createdAt: row.created_at as number,
     lastAttemptAt: (row.last_attempt_at as number | null) ?? null,
@@ -730,7 +734,8 @@ export class Ledger {
   /**
    * Đổi phiên host của một phiên đang mở (D32, D50), trong một giao dịch: thế hệ tăng một, mốc usage về 0 vì phiên host mới
    * đếm lại từ đầu, lời khuyên đổi phiên và cờ chú ý được gỡ, và mọi token trừ `keepTokenHash` bị **xoá** (D63):
-   * token của người giữ cũ không còn trong sổ cái, nên không đường nào về sau bật lại được nó.
+   * token của người giữ cũ không còn trong sổ cái, nên không đường nào về sau bật lại được nó. Tin chưa có biên nhận của phiên
+   * trở về `pending` với trần gửi đếm lại (D67): người giữ mới chưa nhận lần nào.
    * `false`: phiên đã đóng hoặc không còn trỏ vào `from` (đã đổi rồi), và không có gì được ghi.
    */
   renewSession(id: SessionId, input: { from: HostSessionId; to: HostSessionId; mode: LeadMode | null; definitionHash: string | null; keepTokenHash: string | null }): boolean {
@@ -748,6 +753,7 @@ export class Ledger {
         ) === 1;
       if (!renewed) return false;
       this.run("DELETE FROM tokens WHERE session_id = ? AND hash IS NOT ?", id, input.keepTokenHash);
+      this.run("UPDATE outbox SET state = 'pending', attempts_base = attempts, last_attempt_at = NULL WHERE recipient_id = ? AND state IN ('pending', 'sent')", id);
       this.run("INSERT INTO past_holders (session_id, generation, host_session_id, ended_at) SELECT id, generation - 1, ?, ? FROM sessions WHERE id = ?", input.from, this.clock.now(), id);
       return true;
     });
@@ -863,6 +869,14 @@ export class Ledger {
   /** Ghi lý do một tin chưa gửi đi được, không tính là một lần gửi. */
   noteDeliveryError(id: MessageId, error: string): void {
     this.run("UPDATE outbox SET last_error = ? WHERE id = ? AND state IN ('pending', 'sent')", error, id);
+  }
+
+  /**
+   * Đếm lại trần gửi cho mọi tin chưa có biên nhận của một người nhận (D67): nó vừa cho thấy nó còn chạy lượt.
+   * Trạng thái `sent` giữ nguyên, nên bước tìm biên nhận xét transcript trước khi có lần gửi nào nữa.
+   */
+  regrantDeliveries(recipientId: SessionId): void {
+    this.run("UPDATE outbox SET attempts_base = attempts WHERE recipient_id = ? AND state IN ('pending', 'sent') AND attempts_base <> attempts", recipientId);
   }
 
   /** Xác nhận tin đã tới người nhận. Gọi lại nhiều lần là vô hại. */
@@ -1187,6 +1201,14 @@ export class Ledger {
   requestCurrentAt(targetId: SessionId, at: number): RequestRow | null {
     const row = this.get(`SELECT ${REQUEST_COLUMNS} FROM requests WHERE target_id = ? AND created_at <= ? ORDER BY created_at DESC, rowid DESC LIMIT 1`, targetId, at);
     return row ? toRequest(row) : null;
+  }
+
+  /**
+   * Lúc một phiên giao việc gần nhất trước `before` mà lời của người đi kèm khác với `intentId`; `null` nếu chưa có lần nào.
+   * Từ mốc đó tới `before`, mọi việc phiên giao đều mang cùng một bản lời của người.
+   */
+  lastTaskUnderOtherIntent(ownerId: SessionId, intentId: number | null, before: number): number | null {
+    return (this.get("SELECT MAX(task_at) AS at FROM requests WHERE owner_id = ? AND task_at < ? AND intent_id IS NOT ?", ownerId, before, intentId)?.at as number | null | undefined) ?? null;
   }
 
   /** `limit` nhiệm vụ gần nhất một phiên đã giao, cũ trước. */
@@ -1549,6 +1571,21 @@ export class Ledger {
     ).map(toMail);
   }
 
+  /**
+   * Thư một ghế đã đọc (tin mang nó có biên nhận) trong khoảng `(after, until]`, mới trước, nhiều nhất `limit` thư;
+   * `readAt` là lúc có biên nhận. Cho chuỗi truy vết (D65, D68).
+   */
+  mailReadBetween(recipientId: SessionId, after: number, until: number, limit: number): Array<MailRow & { readAt: number }> {
+    return this.all(
+      `SELECT ${MAIL_COLUMNS.split(", ").map((c) => `m.${c}`).join(", ")}, r.confirmed_at AS read_at FROM mail m JOIN receipts r ON r.message_id = m.message_id ` +
+        "WHERE m.recipient_id = ? AND r.confirmed_at > ? AND r.confirmed_at <= ? ORDER BY r.confirmed_at DESC, m.id DESC LIMIT ?",
+      recipientId,
+      after,
+      until,
+      limit,
+    ).map((row) => ({ ...toMail(row), readAt: row.read_at as number }));
+  }
+
   /** Số thư một ghế đã gửi từ thời điểm `since`. */
   countMailSentSince(senderId: SessionId, since: number): number {
     return (this.get("SELECT COUNT(*) AS n FROM mail WHERE sender_id = ? AND created_at >= ?", senderId, since)?.n as number | undefined) ?? 0;
@@ -1579,6 +1616,28 @@ export class Ledger {
   resolveToken(token: string): SessionId | null {
     const row = this.get("SELECT session_id FROM tokens WHERE hash = ? AND revoked_at IS NULL", hashToken(token));
     return row ? asSessionId(row.session_id as string) : null;
+  }
+
+  /**
+   * Ghi tên các tool vừa trả cho một lần `tools/list` mang token này (D66). Chỉ ghi khi danh sách đổi, và chỉ cho ghế:
+   * agent hỏi một lần rồi thôi, và không ai cần biết nó đã thấy gì.
+   */
+  noteListed(token: string, names: string[]): void {
+    const listed = JSON.stringify(names);
+    this.run(
+      "UPDATE tokens SET listed = ?1 WHERE hash = ?2 AND revoked_at IS NULL AND listed IS NOT ?1 AND session_id IN (SELECT id FROM sessions WHERE role <> 'agent')",
+      listed,
+      hashToken(token),
+    );
+  }
+
+  /**
+   * Tên các tool mà người giữ hiện tại của một ghế đã lấy ở lần hỏi gần nhất (D66). `null`: chưa có số liệu, vì phiên chưa hỏi
+   * lần nào hoặc mở trước khi sổ cái ghi việc này.
+   */
+  listedBy(sessionId: SessionId): string[] | null {
+    const row = this.get("SELECT listed FROM tokens WHERE session_id = ? AND revoked_at IS NULL AND listed IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 1", sessionId);
+    return row ? (JSON.parse(row.listed as string) as string[]) : null;
   }
 
   revokeTokens(sessionId: SessionId): void {

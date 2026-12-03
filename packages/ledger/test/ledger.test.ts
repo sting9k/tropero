@@ -6,7 +6,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { asHostSessionId, asSessionId, type Clock } from "@tropero/core";
+import { asHostSessionId, asMessageId, asSessionId, type Clock } from "@tropero/core";
 import { Ledger, MIGRATIONS, type NewSession } from "@tropero/ledger";
 
 const lead = (n: number): NewSession => ({
@@ -325,6 +325,42 @@ describe("ledger", () => {
       assert.equal(ledger.getTree(asSessionId("ses_other")).tokens, 0);
       const alert = ledger.getNotice("ntc_1");
       assert.deepEqual([alert?.kind, alert?.subject, alert?.ref, alert?.state, alert?.body], ["alert", "stalled", "health:ses_worker", "posted", "worker-1 has made no progress."]);
+      assert.deepEqual(ledger.check(), []);
+      ledger.close();
+    } finally {
+      db.cleanup();
+    }
+  });
+
+  it("upgrades a ledger from before supervising seats: a Lead advised to renew keeps the advice, its message at the delivery cap keeps its count until the Lead is renewed, and what its session listed is unknown", () => {
+    const db = tempDb();
+    try {
+      // Sổ cái ở phiên bản 10 (bản dựng G7): một Lead được khuyên đổi phiên, còn một tin đã gửi năm lần chưa có biên nhận.
+      const old = new DatabaseSync(db.file);
+      for (const migration of MIGRATIONS.slice(0, 10)) old.exec(migration);
+      old.exec("PRAGMA user_version = 10");
+      old.exec(`
+        INSERT INTO sessions (id, host, host_session_id, provider, role, cwd, created_at, handle, tree_id, renew_advised_at, renew_reason) VALUES
+          ('ses_lead', 'fake', 'h1', 'fake/model', 'lead', '/tmp', 1, 'lead-1', 'ses_lead', 9, 'large');
+        INSERT INTO tokens (hash, session_id, created_at) VALUES ('hash-of-the-token', 'ses_lead', 1);
+        INSERT INTO outbox (id, recipient_id, kind, body, behavior, state, attempts, created_at, last_attempt_at) VALUES
+          ('msg_1', 'ses_lead', 'update', 'A result.', 'queue', 'sent', 5, 5, 8);
+      `);
+      old.close();
+
+      const ledger = Ledger.open(db.file);
+      assert.equal(ledger.schemaVersion(), MIGRATIONS.length);
+      const lead = asSessionId("ses_lead");
+      const session = ledger.getSession(lead);
+      assert.deepEqual([session?.renewAdvisedAt, session?.renewReason, session?.project], [9, "large", null]);
+      const message = () => ledger.getMessage(asMessageId("msg_1"));
+      assert.deepEqual([message()?.state, message()?.attempts, message()?.attemptsBase], ["sent", 5, 0]);
+      assert.equal(ledger.listedBy(lead), null);
+      assert.deepEqual(ledger.check(), []);
+
+      // Phiên thay nó chưa nhận lần gửi nào: tin trở lại hàng chờ và trần đếm lại từ đây, còn số lần đã gửi vẫn nguyên.
+      assert.equal(ledger.renewSession(lead, { from: asHostSessionId("h1"), to: asHostSessionId("h2"), mode: null, definitionHash: null, keepTokenHash: null }), true);
+      assert.deepEqual([message()?.state, message()?.attempts, message()?.attemptsBase, message()?.lastAttemptAt], ["pending", 5, 5, null]);
       assert.deepEqual(ledger.check(), []);
       ledger.close();
     } finally {

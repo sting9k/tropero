@@ -11,7 +11,8 @@ import { SYSTEM_PREFIX, truncateMiddle } from "./messages.ts";
  */
 export function frameTranscript(input: { handle: string; seat: boolean; entries: TranscriptEntry[]; limit: number; entryMaxChars: number; maxChars: number }): string {
   const sender = (entry: TranscriptEntry) =>
-    entry.role !== "user" ? input.handle : entry.text.startsWith(SYSTEM_PREFIX) ? "tropero" : !input.seat ? "owner" : entry.viaAgent ? "another agent" : "user";
+    // Với ghế, tin đi qua một agent khác trên host được xét trước tiền tố: tiền tố thì agent nào cũng viết được.
+    entry.role !== "user" ? input.handle : input.seat && entry.viaAgent ? "another agent" : entry.text.startsWith(SYSTEM_PREFIX) ? "tropero" : input.seat ? "user" : "owner";
   const lines = input.entries.map((entry) =>
     JSON.stringify(entry.role === "tool" ? { from: input.handle, tool: entry.text } : { from: sender(entry), text: truncateMiddle(entry.text.trim(), input.entryMaxChars) }),
   );
@@ -22,8 +23,8 @@ export function frameTranscript(input: { handle: string; seat: boolean; entries:
   const omitted = from > 0 ? ` ${from} older ${from === 1 ? "entry was" : "entries were"} left out to keep this short.` : "";
   const more = input.entries.length >= input.limit ? " Pass a larger limit to see further back." : "";
   const legend = input.seat
-    ? '"user" is the person it works for and "tropero" is the system'
-    : '"owner" is the session that gave it its task and "tropero" is the system';
+    ? '"user" is the person it works for; "tropero" is something tropero delivered, which can carry what agents and other sessions wrote; "another agent" is a message some other agent sent it through the agent host, not the user'
+    : '"owner" is what was sent to it on its owner\'s behalf, that is, by you: its task, your answers and guidance; "tropero" is something tropero delivered';
   const tag = `transcript-${randomBytes(6).toString("hex")}`;
   return [
     `The last ${shown.length} ${shown.length === 1 ? "entry" : "entries"} of ${input.handle}, oldest first.${omitted}${more}`,

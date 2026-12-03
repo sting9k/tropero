@@ -8,6 +8,8 @@ export interface McpHandlerOptions {
   /** Phiên sở hữu token; `null` nếu token lạ hoặc đã thu hồi. */
   resolveToken: (token: string) => SessionId | null;
   surface: ToolSurface;
+  /** Tên các tool vừa trả cho một lần `tools/list` mang token này: thứ duy nhất cho biết một phiên đang có tool nào. */
+  onList?: (token: string, names: string[]) => void;
   version?: string;
   maxBodyBytes?: number;
 }
@@ -49,9 +51,11 @@ export function createMcpHandler(options: McpHandlerOptions): (req: IncomingMess
     }
 
     const server = new Server({ name: "tropero", version: options.version ?? "0.0.0" }, { capabilities: { tools: {} } });
-    server.setRequestHandler(ListToolsRequestSchema, async () => ({
-      tools: options.surface.toolsFor(caller).map((tool) => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema as { type: "object" } })),
-    }));
+    server.setRequestHandler(ListToolsRequestSchema, async () => {
+      const tools = options.surface.toolsFor(caller);
+      options.onList?.(token as string, tools.map((tool) => tool.name));
+      return { tools: tools.map((tool) => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema as { type: "object" } })) };
+    });
     server.setRequestHandler(CallToolRequestSchema, async (request) => {
       const result = await options.surface.call(caller, request.params.name, request.params.arguments ?? {});
       return { content: [{ type: "text" as const, text: result.text }], ...(result.isError ? { isError: true } : {}) };

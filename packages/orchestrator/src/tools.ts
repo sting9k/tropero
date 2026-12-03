@@ -287,14 +287,13 @@ export const AGENT_TOOLS: ToolDefinition[] = [
 ];
 
 const STAFF_PARAM = { type: "string", description: "Name of a session you supervise, for example lead-2." } as const;
-const UNSEEN = "The session is not told that you looked.";
 
 /** Tool giám sát của Manager và Chief (D60): đọc sổ cái trước, transcript sau. */
 export const LIST_STAFF: ToolDefinition = {
   name: "list_staff",
   description:
     "List the sessions you supervise, one line each: what it is, where it works, whether it is in a turn, how many agents it has open, and what is waiting around it. " +
-    `It reads tropero's records only. ${UNSEEN}`,
+    "It reads tropero's records only.",
   inputSchema: { type: "object", additionalProperties: false, properties: {} },
 };
 
@@ -304,7 +303,7 @@ export const INSPECT_STAFF: ToolDefinition = {
     "Show what tropero has on record for one session you supervise: what the user said to it, word for word; its agents with their tasks and states; its latest results, by ref; the tokens used; and what is waiting. " +
     "With `agent`, show one task as it was written: the task text, the acceptance criteria, the constraints and the lane. " +
     "Compare what the user asked for with what is being delegated: that is where a request gets lost. " +
-    `These are tropero's own records, not the session's account of itself. ${UNSEEN}`,
+    "These are tropero's own records, not the session's account of itself.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -317,8 +316,8 @@ export const READ_STAFF_TRANSCRIPT: ToolDefinition = {
   name: "read_staff_transcript",
   description:
     "Read the most recent steps of one session you supervise: what was said to it, what it wrote, and the names of the tools it called, oldest first. " +
-    "Start with inspect_staff: the records are shorter and nothing the session read can have shaped them. Read the transcript when the records do not explain what the session is doing. " +
-    `Long entries are shortened. ${UNSEEN}`,
+    "Start with inspect_staff: the records are shorter, and the user's words in them are copied by tropero rather than retold by the session. Read the transcript when the records do not explain what the session is doing. " +
+    "Long entries are shortened.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -332,17 +331,24 @@ export const STAFF_EVIDENCE: ToolDefinition = {
   ...READ_EVIDENCE,
   description:
     "Read the full text behind a ref that inspect_staff showed you, in pages of lines: an agent's report with its answers to the acceptance criteria, or the user's messages to a session you supervise. Works after the agent that wrote it is gone.",
+  inputSchema: {
+    ...READ_EVIDENCE.inputSchema,
+    properties: {
+      ...EVIDENCE_PARAMS,
+      ref: { type: "string", description: 'A ref exactly as inspect_staff shows it: a result ref such as "result:scout-1#4", or the ref of the user\'s messages to a session you supervise, such as "intent:3".' },
+    },
+  },
 };
 
 const MAIL_TIMING =
-  "a reply, if there is one, arrives later in a [tropero] message. Do not wait for one, and do not send a message only to acknowledge one.";
+  "a reply, if any, arrives later in a [tropero] message and starts a turn of yours. If you cannot go on without it, end your turn and say what you are waiting for; do not check for it in a loop, and do not send a message only to acknowledge one.";
 
 /** Thư hướng lên (D59): tới cấp trên hiện tại của ghế, nên không có tham số người nhận. */
 export const MESSAGE_SUPERVISOR: ToolDefinition = {
   name: "message_supervisor",
   description:
-    "Send a message to the session that supervises you: the Manager of your project, or else the Chief. The answer names who received it. " +
-    "That session can already read what the user asked of you, your agents and their results, so do not report progress. Write what it cannot see there and needs: " +
+    "Send a message to the session that supervises you now: for a Lead, the Manager of its project, or the Chief if the project has none; for a Manager, the Chief. The tool's result names who received it. " +
+    "That session can already read what the user said to you, what you delegated and what came back, so do not report progress. Write what it cannot see there and needs: " +
     "a decision that affects other sessions, work of yours that may collide with theirs, or your answer to a message from it. " +
     `It reads the message at the start of its next turn; ${MAIL_TIMING}`,
   inputSchema: {

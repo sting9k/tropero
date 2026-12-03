@@ -23,6 +23,8 @@ export interface FlushReport {
   resent: MessageId[];
   failed: Array<{ id: MessageId; reason: string }>;
   deferred: Array<{ id: MessageId; reason: string }>;
+  /** Tin gửi một ghế đã chạm trần gửi mà chưa có biên nhận (D67): nó nằm yên, giữ nguyên id và thứ nó mang. */
+  stalled: MessageId[];
 }
 
 type RecipientView = { session: HostSession | null; transcript: TranscriptEntry[] };
@@ -35,8 +37,10 @@ type RecipientView = { session: HostSession | null; transcript: TranscriptEntry[
  * 2. Mỗi lần gửi dùng id mới phía host: `msg_1.1`, `msg_1.2`… Sau restart, id cũ bị host bỏ qua.
  * 3. Chỉ gửi lại khi người nhận không còn chạy lượt nào và đã hết thời gian ân hạn.
  *    Ân hạn gấp đôi sau mỗi lần gửi, tối đa 10 phút, để một người nhận hỏng không bị dội tin liên tục.
- * 4. Số lần gửi có trần (D62): gửi đủ `maxDeliveries` lần mà không lần nào có biên nhận thì tin hỏng.
+ * 4. Số lần gửi có trần (D62): gửi đủ `maxDeliveries` lần mà không lần nào có biên nhận thì tropero thôi gửi.
  *    Lần chưa rời tiến trình (mất kết nối), lúc chờ sau một lượt và lúc bị giữ không tính.
+ *    Người nhận là agent thì tin hỏng. Là ghế thì tin nằm yên (D67): ghế đọc muộn vẫn được nhận ra bằng đúng dấu của tin đó,
+ *    và trần đếm lại từ `attemptsBase` khi ghế chạy xong một lượt hoặc đổi phiên host.
  */
 const MAX_RESEND_GRACE_MS = 10 * 60_000;
 
@@ -94,7 +98,7 @@ export class Outbox {
 
   /** Xác nhận tin đã có biên nhận, gửi lại tin đã mất. Chỉ tin `queue` được tự gửi lại. */
   async flush(recipientId?: SessionId): Promise<FlushReport> {
-    const report: FlushReport = { confirmed: [], resent: [], failed: [], deferred: [] };
+    const report: FlushReport = { confirmed: [], resent: [], failed: [], deferred: [], stalled: [] };
     const views = new Map<SessionId, RecipientView | Error>();
 
     for (const message of this.ledger.unconfirmedMessages(recipientId)) {
@@ -140,6 +144,8 @@ export class Outbox {
         continue;
       }
 
+      // Số lần gửi tính vào trần và ân hạn: kể từ lúc người nhận sống lại hoặc đổi phiên host.
+      const tries = message.attempts - message.attemptsBase;
       if (message.attempts > 0) {
         if (message.behavior !== "queue") {
           // Không gửi lại: một interrupt lặp lại sẽ huỷ luôn lượt mới. Nhưng host cần một quãng để ghi tin vào transcript.
@@ -156,8 +162,8 @@ export class Outbox {
           continue;
         }
         // Lần gửi lỗi sau khi đã rời tiến trình cũng chờ hết ân hạn: tin có thể đã tới, và host đang lỗi không bị dội liên tục.
-        const grace = Math.min(this.resendGraceMs * 2 ** Math.max(0, message.attempts - 1), MAX_RESEND_GRACE_MS);
-        if (this.clock.now() - (message.lastAttemptAt ?? 0) < grace) {
+        const grace = Math.min(this.resendGraceMs * 2 ** Math.max(0, tries - 1), MAX_RESEND_GRACE_MS);
+        if (tries > 0 && this.clock.now() - (message.lastAttemptAt ?? 0) < grace) {
           report.deferred.push({ id: message.id, reason: sent ? "sent recently; still within the resend grace period" : `the last delivery failed (${message.lastError ?? "unknown error"}); waiting before the next one` });
           continue;
         }
@@ -180,8 +186,9 @@ export class Outbox {
         }
       }
 
-      if (message.attempts >= this.maxDeliveries) {
-        this.fail(message, `no receipt after ${message.attempts} deliveries`, report);
+      if (tries >= this.maxDeliveries) {
+        if (session.role === "agent") this.fail(message, `no receipt after ${tries} deliveries`, report);
+        else report.stalled.push(message.id);
         continue;
       }
       const outcome = await this.attempt(message);

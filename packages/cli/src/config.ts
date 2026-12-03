@@ -72,8 +72,8 @@ const LIMITS: LimitRow[] = [
   ["retireContextTokens", "retireContextTokens", "integer", "Context size above which an agent's session cannot be continued, and at which you are advised to renew a Lead", null, 1],
   ["compactionMinTokens", "compactionMinTokens", "integer", "Smallest context whose halving counts as a compaction", null, 1],
   ["renewNoteWaitSeconds", "renewNoteWaitMs", "seconds", 'How long "tropero renew" waits for the earlier session to write its handoff note'],
-  ["deliveryMaxAttempts", "deliveryMaxAttempts", "integer", "Times one message is sent to a session that shows no sign of having received it, before that session counts as unreachable", null, 1],
-  ["mailMaxChars", "mailMaxChars", "integer", "Characters of one message between a Lead, a Manager and the Chief", null, 1],
+  ["deliveryMaxAttempts", "deliveryMaxAttempts", "integer", "Times tropero sends one update to a session without any sign it was read. After that an agent's task ends as failed (undeliverable), and a Lead, Manager or Chief is put in your inbox to renew", null, 1],
+  ["mailMaxChars", "mailMaxChars", "integer", "Most characters in one message from a Lead, Manager or Chief to another", null, 1],
   ["mailMaxWaiting", "mailMaxWaiting", "integer", "Messages from one session that may wait unread for another; the next one is refused", null, 1],
   ["mailPerHour", "mailPerHour", "integer", "Messages one session may send to other sessions in an hour", null, 1],
   // Dưới một phút thì bước cộng dồn có thể ngắn hơn chu kỳ quét, và trần thời gian sẽ đếm thiếu.
@@ -99,7 +99,7 @@ export const SETTINGS: Setting[] = [
     kind: "integer",
     fallback: 90,
     min: 0,
-    describe: "Days the text of a finished task, its report, its questions and notes, and of messages between sessions is kept; after that only the record stays. 0 keeps the text for good",
+    describe: "Days tropero keeps the text of finished work: each task and its report, questions and notes, messages between sessions, and older records of what you said. After that only the outline stays: who gave what to whom, when, the criteria and the status. 0 keeps the text for good",
   },
   { key: "peers.enabled", kind: "boolean", fallback: false, describe: "Let Leads write to other Leads, and Managers to other Managers, with list_peers and message_peer" },
   {

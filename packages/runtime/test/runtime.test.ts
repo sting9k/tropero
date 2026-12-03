@@ -502,9 +502,10 @@ describe("a queued message that no delivery ever gets a receipt for", () => {
     const { host, ledger, runtime, deps, spec } = await setup({}, { clock, resendGraceMs: 1_000 });
     runtime.outbox.capDeliveries(3);
     const lead = await createTrackedSession(deps, spec, { role: "lead" });
+    const agent = await createTrackedSession(deps, { ...spec, parentId: lead.hostSessionId }, { role: "agent", ownerId: lead.id, definition: "scout" });
     // Host nhận tin rồi làm rơi: phiên vẫn rảnh, và không lượt nào đọc tin.
     host.deliver = async () => ({ accepted: true });
-    const id = await runtime.outbox.send({ recipientId: lead.id, kind: "result", body: reply("LOST"), behavior: "queue" });
+    const id = await runtime.outbox.send({ recipientId: agent.id, kind: "result", body: reply("LOST"), behavior: "queue" });
 
     now += 1_001;
     assert.deepEqual((await runtime.outbox.flush()).resent, [id]);
@@ -517,6 +518,47 @@ describe("a queued message that no delivery ever gets a receipt for", () => {
     assert.deepEqual([ledger.getMessage(id)?.state, ledger.getMessage(id)?.attempts], ["failed", 3]);
     assert.deepEqual((await runtime.outbox.flush()).resent, [], "a failed message is not sent again");
   });
+
+  it("is kept when it is for a Lead: tropero stops sending it, recognises it if a later turn read it after all, and sends it on once the Lead is allowed more deliveries", async () => {
+    let now = 1_000_000;
+    const clock: Clock = { now: () => now };
+    const { host, ledger, runtime, deps, spec } = await setup({}, { clock, resendGraceMs: 1_000 });
+    runtime.outbox.capDeliveries(2);
+    const lead = await createTrackedSession(deps, spec, { role: "lead" });
+    // Host nhận từng bản nhưng phiên chưa đọc bản nào: chúng nằm trong hàng đợi của host.
+    const deliver = host.deliver.bind(host);
+    const queued: Array<() => Promise<unknown>> = [];
+    const sentAs: string[] = [];
+    host.deliver = async (to, delivery) => {
+      sentAs.push(delivery.messageId);
+      queued.push(() => deliver(to, delivery));
+      return { accepted: true };
+    };
+    const late = await runtime.outbox.send({ recipientId: lead.id, kind: "result", body: reply("LATE"), behavior: "queue" });
+    now += 1_001;
+    assert.deepEqual((await runtime.outbox.flush()).resent, [late]);
+    now += 2_001;
+    assert.deepEqual((await runtime.outbox.flush()).stalled, [late]);
+    assert.deepEqual([ledger.getMessage(late)?.state, ledger.getMessage(late)?.attempts], ["sent", 2], "the message keeps its id and is not failed");
+    now += 60_000;
+    assert.deepEqual((await runtime.outbox.flush()).resent, [], "and it is not sent a third time");
+
+    // Phiên đọc muộn: một lượt xử lý bản đã xếp hàng. Tin được nhận ra bằng chính dấu của nó.
+    await (queued[0] as () => Promise<unknown>)();
+    await host.waitForTurn(lead.hostSessionId, 2_000);
+    assert.deepEqual((await runtime.outbox.flush()).confirmed, [late]);
+
+    // Tin thứ hai không bao giờ được đọc: nằm yên ở trần, rồi đi tiếp khi ghế được đếm lại, với id phía host chưa từng dùng.
+    const lost = await runtime.outbox.send({ recipientId: lead.id, kind: "result", body: reply("LOST"), behavior: "queue" });
+    now += 1_001;
+    await runtime.outbox.flush();
+    now += 2_001;
+    assert.deepEqual((await runtime.outbox.flush()).stalled, [lost]);
+    ledger.regrantDeliveries(lead.id);
+    assert.deepEqual((await runtime.outbox.flush()).resent, [lost]);
+    assert.deepEqual(sentAs.filter((id) => id.startsWith(lost)), [`${lost}.1`, `${lost}.2`, `${lost}.3`]);
+    assert.deepEqual((await runtime.outbox.flush()).stalled, [], "the new deliveries have their own grace period");
+  });
 });
 
 describe("a delivery that fails after it may have reached the host", () => {
@@ -526,12 +568,13 @@ describe("a delivery that fails after it may have reached the host", () => {
     const { host, runtime, deps, spec } = await setup({}, { clock, resendGraceMs: 1_000 });
     runtime.outbox.capDeliveries(2);
     const lead = await createTrackedSession(deps, spec, { role: "lead" });
+    const agent = await createTrackedSession(deps, { ...spec, parentId: lead.hostSessionId }, { role: "agent", ownerId: lead.id, definition: "scout" });
     let calls = 0;
     host.deliver = async () => {
       calls++;
       throw new TroperoError({ category: "host_unavailable", operation: "host.deliver", message: "The host answered too late." });
     };
-    const id = await runtime.outbox.send({ recipientId: lead.id, kind: "result", body: reply("LATE"), behavior: "queue" });
+    const id = await runtime.outbox.send({ recipientId: agent.id, kind: "result", body: reply("LATE"), behavior: "queue" });
 
     assert.deepEqual((await runtime.outbox.flush()).deferred, [{ id, reason: "the last delivery failed (The host answered too late.); waiting before the next one" }]);
     assert.equal(calls, 1, "a failing host is not asked again at once");

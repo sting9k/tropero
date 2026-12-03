@@ -503,4 +503,11 @@ export const MIGRATIONS: readonly string[] = [
     PRIMARY KEY (session_id, generation)
   ) STRICT;
   `,
+  // 16: danh sách tool một phiên đã lấy (D66), và mốc đếm lại trần gửi (D67).
+  `
+  -- Tên các tool cổng MCP đã trả cho lần hỏi gần nhất mang token này, dạng mảng JSON. NULL: chưa hỏi lần nào, hoặc chưa được ghi.
+  ALTER TABLE tokens ADD COLUMN listed TEXT;
+  -- Số lần gửi đã có lúc người nhận sống lại hoặc đổi phiên host: trần và ân hạn tính trên attempts - attempts_base.
+  ALTER TABLE outbox ADD COLUMN attempts_base INTEGER NOT NULL DEFAULT 0;
+  `,
 ];

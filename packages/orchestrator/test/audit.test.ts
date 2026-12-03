@@ -58,7 +58,7 @@ describe("tropero audit", () => {
         "Acceptance:\n- A1: Every endpoint is renamed.\n- A2: The tests pass.",
         "Constraints:\n- Do not touch billing.",
         "Files it may change: src/api.",
-        "The user's words that went with it: intent:1.",
+        "The user's words tropero passed down with it: intent:1. They go with every task; they do not show who asked for this one.",
         "",
         "Sent to builder-1 during the task:",
         "- <time> steer: received by builder-1 at <time>, after 1 delivery",
@@ -86,7 +86,7 @@ describe("tropero audit", () => {
         // Ràng buộc của lời giao phía trên đi xuống theo từng tầng.
         "Constraints:\n- Do not touch billing.",
         "It was given no files to change.",
-        "The user's words that went with it: intent:1.",
+        "The user's words tropero passed down with it: intent:1. They go with every task; they do not show who asked for this one.",
         "",
         "Sent to scout-1 during the task:",
         "- <time> answer: received by scout-1 at <time>, after 1 delivery",
@@ -169,5 +169,32 @@ describe("tropero audit", () => {
     for (const [subject, message] of [["result:scout-1#9", 'No result is called "result:scout-1#9".'], ["nobody-1", 'No session is called "nobody-1".']] as const) {
       assert.throws(() => w.orchestrator.auditOf(subject), (error) => isTroperoError(error) && error.message === message);
     }
+  });
+
+  it("of a task shows the messages its giver had read from other sessions since the user's words last changed, and says tropero cannot tell whether one of them led to the task", async () => {
+    const w = await world({}, TOOLS);
+    const manager = await w.orchestrator.openSeat({ role: "manager", provider: "fake/model", cwd: "/tmp" });
+    await w.say("Rename the endpoints.");
+    await w.delegate("scout", "First", busy("A", 3_000));
+    // Người nói thêm, rồi Manager viết cho Lead; hai việc sau đó đều mang cùng một bản lời của người.
+    await w.say("Also update the docs.");
+    await w.ok(manager, "message_staff", { staff: "lead-1", message: "lead-2 is changing the same API: freeze the route names." });
+    await until(() => w.ledger.unreceivedMail(w.lead.id).length === 0, "the lead to read the message");
+    await w.host.waitForTurn(w.lead.hostSessionId, 2_000);
+    await w.delegate("scout", "Second", busy("B", 3_000));
+    await w.delegate("scout", "Third", busy("C", 3_000));
+
+    const heard = (agent: string) => w.orchestrator.auditOf(agent).heard.map((mail) => [mail.from, mail.text]);
+    assert.deepEqual(heard("scout-1"), [], "the first task was given before any message was read");
+    assert.deepEqual([heard("scout-2"), heard("scout-3")], [[["manager-1", "lead-2 is changing the same API: freeze the route names."]], [["manager-1", "lead-2 is changing the same API: freeze the route names."]]]);
+
+    const printed = steady(renderAudit(w.orchestrator.auditOf("scout-3"))).split("\n\n# ");
+    assert.equal(
+      printed[3],
+      "Messages lead-1 had read from other sessions before it gave this task\nThe latest one, newest first. tropero does not know whether any of them led to the task.\n- read <time>, from manager-1:\n  lead-2 is changing the same API: freeze the route names.",
+    );
+    assert.match(printed[4] ?? "", /^Step 1: lead-1 gave scout-3 the task "Third"\n/);
+    assert.match(printed[4] ?? "", /\nThe user's words tropero passed down with it: intent:2\. They go with every task; they do not show who asked for this one\.\n/);
+    assert.doesNotMatch(renderAudit(w.orchestrator.auditOf("scout-1")), /had read from other sessions/);
   });
 });
