@@ -29,6 +29,8 @@ The mode is the set of tools the session is created with, not an instruction it 
 
 Talk to the Lead in the Paseo app. Results, questions and notes from its agents come back to it as messages that start with `[tropero]`.
 
+Each Lead, Manager and Chief has one workspace in the Paseo app, named after it and its project, for example `lead-1 · shop`. `tropero renew` opens the fresh session in that same workspace. When the session is closed the workspace is renamed `lead-1 (closed)` and left where it is; archive it in the app when you no longer want to see it.
+
 Other commands, each described below: `status`, `stats` and `intent` show what a tree is doing, `call` and `stop` let you step in, `inbox` lists what is waiting for you, `answer` answers an agent's question yourself, `budget` shows or raises the token limit of a tree, `renew` gives a Lead a fresh session, `manager` and `chief` open supervising sessions, `approve` and `deny` decide what tropero will not do without you, `close` retires a session, `audit` traces one piece of work through tropero's records, `config` shows and changes settings, `room` shows the rooms. `definitions` lists the agents a Lead can delegate to, and `trust` lets a project add its own and lets its gates run.
 
 Every agent tropero starts runs unattended: it never asks for permission, it gets only the tool groups its definition allows, and on Claude Code it loads no MCP servers other than tropero's own.

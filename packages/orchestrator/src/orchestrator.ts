@@ -16,7 +16,7 @@ import {
   type ToolResult,
   type ToolSurface,
 } from "@tropero/core";
-import { projectKey, type AgentDefinition } from "@tropero/definitions";
+import { projectKey, projectName, type AgentDefinition } from "@tropero/definitions";
 import { finalMessage, wasProcessed, type AgentCapability, type HostAdapter, type HostEvent, type HostSession, type TranscriptEntry, type TurnOutcome } from "@tropero/host";
 import {
   isSeat,
@@ -176,6 +176,11 @@ function projectOf(cwd: string): string {
   }
 }
 
+/** Tên workspace của một ghế trong app của host (D99). Ví dụ `manager-1 · shop`; ghế đã đóng: `manager-1 (closed)`. */
+function workspaceTitle(seat: SessionRow): string {
+  return seat.closedAt === null ? `${seat.handle} · ${projectName(seat.project ?? seat.cwd)}` : `${seat.handle} (closed)`;
+}
+
 const ORCHESTRATE_CAPABILITIES: readonly AgentCapability[] = ["read", "search", "skills"];
 /** Chế độ của một ghế khi người không chọn. Ghế giám sát chỉ có `orchestrate` (D56). */
 const DEFAULT_MODE: Record<SeatRole, LeadMode> = { lead: "flexible", manager: "orchestrate", chief: "orchestrate" };
@@ -262,6 +267,8 @@ export class Orchestrator implements ToolSurface {
 
   /** Phiên gốc đang được đổi phiên host: mỗi phiên một lần đổi tại một thời điểm. */
   private readonly renewing = new Set<SessionId>();
+  /** Một lượt đặt tên workspace đang chạy: lượt thứ hai không chen vào. */
+  private naming = false;
   /** Phiên đã được cấp token nhưng chưa có bản ghi trong sổ cái. */
   private readonly starting = new Map<SessionId, Starting>();
   /** Dấu tiến triển gần nhất của từng agent đang chạy, và kích thước context lần đo trước. Mất khi khởi động lại: đồng hồ đứng lâu tính lại từ đầu. */
@@ -495,7 +502,7 @@ export class Orchestrator implements ToolSurface {
   }
 
   /** Tạo phiên host của một ghế đã qua mọi phép kiểm. `kind: "managed"`: ghế Lead của một phân công (D69). */
-  private launchSeat(input: {
+  private async launchSeat(input: {
     role: SeatRole;
     provider: string;
     cwd: string;
@@ -509,7 +516,7 @@ export class Orchestrator implements ToolSurface {
     onCommit?: (row: SessionRow) => void;
   }): Promise<SessionRow> {
     const id = newSessionId();
-    return this.launch(
+    const seat = await this.launch(
       id,
       { provider: input.provider, cwd: input.cwd, title: input.title ?? input.handle, ...input.setup.spec, ...(input.prompt !== undefined ? { prompt: input.prompt } : {}) },
       {
@@ -521,9 +528,41 @@ export class Orchestrator implements ToolSurface {
         recovery: input.recovery ?? "adopt",
         definitionHash: input.setup.definitionHash,
         ...(input.kind ? { kind: input.kind } : {}),
-        ...(input.onCommit ? { onCommit: input.onCommit } : {}),
+        onCommit: (row, live) => {
+          input.onCommit?.(row);
+          this.ledger.noteWorkspace(row.id, live.workspaceId);
+        },
       },
     );
+    await this.guarded(() => this.nameWorkspaces());
+    return seat;
+  }
+
+  /**
+   * Đặt tên các workspace mà tropero còn nợ (D99): của ghế vừa mở, vừa sang workspace khác, hoặc vừa đóng. Người tìm một ghế trong
+   * app của host bằng tên này. Ghế chưa có dòng nào (mở trước khi có bảng, hoặc được nhận về sau một lần chết giữa chừng) thì
+   * workspace của nó được hỏi từ host ở đây. Host không trả lời thì món nợ ở lại cho vòng sau; workspace không còn thì hết nợ.
+   */
+  private async nameWorkspaces(): Promise<void> {
+    if (this.naming) return;
+    this.naming = true;
+    try {
+      for (const seat of this.ledger.seatsWithoutWorkspace()) {
+        const live = await this.host.getSession(seat.hostSessionId);
+        this.ledger.noteWorkspace(seat.id, live?.workspaceId ?? null);
+      }
+      for (const { seat, workspaceId } of this.ledger.workspacesOwed()) {
+        try {
+          await this.host.renameWorkspace(workspaceId, workspaceTitle(seat));
+        } catch (error) {
+          if (!isTroperoError(error) || error.category !== "target_not_found") throw error;
+        }
+        // Ghế đóng trong lúc chờ host thì cái tên vừa đặt đã cũ: món nợ ở lại cho vòng sau.
+        if ((this.ledger.getSession(seat.id)?.closedAt === null) === (seat.closedAt === null)) this.ledger.settleWorkspace(seat.id, workspaceId);
+      }
+    } finally {
+      this.naming = false;
+    }
   }
 
   /**
@@ -642,14 +681,28 @@ export class Orchestrator implements ToolSurface {
       });
       // Agent đang được tạo dưới phiên host cũ phải có mặt trên host trước khi phiên đó bị dừng, để được cắt ra kịp (D54).
       while ([...this.starting.values()].some((entry) => entry.ownerId === root.id)) await sleep(20);
-      const token = this.hasTools(root.provider) ? this.ledger.issueToken(root.id) : null;
-      const spec = await this.withDefaults({ provider: root.provider, cwd: root.cwd, title: last?.title ?? handle, ...setup.spec, prompt }, token);
-      const renewed = await renewTrackedSession({ host: this.host, ledger: this.ledger }, root, spec, {
-        mode: setup.mode,
-        definitionHash: setup.definitionHash,
-        tokenHash: token ? this.ledger.tokenHash(token) : null,
-        onMove: () => this.intents.seal(root.id),
+      // Mỗi lần thử một token riêng: lần thử hỏng thu hồi token của nó.
+      const renew = async (workspaceId: string | null) => {
+        const token = this.hasTools(root.provider) ? this.ledger.issueToken(root.id) : null;
+        const spec = await this.withDefaults({ provider: root.provider, cwd: root.cwd, title: last?.title ?? handle, ...setup.spec, prompt, ...(workspaceId !== null ? { workspaceId } : {}) }, token);
+        return renewTrackedSession({ host: this.host, ledger: this.ledger }, root, spec, {
+          mode: setup.mode,
+          definitionHash: setup.definitionHash,
+          tokenHash: token ? this.ledger.tokenHash(token) : null,
+          onMove: (live) => {
+            this.intents.seal(root.id);
+            this.ledger.noteWorkspace(root.id, live.workspaceId);
+          },
+        });
+      };
+      // Phiên mới mở trong chính workspace của ghế (D99): một ghế là một dòng trong app của host, đổi phiên bao nhiêu lần cũng vậy.
+      // Người đã archive workspace đó thì host mở một workspace mới, và nó được đặt tên như lúc mở ghế.
+      const workspaceId = this.ledger.workspaceOf(root.id) ?? last?.workspaceId ?? null;
+      const renewed = await renew(workspaceId).catch((error: unknown) => {
+        if (workspaceId === null || !isTroperoError(error) || error.category !== "target_not_found") throw error;
+        return renew(null);
       });
+      await this.guarded(() => this.nameWorkspaces());
       // Mọi thứ trong bộ nhớ về phiên này là của phiên host cũ.
       this.forget(root.id);
       return {
@@ -2107,6 +2160,7 @@ export class Orchestrator implements ToolSurface {
     if (full) await this.guarded(() => this.budgets.hold());
     // Ngày có thể vừa đổi: cửa nhận việc mở lại và các ghế từng bị từ chối được báo (D107).
     if (full) await this.guarded(async () => this.day.sync());
+    if (full) await this.guarded(() => this.nameWorkspaces());
     for (const request of this.ledger.openRequests()) {
       if (!full && !targets.has(request.targetId)) continue;
       await this.guarded(() => this.settle(request));

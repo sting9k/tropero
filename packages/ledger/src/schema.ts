@@ -756,4 +756,15 @@ export const MIGRATIONS: readonly string[] = [
     day        TEXT NOT NULL
   ) STRICT;
   `,
+  // 23: workspace của host mà mỗi ghế đang ở (D99).
+  `
+  -- Một dòng cho mỗi ghế mà tropero đã hỏi được workspace. workspace_id NULL: host không có workspace nào cho nó.
+  CREATE TABLE seat_workspaces (
+    session_id   TEXT PRIMARY KEY REFERENCES sessions(id),
+    workspace_id TEXT,
+    -- 1: tropero còn nợ workspace này một lần đặt tên (ghế vừa mở, vừa sang workspace khác, hoặc vừa đóng).
+    owes         INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
+  CREATE INDEX seat_workspaces_owed ON seat_workspaces(session_id) WHERE owes = 1;
+  `,
 ];

@@ -88,6 +88,26 @@ describe("supervising sessions, on a real Paseo daemon", { skip: skip || (superv
     assert.deepEqual(codes.map((code) => written.filter((text) => text === code).length), codes.map(() => 1), written.join(" | "));
   });
 
+  it("a seat's workspace in the Paseo app carries the seat's name, is the same one after the seat is renewed, and reads as closed once the seat is closed", async () => {
+    const titleOf = async (workspaceId: string) => (await h.host.listWorkspaces()).find((workspace) => workspace.id === workspaceId)?.title;
+    for (const provider of providers) {
+      const lead = await h.openPassiveLead({ provider });
+      const workspace = (await h.host.getSession(lead.id))?.workspaceId as string;
+      // Paseo tự đặt tên workspace theo prompt sau lượt đầu: tên tropero đặt phải còn sau lượt đó.
+      assert.equal(await titleOf(workspace), `${lead.handle} · repo`);
+
+      const renewed = await h.cli("renew", lead.handle, "--no-note");
+      assert.equal(renewed.code, 0, renewed.err);
+      const fresh = h.track(freshOf(renewed.out));
+      await h.host.waitForTurn(fresh, 180_000);
+      assert.equal((await h.host.getSession(fresh))?.workspaceId, workspace, `${family(provider)}: the fresh session is in the seat's workspace`);
+      assert.equal(await titleOf(workspace), `${lead.handle} · repo`);
+
+      assert.equal((await h.cli("close", lead.handle)).code, 0);
+      await until(async () => (await titleOf(workspace)) === `${lead.handle} (closed)`, `the workspace of ${lead.handle} to read as closed`, 60_000);
+    }
+  });
+
   it("a Manager reads what the user told a Lead, and the Lead's own conversation, without anything arriving in the Lead's session", async () => {
     const code = `CODE-${nonce()}`;
     const there = h.newProject("watched");

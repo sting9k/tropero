@@ -38,6 +38,12 @@ export function projectKey(cwd: string): string {
   return keyOf(locateProject(cwd));
 }
 
+/** Tên người đọc của một dự án, từ khoá của nó. Ví dụ `/work/shop/.git` → `shop`; `/work/notes` → `notes`. */
+export function projectName(key: string): string {
+  const base = path.basename(key);
+  return base === ".git" ? path.basename(path.dirname(key)) : base;
+}
+
 export function keyOf(project: ProjectLocation): string {
   return project.gitCommonDir ?? project.root;
 }

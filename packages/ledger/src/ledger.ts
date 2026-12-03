@@ -800,6 +800,8 @@ export class Ledger {
     this.transaction(() => {
       this.run("UPDATE sessions SET closed_at = COALESCE(closed_at, ?) WHERE id = ?", this.clock.now(), id);
       this.revokeTokens(id);
+      // Workspace của một ghế vừa đóng phải được đổi tên (D99).
+      this.run("UPDATE seat_workspaces SET owes = 1 WHERE session_id = ? AND workspace_id IS NOT NULL", id);
     });
   }
 
@@ -1964,6 +1966,43 @@ export class Ledger {
     const rows = this.all("SELECT session_id, day FROM budget_refusals ORDER BY rowid").map((row) => ({ sessionId: asSessionId(row.session_id as string), day: row.day as string }));
     if (rows.length > 0) this.run("DELETE FROM budget_refusals");
     return rows;
+  }
+
+  // --- Workspace của ghế (D99) ---
+
+  /** Ghi workspace mà phiên host hiện tại của một ghế đang ở; `null`: host không có. Workspace mới thì còn nợ một lần đặt tên. */
+  noteWorkspace(sessionId: SessionId, workspaceId: string | null): void {
+    this.run(
+      "INSERT INTO seat_workspaces (session_id, workspace_id, owes) VALUES (?, ?, ?) " +
+        "ON CONFLICT(session_id) DO UPDATE SET owes = CASE WHEN workspace_id IS excluded.workspace_id THEN owes ELSE excluded.owes END, workspace_id = excluded.workspace_id",
+      sessionId,
+      workspaceId,
+      workspaceId === null ? 0 : 1,
+    );
+  }
+
+  workspaceOf(sessionId: SessionId): string | null {
+    return (this.get("SELECT workspace_id FROM seat_workspaces WHERE session_id = ?", sessionId)?.workspace_id as string | null | undefined) ?? null;
+  }
+
+  /** Các ghế, đang mở hay đã đóng, có workspace còn nợ một lần đặt tên. */
+  workspacesOwed(): Array<{ seat: SessionRow; workspaceId: string }> {
+    return this.all(
+      `SELECT ${SESSION_COLUMNS}, (SELECT workspace_id FROM seat_workspaces WHERE session_id = sessions.id) AS workspace_id FROM sessions ` +
+        "WHERE id IN (SELECT session_id FROM seat_workspaces WHERE owes = 1) ORDER BY created_at, rowid",
+    ).map((row) => ({ seat: toSession(row), workspaceId: row.workspace_id as string }));
+  }
+
+  /** Workspace đã mang đúng tên, hoặc không còn để đặt tên. Không làm gì nếu ghế đã sang workspace khác. */
+  settleWorkspace(sessionId: SessionId, workspaceId: string): void {
+    this.run("UPDATE seat_workspaces SET owes = 0 WHERE session_id = ? AND workspace_id = ?", sessionId, workspaceId);
+  }
+
+  /** Các ghế đang mở mà tropero chưa hỏi workspace: ghế mở trước bản 23, hoặc được nhận về sau một lần chết giữa chừng. */
+  seatsWithoutWorkspace(): SessionRow[] {
+    return this.all(
+      `SELECT ${SESSION_COLUMNS} FROM sessions WHERE role != 'agent' AND closed_at IS NULL AND id NOT IN (SELECT session_id FROM seat_workspaces) ORDER BY created_at, rowid`,
+    ).map(toSession);
   }
 
   // --- Câu hỏi của một ghế gửi người (D104) ---

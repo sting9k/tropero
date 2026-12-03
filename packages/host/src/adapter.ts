@@ -64,6 +64,23 @@ export interface SessionSpec {
   providerSettings?: Record<string, unknown>;
   /** Có thì phiên chạy lượt đầu ngay khi được tạo. */
   prompt?: string;
+  /**
+   * Tạo phiên gốc này trong một workspace đã có của host, thay vì để host mở một workspace mới cho nó (D99). Không đi cùng `parentId`.
+   * Workspace không còn dùng được (không tồn tại, hoặc đã bị archive) thì tạo phiên bị từ chối với `target_not_found`.
+   */
+  workspaceId?: string;
+}
+
+/** Một workspace của host: chỗ một phiên gốc và các phiên con cùng thư mục của nó hiện ra với người trong app của host. */
+export interface HostWorkspace {
+  id: string;
+  /** Tên người thấy: tên đã được đặt, hoặc tên host tự suy ra. */
+  title: string;
+  directory: string;
+  /** Ví dụ với Paseo: `directory`, `local_checkout`, `worktree`. */
+  kind: string;
+  /** Dự án của host chứa workspace này. Host gom workspace theo thư mục gốc; `kind` ví dụ với Paseo: `git`, `non_git`. */
+  project: { id: string; name: string; root: string; kind: string };
 }
 
 /**
@@ -189,6 +206,11 @@ export interface HostAdapter {
   getSession(id: HostSessionId): Promise<HostSession | null>;
   /** Các phiên chưa bị dừng hẳn, kể cả phiên do một agent tự tạo ở nền. */
   listSessions(): Promise<HostSession[]>;
+
+  /** Các workspace chưa bị archive. */
+  listWorkspaces(): Promise<HostWorkspace[]>;
+  /** Đặt tên người thấy của một workspace. Workspace không tồn tại thì ném `target_not_found`. */
+  renameWorkspace(id: string, title: string): Promise<void>;
 
   deliver(id: HostSessionId, delivery: Delivery, options?: { timeoutMs?: number }): Promise<DeliveryAck>;
   waitForTurn(id: HostSessionId, timeoutMs: number): Promise<TurnWait>;

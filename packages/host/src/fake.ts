@@ -1,3 +1,4 @@
+import path from "node:path";
 import { TroperoError, asHostSessionId, sleep, type HostSessionId } from "@tropero/core";
 import type {
   Delivery,
@@ -7,6 +8,7 @@ import type {
   HostInfo,
   HostModel,
   HostSession,
+  HostWorkspace,
   ProviderCapabilities,
   SessionSpec,
   TranscriptEntry,
@@ -72,6 +74,8 @@ export class FakeHost implements HostAdapter {
   private readonly listeners = new Set<(event: HostEvent) => void>();
   private readonly sessions = new Map<string, FakeSessionState>();
   private readonly specs = new Map<string, SessionSpec>();
+  private readonly workspaces = new Map<string, { title: string; directory: string; archived: boolean }>();
+  private renameFailure: string | null = null;
   private readonly stuck = new Map<string, string>();
 
   constructor(options: FakeHostOptions = {}) {
@@ -145,16 +149,26 @@ export class FakeHost implements HostAdapter {
         message: `Provider ${spec.provider} has no known unattended mode on this host.`,
       });
     }
+    if (spec.workspaceId !== undefined && spec.parentId) {
+      throw new TroperoError({ category: "invalid_request", operation: "host.createSession", message: "A session is created in a given workspace or under a parent, not both." });
+    }
+    if (spec.workspaceId !== undefined && this.workspaces.get(spec.workspaceId)?.archived !== false) {
+      throw new TroperoError({ category: "target_not_found", operation: "host.createSession", message: `Workspace ${spec.workspaceId} has no available directory` });
+    }
     const parent = spec.parentId ? this.state(spec.parentId, "host.createSession") : null;
     const id = asHostSessionId(`fake_${++this.counter}`);
+    // Như Paseo: mỗi phiên gốc một workspace mới, tên là mấy chữ đầu của prompt; phiên con ở thư mục của cha thì chung workspace với cha.
+    const workspaceId = spec.workspaceId ?? (parent && parent.session.cwd === spec.cwd ? parent.session.workspaceId : `ws_auto_${this.counter}`);
+    if (workspaceId !== null && !this.workspaces.has(workspaceId)) {
+      this.workspaces.set(workspaceId, { title: (spec.prompt ?? "").slice(0, 60) || path.basename(spec.cwd), directory: spec.cwd, archived: false });
+    }
     const session: HostSession = {
       id,
       provider: spec.provider,
       cwd: spec.cwd,
       status: "idle",
       parentId: spec.parentId ?? null,
-      // Như Paseo: mỗi phiên gốc một workspace; phiên con ở thư mục của cha thì chung workspace với cha.
-      workspaceId: parent && parent.session.cwd === spec.cwd ? parent.session.workspaceId : `ws_auto_${this.counter}`,
+      workspaceId,
       title: spec.title ?? null,
       labels: { ...(spec.labels ?? {}) },
       archived: false,
@@ -178,6 +192,21 @@ export class FakeHost implements HostAdapter {
   async listSessions(): Promise<HostSession[]> {
     this.requireConnected("host.listSessions");
     return [...this.sessions.values()].filter((s) => !s.session.archived).map((s) => ({ ...s.session }));
+  }
+
+  async listWorkspaces(): Promise<HostWorkspace[]> {
+    this.requireConnected("host.listWorkspaces");
+    return [...this.workspaces]
+      .filter(([, workspace]) => !workspace.archived)
+      .map(([id, { title, directory }]) => ({ id, title, directory, kind: "directory", project: { id: `project:${directory}`, name: path.basename(directory), root: directory, kind: "non_git" } }));
+  }
+
+  async renameWorkspace(id: string, title: string): Promise<void> {
+    this.requireConnected("host.renameWorkspace");
+    if (this.renameFailure !== null) throw new TroperoError({ category: "host_unavailable", operation: "host.renameWorkspace", message: this.renameFailure });
+    const workspace = this.workspaces.get(id);
+    if (!workspace) throw new TroperoError({ category: "target_not_found", operation: "host.renameWorkspace", message: "Workspace not found" });
+    workspace.title = title;
   }
 
   async deliver(id: HostSessionId, delivery: Delivery): Promise<DeliveryAck> {
@@ -328,6 +357,17 @@ export class FakeHost implements HostAdapter {
   failTerminate(id: HostSessionId, reason: string | null): void {
     if (reason === null) this.stuck.delete(id);
     else this.stuck.set(id, reason);
+  }
+
+  /** Người archive một workspace trong app của host: nó rời danh sách, và không phiên nào tạo được trong nó nữa. */
+  archiveWorkspace(id: string): void {
+    const workspace = this.workspaces.get(id);
+    if (workspace) workspace.archived = true;
+  }
+
+  /** Làm cho mọi lần đổi tên workspace thất bại như khi host không trả lời; `null` để bỏ. */
+  failRename(reason: string | null): void {
+    this.renameFailure = reason;
   }
 
   /** Cấu hình đã dùng để tạo phiên; để kiểm thử soi lại. */

@@ -1,5 +1,5 @@
 import { TroperoError, isTroperoError, toTroperoError, type HostSessionId, type OperationId, type SessionId } from "@tropero/core";
-import type { HostAdapter, SessionSpec } from "@tropero/host";
+import type { HostAdapter, HostSession, SessionSpec } from "@tropero/host";
 import type { Ledger, LeadMode, SessionKind, SessionRole, SessionRow } from "@tropero/ledger";
 
 /** Nhãn trên phiên host để tìm lại nó khi tropero chết giữa lúc tạo phiên. */
@@ -31,8 +31,8 @@ export interface TrackedSessionMeta {
    * `adopt` (mặc định) nhận phiên về; `discard` dừng nó, vì người gọi chưa từng được báo thành công.
    */
   recovery?: "adopt" | "discard";
-  /** Chạy trong cùng giao dịch ghi phiên, ví dụ để ghi yêu cầu giao việc. Ném lỗi thì phiên bị dừng. */
-  onCommit?: (row: SessionRow) => void;
+  /** Chạy trong cùng giao dịch ghi phiên, ví dụ để ghi yêu cầu giao việc. Ném lỗi thì phiên bị dừng. `live`: phiên host vừa tạo. */
+  onCommit?: (row: SessionRow, live: HostSession) => void;
 }
 
 /** Ý định ghi trước khi chạm vào host; đủ để dựng lại bản ghi phiên. */
@@ -94,7 +94,7 @@ export async function createTrackedSession(
       return ledger.transaction(() => {
         const row = insertFromIntent(ledger, intent, hostSession.id);
         ledger.recordObservation(row.id, hostSession.status);
-        meta.onCommit?.(row);
+        meta.onCommit?.(row, hostSession);
         ledger.settleOperation(operation.id, "committed", row.id);
         return ledger.getSession(row.id) as SessionRow;
       });
@@ -154,8 +154,8 @@ export async function renewTrackedSession(
   deps: { host: HostAdapter; ledger: Ledger },
   row: SessionRow,
   spec: SessionSpec,
-  /** `onMove`: chạy trong cùng giao dịch chuyển phiên. */
-  meta: Pick<RenewSessionIntent, "mode" | "definitionHash" | "tokenHash"> & { onMove?: () => void },
+  /** `onMove`: chạy trong cùng giao dịch chuyển phiên; `live`: phiên host mới. */
+  meta: Pick<RenewSessionIntent, "mode" | "definitionHash" | "tokenHash"> & { onMove?: (live: HostSession) => void },
 ): Promise<SessionRow> {
   const { host, ledger } = deps;
   const intent: RenewSessionIntent = { host: row.host, sessionId: row.id, from: row.hostSessionId, mode: meta.mode, definitionHash: meta.definitionHash, tokenHash: meta.tokenHash };
@@ -173,7 +173,7 @@ export async function renewTrackedSession(
       const done = ledger.renewSession(row.id, { from: intent.from, to: hostSession.id, mode: intent.mode, definitionHash: intent.definitionHash, keepTokenHash: intent.tokenHash });
       if (done) {
         ledger.recordObservation(row.id, hostSession.status);
-        meta.onMove?.();
+        meta.onMove?.(hostSession);
       }
       return done;
     });

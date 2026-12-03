@@ -15,6 +15,7 @@ import {
   type HostModel,
   type HostSession,
   type HostSessionStatus,
+  type HostWorkspace,
   type ProviderCapabilities,
   type SessionSpec,
   type TranscriptEntry,
@@ -318,6 +319,9 @@ export class PaseoHost implements HostAdapter {
     if (spec.providerSettings && family !== "claude") {
       throw new TroperoError({ category: "host_unsupported", operation, message: `Provider ${spec.provider} takes no per-session settings on this host.` });
     }
+    if (spec.workspaceId !== undefined && spec.parentId) {
+      throw new TroperoError({ category: "invalid_request", operation, message: "A session is created in a given workspace or under a parent, not both." });
+    }
     const modeId = spec.modeId ?? (spec.unattended ? UNATTENDED_MODE[family] : null);
     const options = family === "claude" ? claudeOptions(spec) : null;
     const config = {
@@ -346,9 +350,21 @@ export class PaseoHost implements HostAdapter {
     // đầu tiên của thư mục, chưa chắc là của cha; phiên con lạc workspace thì không bị dừng theo cha.
     const parent = spec.parentId ? await this.getSession(spec.parentId) : null;
     const apart = parent !== null && path.resolve(parent.cwd) !== path.resolve(spec.cwd);
+    const { workspaceId } = spec;
     const agent = await this.guard(
       operation,
-      async () => (apart ? (await client.workspaces.open(spec.cwd)).agents.create(shared) : client.agents.create({ ...shared, cwd: spec.cwd })),
+      async () => {
+        if (workspaceId === undefined) return apart ? (await client.workspaces.open(spec.cwd)).agents.create(shared) : client.agents.create({ ...shared, cwd: spec.cwd });
+        try {
+          return await client.workspaces.ref(workspaceId).agents.create(shared);
+        } catch (error) {
+          // Đo trên 0.18.2: workspace không tồn tại hoặc đã archive thì Paseo trả đúng câu này.
+          if (error instanceof Error && /has no available directory/i.test(error.message)) {
+            throw new TroperoError({ category: "target_not_found", operation, message: `Paseo cannot create an agent in workspace ${workspaceId}: ${error.message}.`, cause: error });
+          }
+          throw error;
+        }
+      },
       undefined,
       this.createTimeoutMs,
     );
@@ -393,6 +409,35 @@ export class PaseoHost implements HostAdapter {
       cursor = next.nextCursor;
     }
     return sessions;
+  }
+
+  async listWorkspaces(): Promise<HostWorkspace[]> {
+    const operation = "host.listWorkspaces";
+    const client = this.requireClient(operation);
+    const workspaces: HostWorkspace[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 50; page++) {
+      const result = await this.guard(operation, () => client.workspaces.list({ page: { limit: 200, ...(cursor ? { cursor } : {}) } }));
+      for (const entry of result.entries) {
+        workspaces.push({
+          id: entry.id,
+          title: entry.title ?? entry.name,
+          directory: entry.workspaceDirectory ?? entry.projectRootPath,
+          kind: entry.workspaceKind,
+          project: { id: entry.projectId, name: entry.projectCustomName ?? entry.projectDisplayName, root: entry.projectRootPath, kind: entry.projectKind },
+        });
+      }
+      const next = result.pageInfo as { hasMore?: boolean; nextCursor?: string | null };
+      if (!next.hasMore || !next.nextCursor) break;
+      cursor = next.nextCursor;
+    }
+    return workspaces;
+  }
+
+  async renameWorkspace(id: string, title: string): Promise<void> {
+    const operation = "host.renameWorkspace";
+    const client = this.requireClient(operation);
+    await this.guard(operation, () => client.workspaces.ref(id).setTitle(title));
   }
 
   async deliver(id: HostSessionId, delivery: Delivery, options: { timeoutMs?: number } = {}): Promise<DeliveryAck> {

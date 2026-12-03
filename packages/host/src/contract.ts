@@ -138,6 +138,41 @@ export function defineHostContract(name: string, setup: () => Promise<ContractHa
       assert.equal(transcript.filter((entry) => entry.role === "user").length, 1, "the parent must not receive any extra message");
     });
 
+    it("creates a root session inside an existing workspace when asked, also after the sessions in it were stopped, and refuses a workspace it cannot use", async () => {
+      const first = await create({ prompt: h.replyPrompt("FIRST") });
+      await h.host.waitForTurn(first.id, h.turnTimeoutMs);
+      const workspaceId = first.workspaceId as string;
+      assert.ok(workspaceId, "a root session has a workspace");
+
+      const second = await create({ workspaceId, prompt: h.replyPrompt("SECOND") });
+      assert.equal((await h.host.waitForTurn(second.id, h.turnTimeoutMs)).status, "idle");
+      const fresh = await h.host.getSession(second.id);
+      assert.deepEqual([fresh?.workspaceId, fresh?.parentId, fresh?.cwd], [workspaceId, null, first.cwd]);
+
+      await h.host.terminate(first.id);
+      await h.host.terminate(second.id);
+      const third = await create({ workspaceId, prompt: h.replyPrompt("THIRD") });
+      assert.equal((await h.host.waitForTurn(third.id, h.turnTimeoutMs)).status, "idle");
+      assert.equal((await h.host.getSession(third.id))?.workspaceId, workspaceId);
+
+      await assert.rejects(create({ workspaceId: "ws_does_not_exist", prompt: h.replyPrompt("NEVER") }), (error: unknown) => isTroperoError(error) && error.category === "target_not_found");
+      await assert.rejects(create({ workspaceId, parentId: third.id }), (error: unknown) => isTroperoError(error) && error.category === "invalid_request");
+    });
+
+    it("renames a workspace and lists it under its new name, with its directory", async () => {
+      const session = await create({ prompt: h.replyPrompt("NAMED") });
+      await h.host.waitForTurn(session.id, h.turnTimeoutMs);
+      const title = `contract · ${nextMessageId()}`;
+      await h.host.renameWorkspace(session.workspaceId as string, title);
+      const listed = (await h.host.listWorkspaces()).filter((workspace) => workspace.id === session.workspaceId);
+      assert.deepEqual(
+        listed.map((workspace) => [workspace.title, workspace.directory]),
+        [[title, session.cwd]],
+      );
+      assert.ok(listed[0]?.project.id && listed[0].project.name && listed[0].project.root && listed[0].kind, "the workspace says which project it belongs to");
+      await assert.rejects(h.host.renameWorkspace("ws_does_not_exist", "Nothing"), (error: unknown) => isTroperoError(error) && error.category === "target_not_found");
+    });
+
     it("runs a child in the directory it was given when its parent works in another one, and keeps the link to the parent", async (t) => {
       if (!h.otherCwd) return t.skip("the harness has no second directory");
       const parent = await create({ prompt: h.replyPrompt("PARENT") });
