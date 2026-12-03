@@ -31,7 +31,7 @@ Talk to the Lead in the Paseo app. Results, questions and notes from its agents 
 
 Each Lead, Manager and Chief has one workspace in the Paseo app, named after it and its project, for example `lead-1 · shop`. `tropero renew` opens the fresh session in that same workspace. When the session is closed the workspace is renamed `lead-1 (closed)` and left where it is; archive it in the app when you no longer want to see it.
 
-Other commands, each described below: `status`, `stats` and `intent` show what a tree is doing, `call` and `stop` let you step in, `inbox` lists what is waiting for you, `answer` answers an agent's question yourself, `budget` shows or raises the token limit of a tree, `renew` gives a Lead a fresh session, `manager` and `chief` open supervising sessions, `approve` and `deny` decide what tropero will not do without you, `close` retires a session, `audit` traces one piece of work through tropero's records, `config` shows and changes settings, `room` shows the rooms. `definitions` lists the agents a Lead can delegate to, `trust` lets a project add its own and lets its gates run, and `prepare` creates or fetches a Git repository.
+Other commands, each described below: `status`, `stats` and `intent` show what a tree is doing, `call` and `stop` let you step in, `halt` and `resume` hold sessions still and let them run again, `inbox` lists what is waiting for you, `answer` answers an agent's question yourself, `budget` shows or raises the token limit of a tree, `renew` gives a Lead a fresh session, `manager` and `chief` open supervising sessions, `approve` and `deny` decide what tropero will not do without you, `close` retires a session, `audit` traces one piece of work through tropero's records, `config` shows and changes settings, `room` shows the rooms. `definitions` lists the agents a Lead can delegate to, `trust` lets a project add its own and lets its gates run, and `prepare` creates or fetches a Git repository.
 
 Every agent tropero starts runs unattended: it never asks for permission, it gets only the tool groups its definition allows, and on Claude Code it loads no MCP servers other than tropero's own.
 
@@ -191,6 +191,32 @@ What a session asks you to approve follows the same rules whatever it asks for. 
 
 `tropero close manager-1` retires a Lead, a Manager or the Chief: its session is stopped, the sessions it supervised are shown with whom they answer to now, and whatever had not reached it is listed. A Lead can be closed only when none of its agents is working. `tropero renew` gives any of them a fresh session, as described above for a Lead.
 
+### Halting sessions, and letting them run again
+
+`tropero stop` ends agents. `tropero halt` holds whole sessions still, and deletes nothing:
+
+```bash
+npm run tropero -- halt manager-1     # that session and every session under it
+npm run tropero -- halt --staff       # every session under the Chief
+npm run tropero -- halt --all         # every session, the Chief included
+npm run tropero -- resume manager-1   # or: resume --all
+```
+
+A halt cancels the turn each of those sessions is in, stops their agents from the innermost outwards, and stops the gate commands running for them. Each stopped agent is recorded as `canceled`, and what it had done is kept as a result. The sessions stay open, and so do their assignments, branches, worktrees and uncommitted files. The command prints one line per session. When the agent host would not stop an agent or cancel a turn, the line says so and the command ends with exit code 1: the sessions are halted all the same, and running the command again stops what was left.
+
+Until you resume it, a halted session shows as `halted` in `tropero status`, and nothing of tropero runs in it:
+
+- Every tool call from it, and from any agent still under it, is refused, read-only tools included. If you type to it in the Paseo app its turn runs, but it can do nothing through tropero.
+- Nothing is sent to it. Messages from other sessions, results and reports are kept, and a session that writes to it is told that the message waits until you resume it.
+- Its submission is not examined, a Manager cannot integrate or end its work, its candidates are not compared, and the worktrees of its finished agents are not removed.
+- It cannot be renewed, and `tropero call` is refused for it. `tropero close` still works.
+
+Only you end a halt; no tool does. `tropero resume manager-1` resumes that session and every halted session under it. Each one reads first that it was halted, when, and which of its agents were stopped, then everything that was kept for it, once. A supervisor that kept running is told when sessions under it are halted, so that it neither waits blindly nor hands their work to another session, and is told again when they run.
+
+The Chief can ask for a halt, and only you can let it happen. Its `stop_hierarchy` tool takes a scope (`target` with one session the Chief supervises, `staff`, or `all`) and a reason, and puts an item in `tropero inbox`. You approve the scope, not the list printed in the item: whatever is in the scope when you approve is halted, a session opened since then included. The Chief cannot resume anything.
+
+A halt outlives a restart of tropero: the sessions stay halted, and a halt that was interrupted is finished when tropero next starts.
+
 ### Work a Manager gives to Leads
 
 In a Git repository a Manager can do more than watch. When you ask it for work, it can divide the work and give each part to a Lead of its own:
@@ -346,6 +372,7 @@ npm run tropero -- config set delegate.candidates 3
 | Chief | `list_environment` | Show every project with its sessions and standing work, what is waiting for you, and today's tokens. You see the same with `tropero status --environment`. |
 | Chief | `start_coordinator` | Open a Manager or a Lead in a project you trusted, for something you asked the Chief for. It opens with your messages to the Chief, unchanged, then the Chief's note on which part is for it. |
 | Chief | `prepare_repository` | Ask you to approve creating a new Git repository at a path, or fetching one there over https or ssh. tropero does it once you approve and tells the Chief the outcome. You do the same with `tropero prepare`. |
+| Chief | `stop_hierarchy` | Ask you to approve halting one session it supervises with everything under it, all of them, or every session. A halted session runs again only when you run `tropero resume`. You do the same with `tropero halt`. |
 | Lead, Manager | `list_peers`, `message_peer` | With `peers.enabled` on: list and write to the other open sessions of the same role. |
 | Agent | `report_result` | File its final report, with the ticket of its assignment. The only way to finish a task. |
 | Agent | `await_owner` | Ask its owner one question. The call returns at once and the agent ends its turn; the answer arrives as a new message, however long it takes. |

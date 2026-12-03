@@ -239,6 +239,13 @@ export class Work {
     this.closing.abort();
   }
 
+  /** Các ghế này vừa bị dừng hoặc bị đóng: lệnh của người đang chạy cho chúng (cổng của một lần nộp, của một nhóm ứng viên) dừng ngay. */
+  release(seats: readonly SessionId[]): void {
+    const set = new Set(seats);
+    this.submissions.release(set);
+    this.contests.release(set);
+  }
+
   /** Số mục trong các bảng trong bộ nhớ, cho số đo nội bộ. */
   get counts(): Record<string, number> {
     const { queues, holds } = this.submissions.counts;
@@ -391,6 +398,9 @@ export class Work {
       }
       const intent = assignment.intentId === null ? null : this.ledger.getIntent(assignment.intentId);
       if (!intent) throw new Error("the record of what the user said is gone from the ledger");
+      // Manager đã giao việc này bị người dừng trong lúc worktree được dựng (D102): không ghế nào mở ra dưới một ghế đang bị dừng.
+      const giver = this.ledger.getSession(assignment.delegatedBy);
+      if (giver && giver.closedAt === null && giver.haltedAt !== null) throw new Error(`the user halted ${giver.handle ?? giver.id} before ${assignment.handle} was opened. Give the work again if it is still wanted`);
       await this.deps.openLead({
         handle: assignment.handle,
         provider: assignment.provider,
@@ -500,6 +510,9 @@ export class Work {
     const agent = worktree.sessionId === null ? null : this.ledger.getSession(worktree.sessionId);
     if (agent) {
       if (agent.closedAt === null) return;
+      // Cây của nó đang bị người dừng (D102): không gì bị gỡ cho tới khi người cho nó chạy lại.
+      const root = this.deps.rootOf(agent.id);
+      if (root && root.closedAt === null && root.haltedAt !== null) return void this.retries.set(worktree.id, { at: this.clock.now() + RETRY_MS, why: `${root.handle ?? root.id} is halted` });
       const ownerId = this.ledger.latestRequestFor(agent.id)?.ownerId ?? null;
       const owner = ownerId === null ? null : this.ledger.getSession(ownerId);
       if (owner && owner.closedAt === null) {
@@ -529,7 +542,7 @@ export class Work {
   async integrate(caller: SessionRow, input: { staff: string; head: string; byUser: boolean }): Promise<Integration> {
     const operation = "tool.integrate_branch";
     const assignment = this.requireWork(caller, input.staff, operation);
-    this.requireOpen(assignment, operation, "integrate");
+    this.requireRunning(this.requireOpen(assignment, operation, "integrate"), operation);
     const landing = await this.submissions.integrate(input.byUser ? "the user" : (caller.handle ?? caller.id), assignment, input);
     return { handle: assignment.handle, title: assignment.title, branch: (this.store.getWorktree(assignment.worktreeId) as WorktreeRow).branch, landing };
   }
@@ -559,6 +572,19 @@ export class Work {
       throw refuse("invalid_request", assignment.state === "failed" ? `The work of ${assignment.handle} never started.` : `The work of ${assignment.handle} has already ended.`, "There is nothing more to do about it.");
     }
     return lead;
+  }
+
+  /** Việc của một Lead mà người đã dừng (D102) không đi tiếp bằng tay một phiên khác: chỉ người cho nó chạy lại. */
+  private requireRunning(lead: SessionRow, operation: string): void {
+    if (lead.haltedAt === null) return;
+    const handle = lead.handle ?? lead.id;
+    throw new TroperoError({
+      category: "invalid_request",
+      operation,
+      message: `The user halted ${handle}: nothing of its work moves until the user resumes it.`,
+      nextAction: `Only the user can resume it. If its work should go on, or should end, tell the user.`,
+      details: { code: "halted" },
+    });
   }
 
   /**
@@ -596,6 +622,7 @@ export class Work {
     const assignment = this.requireWork(caller, input.staff, operation);
     if (assignment.state === "ending") return this.resume(assignment, caller.id);
     const lead = this.requireOpen(assignment, operation, "end");
+    this.requireRunning(lead, operation);
     const working = this.deps.agentsAtWork(lead.id);
     if (working.length > 0) {
       throw new TroperoError({

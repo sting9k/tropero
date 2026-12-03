@@ -137,6 +137,8 @@ export async function runCommand(spec: CommandSpec): Promise<CommandOutcome> {
       kill("SIGKILL");
     };
     spec.signal?.addEventListener("abort", abort, { once: true });
+    // Lệnh dừng tới trong lúc file log được mở: sự kiện đã qua trước khi có ai nghe, nên xét lại cờ ở đây.
+    if (spec.signal?.aborted) abort();
     // Đĩa đầy hay file log bị gỡ giữa chừng: lệnh không còn được ghi lại, nên không chạy tiếp.
     log.on("error", (error) => {
       logFailed ??= error.message;

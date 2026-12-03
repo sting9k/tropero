@@ -81,6 +81,7 @@ import { canonicalPath } from "@tropero/git";
 import { Asks } from "./asks.ts";
 import { PREPARE_KIND, Preparations, describePreparationRequest, planPreparation } from "./prepare.ts";
 import { Requests } from "./requests.ts";
+import { Halts, STOP_KIND, StopRequests, describeStopRequest, scopeOf, type HaltScope, type StopPayload } from "./halts.ts";
 import { DayBudget } from "./day-budget.ts";
 import { Environment, describeEnvironment } from "./environment.ts";
 import { rowOf, toolNames, type Condition } from "./roles.ts";
@@ -95,6 +96,7 @@ import {
   STAFF_EVIDENCE,
   START_COORDINATOR,
   PREPARE_REPOSITORY,
+  STOP_HIERARCHY,
   cleanTitle,
   delegateTool,
   optionalCount,
@@ -129,7 +131,9 @@ import {
   type DayBudgetView,
   type EnvironmentView,
   type Decision,
+  type HaltReport,
   type RenewReport,
+  type ResumeReport,
   type StopReport,
   type SystemEnd,
   type TermsInput,
@@ -258,6 +262,7 @@ export class Orchestrator implements ToolSurface {
   private readonly approvals: Approvals;
   private readonly asks: Asks;
   private readonly requests: Requests;
+  private readonly halts: Halts;
   private readonly day: DayBudget;
   private readonly environment: Environment;
   private readonly calls: HumanCalls;
@@ -403,6 +408,18 @@ export class Orchestrator implements ToolSurface {
       PREPARE_KIND,
       new Preparations({ note: (approval, progress) => this.ledger.work.noteApprovalProgress(approval, progress), trust: (project) => options.trust?.(project), projectOf }),
     );
+    this.halts = new Halts({
+      host: this.host,
+      ledger: this.ledger,
+      clock: this.clock,
+      stopAgents: (seat, detail, operation) => this.stopAgentsOf(seat, detail, operation),
+      stopGates: (seats) => this.work.release(seats.map((seat) => seat.id)),
+      refOf: (result) => this.evidence.refOf(result),
+      touch: (id) => this.touch(id),
+      wake: () => this.schedule(this.debounceMs, true),
+      onError: (error) => options.onError?.(error),
+    });
+    this.requests.register(STOP_KIND, new StopRequests({ halts: this.halts, clock: this.clock }));
     this.audit = new Audit({ ledger: this.ledger, evidence: this.evidence });
     this.supervision = new Supervision({
       host: this.host,
@@ -446,7 +463,7 @@ export class Orchestrator implements ToolSurface {
         }),
       closeLead: (seat, onClose) => this.retireSeat(seat as Seat, "orchestrator.closeSeat", onClose),
       agentsAtWork: (seatId) => this.atWork(seatId),
-      stopAgents: async (seat, detail, operation) => (await this.stopEach(this.agentsOf(seat), detail, operation, true)).map(({ target, report }) => ({ agent: target.handle ?? target.id, report })),
+      stopAgents: (seat, detail, operation) => this.stopAgentsOf(seat, detail, operation),
       // Một lần nộp chưa nói việc đã xong: lời khai được kiểm như của một báo cáo `partial`, nên tiêu chí chưa đạt vẫn nộp được.
       claimProblems: (callerId, acceptance, criteria) => this.reportProblems(callerId, acceptance, { status: "partial", criteria }),
       candidates: Math.min(Math.max(Math.trunc(options.candidates ?? 1), 1), MAX_CANDIDATES),
@@ -501,6 +518,10 @@ export class Orchestrator implements ToolSurface {
       }
       if (this.requests.busy) {
         await this.requests.settled();
+        continue;
+      }
+      if (this.halts.busy) {
+        await this.halts.settled();
         continue;
       }
       if (seen === this.chain && !this.timer) return;
@@ -587,6 +608,53 @@ export class Orchestrator implements ToolSurface {
       const plan = await planPreparation({ directory, clone: input.clone }, { operation, owns: (target) => this.work.owns(target) });
       return { project: null, body: describePreparationRequest(caller.handle ?? caller.id, plan), payload: plan.payload };
     });
+  }
+
+  /**
+   * `stop_hierarchy` (D102): Chief xin người cho tropero dừng một phạm vi. Không gì bị dừng ở đây: lời xin thành một mục chờ duyệt,
+   * và phạm vi được đọc lại lúc người duyệt (D103).
+   */
+  private askToStop(caller: SessionRow, input: { scope: string; staff: string | null; reason: string }): Promise<string> {
+    const operation = `tool.${STOP_HIERARCHY.name}`;
+    const refuse = (message: string, nextAction: string) => new TroperoError({ category: "invalid_request", operation, message, nextAction });
+    const { scope } = input;
+    if (scope !== "target" && scope !== "staff" && scope !== "all") throw refuse(`"scope" must be "target", "staff" or "all"; you passed "${label(scope)}".`, "Call again with one of the three.");
+    if (scope === "target" && input.staff === null) throw refuse('With "scope": "target", "staff" must name the session to halt.', "Take the name from list_staff.");
+    if (scope !== "target" && input.staff !== null) throw refuse(`"staff" goes with "scope": "target" only, and you passed "scope": "${scope}".`, `To halt ${label(input.staff)} alone, pass "scope": "target".`);
+    if (input.reason.length > this.limits.noticeMaxChars) throw refuse(`"reason" has ${input.reason.length} characters, and the limit is ${this.limits.noticeMaxChars}.`, "Say why in a sentence or two.");
+    const target = scope === "target" ? this.supervision.requireStaff(caller, input.staff as string, operation) : null;
+    const payload: StopPayload = { scope, seat: target?.id ?? null, handle: target ? (target.handle ?? target.id) : null, reason: input.reason };
+    return this.requests.ask(caller, { kind: STOP_KIND, tool: STOP_HIERARCHY.name, subject: JSON.stringify([scope, payload.seat]) }, async () => {
+      const seats = this.halts.seatsIn(scopeOf(payload));
+      if (seats.length === 0) throw refuse("You supervise no session right now, so there is nothing to halt.", "list_staff shows who is under you.");
+      if (seats.every((seat) => seat.haltedAt !== null)) throw refuse("Every session in that scope is halted already.", "Nothing runs there until the user resumes it. There is nothing more to ask for.");
+      return { project: null, body: describeStopRequest(caller.handle ?? caller.id, payload, seats.map((seat) => ({ seat, agents: this.atWork(seat.id).length }))), payload };
+    });
+  }
+
+  /**
+   * `tropero halt` (D102): người dừng một ghế cùng mọi ghế dưới nó, mọi ghế dưới Chief, hoặc mọi ghế. Làm ngay, không qua mục duyệt:
+   * chính người vừa ra lệnh. Không tool nào của agent tới được đây.
+   */
+  async haltSeats(input: { session: string } | { staff: true } | { all: true }): Promise<HaltReport> {
+    const operation = "orchestrator.haltSeats";
+    const scope: HaltScope = "session" in input ? { scope: "target", seat: this.requireSeat(input.session, operation).id } : "staff" in input ? { scope: "staff" } : { scope: "all" };
+    if (this.halts.seatsIn(scope).length === 0) {
+      const chief = this.ledger.openSeats().some((seat) => seat.role === "chief");
+      throw new TroperoError({
+        category: "invalid_request",
+        operation,
+        message: scope.scope === "staff" ? (chief ? "No session is open under the Chief." : "No Chief is open, so no session is under one.") : "No session is open.",
+        nextAction: scope.scope === "staff" && !chief ? 'Name a session, or halt every session with "tropero halt --all".' : 'Run "tropero status" to see the sessions.',
+      });
+    }
+    return this.halts.halt(scope, { since: this.clock.now(), asker: null, operation });
+  }
+
+  /** `tropero resume` (D102): người cho một ghế cùng mọi ghế đang bị dừng dưới nó, hoặc mọi ghế, chạy lại. Chỉ lệnh của người gọi tới đây. */
+  resumeSeats(input: { session: string } | { all: true }): ResumeReport {
+    const operation = "orchestrator.resumeSeats";
+    return this.halts.resume("session" in input ? { seat: this.requireSeat(input.session, operation).id } : { all: true }, operation);
   }
 
   /** Provider và chế độ của Lead mà tropero mở thay một ghế giám sát (D83, D100). */
@@ -835,6 +903,8 @@ export class Orchestrator implements ToolSurface {
     const root = this.requireSeat(input.session, operation);
     const handle = root.handle ?? root.id;
     if (this.renewing.has(root.id)) throw new TroperoError({ category: "agent_busy", operation, message: `${handle} is already being renewed.`, nextAction: "Wait for that renewal to finish." });
+    // Phiên mới sẽ mở một lượt để đọc bản bàn giao: trong một ghế bị dừng không gì được chạy (D102).
+    if (root.haltedAt !== null) throw new TroperoError({ category: "invalid_request", operation, message: `${handle} is halted.`, nextAction: `Resume it first with "tropero resume ${handle}", then renew it.` });
     const setup = this.seatSetup(root.role, root.provider, root.cwd, root.project, input.mode ?? root.mode ?? DEFAULT_MODE[root.role], operation, root.kind === "managed");
 
     // Từ đây hộp thư đi giữ tin của phiên này (xem constructor): tin giao lúc này sẽ tới phiên host sắp bị dừng.
@@ -962,6 +1032,8 @@ export class Orchestrator implements ToolSurface {
       onClose?.();
     });
     this.forget(seat.id);
+    // Cổng đang chạy cho các nhóm ứng viên của ghế này không còn ai chờ.
+    this.work.release([seat.id]);
     // Mục của ghế này rời hàng chờ của người.
     this.calls.sweep();
     const above = staff[0] ? supervisorOf(staff[0], this.ledger.openSeats()) : null;
@@ -1541,6 +1613,12 @@ export class Orchestrator implements ToolSurface {
     }
     // Chính người bị từ chối, không phải ghế: ghế không được ghi là đang chờ cửa mở, và không nhận tin "nhận việc lại được".
     if (TAKES_WORK.has(input.tool)) this.day.requireOpen(null, `tool.${input.tool}`);
+    // Không gì chạy trong một ghế bị dừng (D102), kể cả việc người gõ thay nó: người cho nó chạy lại trước.
+    const halted = this.halts.haltOf(session);
+    if (halted) {
+      const name = halted.handle ?? halted.id;
+      throw new TroperoError({ category: "invalid_request", operation, message: `${name} is halted: nothing runs in it until you resume it.`, nextAction: `Run "tropero resume ${name}" first.` });
+    }
     let result: ToolResult;
     try {
       result = await this.run(session, input.tool, input.args, "human");
@@ -1614,6 +1692,13 @@ export class Orchestrator implements ToolSurface {
   /** Các agent đang có nhiệm vụ mở mà một phiên trực tiếp làm chủ. */
   private agentsOf(owner: SessionRow): SessionRow[] {
     return this.ledger.childrenOf(owner.id).flatMap((id) => this.ledger.getSession(id) ?? []).filter((child) => this.ledger.openRequestOf(child.id));
+  }
+
+  /** Dừng mọi agent đang làm của một ghế, cùng cây con của chúng; trả về từng agent kèm kết cục. */
+  private async stopAgentsOf(seat: SessionRow, detail: string, operation: string): Promise<Array<{ agent: string; report: StopReport }>> {
+    // Agent đang được mở dở dưới ghế này phải vào sổ cái trước đã: nếu không nó mọc ra sau lệnh dừng và không ai dừng nó.
+    while ([...this.starting.values()].some((entry) => entry.ownerId !== null && entry.rootId === seat.id)) await sleep(20);
+    return (await this.stopEach(this.agentsOf(seat), detail, operation, true)).map(({ target, report }) => ({ agent: target.handle ?? target.id, report }));
   }
 
   /**
@@ -2149,6 +2234,9 @@ export class Orchestrator implements ToolSurface {
     let session: SessionRow | null = null;
     try {
       session = await this.awaitSession(caller);
+      // Cây của một ghế bị người dừng (D102): không tool nào chạy, kể cả tool chỉ đọc, tới khi người cho nó chạy lại.
+      const halted = this.halts.refusal(session, `tool.${name}`);
+      if (halted) throw halted;
       // Danh sách tool của một phiên đóng băng từ lúc nó nối vào (D59): ghế gọi `message_supervisor` khi cấp trên vừa nghỉ
       // phải nghe đúng lý do, không phải "tool này không có". Chỉ cho vai có ô đó trong bảng: Chief không bao giờ có cấp trên.
       const late = name === MESSAGE_SUPERVISOR.name && rowOf(name)?.roles[session.role] !== undefined;
@@ -2280,6 +2368,8 @@ export class Orchestrator implements ToolSurface {
           return { text: await this.startCoordinator(session, { role: text("role"), directory: text("directory"), part: text("part") }) };
         case "prepare_repository":
           return { text: await this.askToPrepare(session, { directory: text("directory"), clone: optionalText(input, "clone") ?? null }) };
+        case "stop_hierarchy":
+          return { text: await this.askToStop(session, { scope: text("scope"), staff: optionalText(input, "staff") ?? null, reason: text("reason") }) };
         case "list_peers":
           return { text: this.supervision.peers(session) };
         case "delegate_work": {
@@ -2369,6 +2459,8 @@ export class Orchestrator implements ToolSurface {
     this.dirty.clear();
 
     if (full) await this.recoverStops();
+    // Lần dừng ghế mà tiến trình trước bỏ dở (D102). Chạy ở nền: việc dừng agent của nó tự xếp hàng sau vòng này.
+    if (full) this.halts.recover();
     if (full) await this.guarded(() => this.budgets.hold());
     // Ngày có thể vừa đổi: cửa nhận việc mở lại và các ghế từng bị từ chối được báo (D107).
     if (full) await this.guarded(async () => this.day.sync());
@@ -2429,6 +2521,8 @@ export class Orchestrator implements ToolSurface {
    * `dispatch` hỏi trước khi gom một lô mới.
    */
   private heldWhy(recipient: SessionRow): string | null {
+    // Ghế bị người dừng, hoặc agent của một ghế như vậy (D102): mọi thứ gửi nó nằm yên tới khi người cho chạy lại.
+    if (this.halts.haltOf(recipient)) return "the user halted the recipient";
     // Tin gửi lúc này tới phiên host sắp bị dừng.
     if (this.renewing.has(recipient.id)) return "recipient is moving to a new host session";
     if (this.roots.awaitsMending(recipient)) return "the turn of the recipient was cut short and has not been looked at yet";
@@ -2625,6 +2719,8 @@ export class Orchestrator implements ToolSurface {
     if (!request || request.state !== "accepted") return;
     const target = this.ledger.getSession(request.targetId);
     if (!target) return;
+    // Cây đang bị người dừng (D102): lượt của agent vừa bị huỷ không phải là một kết cục; lệnh dừng tự khép nhiệm vụ của nó.
+    if (this.halts.haltOf(target)) return;
     const stored = this.hints.get(target.id);
     const inputs = this.inputsOf(request);
     // Tin mang kết quả của các agent con mở một lượt mới của agent này: chúng cũng là mốc của nhiệm vụ.

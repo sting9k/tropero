@@ -257,7 +257,22 @@ export class Submissions {
   private next(project: string): SubmissionRow | undefined {
     if (this.deps.closing.aborted) return undefined;
     const now = this.clock.now();
-    return this.store.pendingSubmissions(project).find((submission) => (this.holds.get(submission.id) ?? 0) <= now);
+    return this.store.pendingSubmissions(project).find((submission) => (this.holds.get(submission.id) ?? 0) <= now && !this.halted(submission.assignmentId));
+  }
+
+  /** Lead của phân công này đang bị người dừng (D102): lần nộp của nó nằm yên tới khi nó chạy lại. */
+  private halted(assignmentId: number): boolean {
+    const leadId = this.store.getAssignment(assignmentId)?.leadId ?? null;
+    return leadId !== null && this.ledger.getSession(leadId)?.haltedAt != null;
+  }
+
+  /** Các Lead này vừa bị dừng: lệnh đang chạy cho lần nộp của chúng dừng ngay, và lần nộp về lại hàng đợi. */
+  release(leads: ReadonlySet<SessionId>): void {
+    for (const running of this.checks.values()) {
+      const submission = this.store.getSubmission(running.id);
+      const leadId = submission ? (this.store.getAssignment(submission.assignmentId)?.leadId ?? null) : null;
+      if (leadId !== null && leads.has(leadId)) running.abort.abort();
+    }
   }
 
   private async drain(project: string): Promise<void> {

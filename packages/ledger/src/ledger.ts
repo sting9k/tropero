@@ -125,6 +125,8 @@ export interface SessionRow {
   renewAdvisedAt: number | null;
   /** Dấu băm của cấu hình phiên lúc mở; `null` với phiên mở trước bản 9. Model thực chạy nằm ở `provider`. */
   definitionHash: string | null;
+  /** Lúc người dừng ghế này (D102); `null`: ghế chạy bình thường. Agent không mang cờ: nó theo ghế gốc của cây. */
+  haltedAt: number | null;
 }
 
 /** `flexible`: Lead tự làm được việc nhỏ. `orchestrate`: Lead chỉ đọc và giao việc. */
@@ -441,7 +443,7 @@ export interface OperationRow {
 type Row = Record<string, unknown>;
 
 const SESSION_COLUMNS =
-  "id, host, host_session_id, provider, role, kind, definition, cwd, created_at, closed_at, observed_status, observed_at, turn_state, attention, attention_note, attention_at, handle, generation, usage_mark, cache_mark, tree_id, turns, tokens, cache_tokens, mode, renew_advised_at, definition_hash, renew_reason, project";
+  "id, host, host_session_id, provider, role, kind, definition, cwd, created_at, closed_at, observed_status, observed_at, turn_state, attention, attention_note, attention_at, handle, generation, usage_mark, cache_mark, tree_id, turns, tokens, cache_tokens, mode, renew_advised_at, definition_hash, renew_reason, project, halted_at";
 const REQUEST_COLUMNS = "id, kind, owner_id, target_id, title, body, state, created_at, settled_at, report_mode, ticket, report, report_at, nudges, brief, intent_id, turns, tokens, cache_tokens, task_at, active_ms, active_at, expired_at";
 const TREE_COLUMNS = "id, turns, tokens, cache_tokens, tokens_added, warned_at, stopped_at, nudges, rejections, alerts, budget_stops, reanchors";
 const TREE_COUNTER_COLUMNS: Record<TreeCounter, string> = { nudges: "nudges", rejections: "rejections", alerts: "alerts", budgetStops: "budget_stops", reanchors: "reanchors" };
@@ -481,6 +483,7 @@ function toSession(row: Row): SessionRow {
     renewAdvisedAt: (row.renew_advised_at as number | null) ?? null,
     definitionHash: (row.definition_hash as string | null) ?? null,
     project: (row.project as string | null) ?? null,
+    haltedAt: (row.halted_at as number | null) ?? null,
   };
 }
 
@@ -795,6 +798,24 @@ export class Ledger {
     ).map(toSession);
   }
 
+  /** Ghi các ghế còn mở là đã bị dừng (D102). Trả về những ghế vừa đổi: ghế đã bị dừng từ trước giữ nguyên mốc cũ. */
+  haltSessions(ids: readonly SessionId[]): SessionId[] {
+    return this.transaction(() => {
+      const now = this.clock.now();
+      return ids.filter((id) => this.run("UPDATE sessions SET halted_at = ? WHERE id = ? AND halted_at IS NULL AND closed_at IS NULL AND role <> 'agent'", now, id) === 1);
+    });
+  }
+
+  /** Cho các ghế đã bị dừng chạy lại. Trả về những ghế vừa đổi. */
+  resumeSessions(ids: readonly SessionId[]): SessionId[] {
+    return this.transaction(() => ids.filter((id) => this.run("UPDATE sessions SET halted_at = NULL WHERE id = ? AND halted_at IS NOT NULL", id) === 1));
+  }
+
+  /** Các ghế còn mở đang bị dừng, cũ trước. */
+  haltedSeats(): SessionRow[] {
+    return this.all(`SELECT ${SESSION_COLUMNS} FROM sessions WHERE halted_at IS NOT NULL AND closed_at IS NULL ORDER BY created_at, rowid`).map(toSession);
+  }
+
   /** Đóng phiên và thu hồi token của nó. */
   closeSession(id: SessionId): void {
     this.transaction(() => {
@@ -925,6 +946,11 @@ export class Ledger {
   getMessage(id: MessageId): OutboxRow | null {
     const row = this.get(`SELECT ${OUTBOX_COLUMNS} FROM outbox WHERE id = ?`, id);
     return row ? toOutbox(row) : null;
+  }
+
+  /** Viết lại nội dung một tin chưa từng được gửi thử. Trả về `false` khi tin đã lên đường: lúc đó nó giữ nguyên. */
+  rewriteMessage(id: MessageId, body: string): boolean {
+    return this.run("UPDATE outbox SET body = ? WHERE id = ? AND state = 'pending' AND attempts = 0", body, id) === 1;
   }
 
   /** Ghi một lần thử gửi. Không lỗi: `pending` → `sent`. Có lỗi: giữ nguyên trạng thái. */
@@ -1144,6 +1170,17 @@ export class Ledger {
   }
 
   /** Kết quả của mọi việc `ownerId` đã giao kể từ `since`, cũ trước. Dùng khi `ownerId` không tự chuyển chúng lên được. */
+  /** Kết quả do hệ thống ghi với một trong các lý do `reasons`, từ `since` trở đi, cho các agent của một cây; cũ trước (con trước cha). */
+  resultsEndedIn(treeId: SessionId, reasons: readonly string[], since: number): ResultRow[] {
+    return this.all(
+      `SELECT ${RESULT_COLUMNS.split(", ").map((column) => `r.${column}`).join(", ")} FROM results r JOIN sessions s ON s.id = r.session_id ` +
+        `WHERE s.tree_id = ? AND r.reason IN (${reasons.map(() => "?").join(", ")}) AND r.created_at >= ? ORDER BY r.result_index`,
+      treeId,
+      ...reasons,
+      since,
+    ).map(toResult);
+  }
+
   resultsOwnedBy(ownerId: SessionId, since: number): ResultRow[] {
     return this.all(
       `SELECT ${RESULT_COLUMNS.split(", ").map((column) => `r.${column}`).join(", ")} FROM results r JOIN requests q ON q.id = r.request_id ` +

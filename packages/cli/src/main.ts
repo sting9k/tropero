@@ -31,6 +31,10 @@ Commands:
   renew <lead|manager|chief> [--mode <flexible|orchestrate>] [--no-note]
                                        Move a Lead, a Manager or a Chief to a fresh session that starts from tropero's records; a Lead's agents keep working
   stop <session> [reason...]           Stop an agent and every agent it started; with a Lead's name, stop all of its agents
+  halt <lead|manager|chief>            Halt a session and every session under it: running turns are cancelled, their agents are stopped,
+  halt --staff | --all                 and nothing there runs until you resume it. Nothing is deleted. --staff: every session under the
+                                       Chief. --all: every session
+  resume <lead|manager|chief> | --all  Let halted sessions run again: each is told it was halted, then gets what was kept for it
   inbox [--all] [--json]               List what is waiting for you, each with the command to deal with it; --all adds what is still with the agents' owners
   approve <item> [<branch>] [--yes]    Approve an item of the inbox that asks for your approval; one that deletes files wants the branch name repeated, or --yes
   deny <item> [reason...]              Deny it: nothing it asked for happens. A session that asked is told your reason, in your words
@@ -731,6 +735,31 @@ async function stop(args: Parsed, io: CliIo): Promise<number> {
   return left > 0 ? 1 : 0;
 }
 
+/** `tropero halt manager-1`, `tropero halt --staff`, `tropero halt --all`: dừng các ghế (D102). Không gì trong đó chạy cho tới `tropero resume`. */
+async function halt(args: Parsed, io: CliIo): Promise<number> {
+  const { controlRequest } = await import("./daemon.ts");
+  const { describeHalt } = await import("@tropero/orchestrator");
+  const session = args.positional[1];
+  const staff = args.flags.has("staff");
+  const all = args.flags.has("all");
+  if ([session !== undefined, staff, all].filter(Boolean).length !== 1) throw new Error("halt needs exactly one of a session, --staff or --all, for example: tropero halt manager-1");
+  const report = await controlRequest<import("@tropero/orchestrator").HaltReport>(troperoHome(), "POST", "halt", session !== undefined ? { session } : staff ? { staff: true } : { all: true });
+  const left = report.nodes.some((node) => node.running.length > 0 || node.turnKept !== null);
+  (left ? io.err : io.out)(describeHalt(report, true));
+  return left ? 1 : 0;
+}
+
+/** `tropero resume manager-1`, `tropero resume --all`: cho các ghế đã bị dừng chạy lại (D102). Chỉ người làm được việc này. */
+async function resume(args: Parsed, io: CliIo): Promise<number> {
+  const { controlRequest } = await import("./daemon.ts");
+  const session = args.positional[1];
+  const all = args.flags.has("all");
+  if ((session !== undefined) === all) throw new Error("resume needs a session or --all, for example: tropero resume manager-1");
+  const { resumed } = await controlRequest<import("@tropero/orchestrator").ResumeReport>(troperoHome(), "POST", "resume", session !== undefined ? { session } : { all: true });
+  io.out(`Resumed ${resumed.join(", ")}. ${resumed.length === 1 ? "It reads" : "Each reads"} first that it was halted, then what was kept for it.`);
+  return 0;
+}
+
 const LOGIN_LABEL = { room: "its own", shared: "this machine's", missing: "none" } as const;
 
 /** `tropero room`: liệt kê room. `tropero room login pi zai`: chạy lệnh đăng nhập của chính agent trong room. */
@@ -833,6 +862,10 @@ export function run(argv: string[], io: CliIo): number | Promise<number> {
         return call(args, io).catch(fail);
       case "stop":
         return stop(args, io).catch(fail);
+      case "halt":
+        return halt(args, io).catch(fail);
+      case "resume":
+        return resume(args, io).catch(fail);
       case "intent":
         return intent(args, io).catch(fail);
       case "audit":

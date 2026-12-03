@@ -64,12 +64,12 @@ describe("the tool and role table", () => {
     chief: ["delegate_work", "integrate_branch", "stop_lead", "end_work", "delegate_agent", "steer_agent", "stop_agent", "submit_work"],
     // Manager giao việc cho Lead; nó không có agent của riêng mình và không nộp việc.
     // Bản đọc cả môi trường là của Chief: một Manager thấy dự án của nó, một Lead thấy việc của nó.
-    manager: ["delegate_agent", "reply_agent", "steer_agent", "stop_agent", "submit_work", "report_result", "list_environment", "start_coordinator", "prepare_repository"],
+    manager: ["delegate_agent", "reply_agent", "steer_agent", "stop_agent", "submit_work", "report_result", "list_environment", "start_coordinator", "prepare_repository", "stop_hierarchy"],
     // Lead không giao việc của dự án, không tích hợp, không giám sát ai.
     // Câu hỏi của Lead đi lên Manager; chỉ ghế giám sát hỏi thẳng người (D104).
-    lead: ["delegate_work", "integrate_branch", "stop_lead", "end_work", "message_staff", "read_staff_transcript", "report_result", "ask_user", "list_environment", "start_coordinator", "prepare_repository"],
+    lead: ["delegate_work", "integrate_branch", "stop_lead", "end_work", "message_staff", "read_staff_transcript", "report_result", "ask_user", "list_environment", "start_coordinator", "prepare_repository", "stop_hierarchy"],
     // Agent chỉ nói với chủ của nó.
-    agent: ["delegate_work", "integrate_branch", "submit_work", "message_staff", "message_supervisor", "message_peer", "list_peers", "list_staff", "ask_user", "list_environment", "start_coordinator", "prepare_repository"],
+    agent: ["delegate_work", "integrate_branch", "submit_work", "message_staff", "message_supervisor", "message_peer", "list_peers", "list_staff", "ask_user", "list_environment", "start_coordinator", "prepare_repository", "stop_hierarchy"],
   };
 
   it("never offers a role a tool that belongs to another role's job", async () => {
@@ -92,9 +92,9 @@ describe("the tool and role table", () => {
       peers: { caller: seats.lead, target: { peer: "manager-2" }, refusal: /^manager-2 is not a peer of yours: your peers are the other Leads\./ },
     };
     // Các tham số bắt buộc khác của những tool này, để lời gọi đi tới phép kiểm đích.
-    const FILLER = { message: "Hello.", answer: "Yes.", task: "Look again.", acceptance: [DONE], head: "0".repeat(40) };
+    const FILLER = { message: "Hello.", answer: "Yes.", task: "Look again.", acceptance: [DONE], head: "0".repeat(40), scope: "target", reason: "It must stop." };
     const scoped = TOOL_TABLE.filter((row) => row.scope !== undefined && row.scope !== "own_results");
-    assert.equal(scoped.length, 13);
+    assert.equal(scoped.length, 14);
     for (const row of scoped) {
       const { caller, target, refusal } = outside[row.scope as keyof typeof outside];
       const result = await s.w.tool(caller, row.name, { ...FILLER, ...target });
@@ -103,7 +103,7 @@ describe("the tool and role table", () => {
   });
 
   // Lời của chính một phiên (báo cáo, câu hỏi, thư, lần nộp): người không nói thay nó được từ dòng lệnh.
-  const OWN_WORDS = ["report_result", "await_owner", "notify_owner", "attach_handoff", "message_staff", "submit_work", "message_supervisor", "message_peer", "ask_user", "start_coordinator", "prepare_repository"];
+  const OWN_WORDS = ["report_result", "await_owner", "notify_owner", "attach_handoff", "message_staff", "submit_work", "message_supervisor", "message_peer", "ask_user", "start_coordinator", "prepare_repository", "stop_hierarchy"];
 
   it("does not let the user call, in a session's place, a tool that carries the session's own words", async () => {
     const { s, seats } = shared;

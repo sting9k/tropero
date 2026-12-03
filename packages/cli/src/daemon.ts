@@ -379,6 +379,24 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           log(`the user stopped ${stopped.flatMap((entry) => entry.report.stopped).join(", ") || "nothing"} (asked for ${body.session})`);
           return send(200, { stopped });
         }
+        if (req.method === "POST" && route === "halt") {
+          const body = (await readBody(req)) as { session?: unknown; staff?: unknown; all?: unknown };
+          const scope = typeof body.session === "string" ? { session: body.session } : body.staff === true ? { staff: true as const } : body.all === true ? { all: true as const } : null;
+          if (scope === null) throw new TroperoError({ category: "invalid_request", operation: "control.halt", message: 'One of "session", "staff": true or "all": true is required.' });
+          const report = await orchestrator.haltSeats(scope);
+          const fresh = report.nodes.filter((node) => node.state === "halted").map((node) => node.handle);
+          const left = report.nodes.flatMap((node) => node.running);
+          log(`the user halted ${fresh.join(", ") || "nothing new"} (${report.nodes.reduce((count, node) => count + node.stopped.length, 0)} agent(s) stopped${left.length > 0 ? `; still running: ${left.join(", ")}` : ""})`);
+          return send(200, report);
+        }
+        if (req.method === "POST" && route === "resume") {
+          const body = (await readBody(req)) as { session?: unknown; all?: unknown };
+          const target = typeof body.session === "string" ? { session: body.session } : body.all === true ? { all: true as const } : null;
+          if (target === null) throw new TroperoError({ category: "invalid_request", operation: "control.resume", message: 'One of "session" or "all": true is required.' });
+          const report = orchestrator.resumeSeats(target);
+          log(`the user resumed ${report.resumed.join(", ")}`);
+          return send(200, report);
+        }
         return send(404, { error: { message: `No such control route: ${req.method} ${route}.` } });
       } catch (error) {
         const failure = toTroperoError(error, `control.${route}`);

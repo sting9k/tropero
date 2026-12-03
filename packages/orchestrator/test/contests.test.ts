@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import type { RequestRow, SessionRow } from "@tropero/ledger";
@@ -218,6 +218,51 @@ describe("several candidates for one task", () => {
     const table = await s.table();
     assert.deepEqual([...table.matchAll(/^Candidate [AB] \((implementer-\d),/gm)].map((row) => row[1]).sort(), ["implementer-1", "implementer-2"]);
     assert.ok(!(await s.inbox()).includes("<agent-result"));
+  });
+
+  /** Hai ứng viên đã xong, và cổng của nhóm đang chạy một lệnh kéo dài nửa phút (tới khi file `marker` có mặt). */
+  async function judging() {
+    const marker = path.join(project(), "go");
+    const s = await bench({ declare: { gates: [{ name: "slow", run: `test -f ${marker} || sleep 30` }] } });
+    await s.ask(2);
+    commit(s.agent(1).cwd, "retry.txt", "three\n");
+    commit(s.agent(2).cwd, "retry.txt", "three times\n");
+    for (const n of [1, 2]) await s.w.report(s.agent(n), "Done.");
+    await until(() => existsSync(path.join(path.dirname(s.agent(1).cwd), "gates", "retry.txt")), "the gate to be running", 4 * TURN_MS);
+    /** Chờ mọi việc nền xong; hỏng nếu phải chờ hết lệnh nửa phút. */
+    const calm = async () => {
+      const started = Date.now();
+      await s.w.orchestrator.settled();
+      assert.ok(Date.now() - started < 10_000, "the gate command was stopped, not waited for");
+    };
+    return { ...s, marker, calm };
+  }
+
+  it("have the gate command running for them stopped at once when the user halts their owner, and are compared once the owner runs again", async () => {
+    const s = await judging();
+    await s.w.orchestrator.haltSeats({ session: "lead-2" });
+    await s.calm();
+    assert.deepEqual([s.gateRuns(1), s.gateRuns(2)], [[], []]);
+    // Cổng giờ qua được, nhưng không lệnh nào chạy cho một chủ đang bị dừng.
+    writeFileSync(s.marker, "");
+    s.w.advance(2 * MINUTE);
+    await s.w.orchestrator.pump();
+    await s.w.orchestrator.settled();
+    assert.deepEqual([s.gateRuns(1), s.gateRuns(2), await s.inbox()], [[], [], ""]);
+
+    s.w.orchestrator.resumeSeats({ session: "lead-2" });
+    const table = await s.table();
+    assert.deepEqual([...table.matchAll(/^Candidate [AB] \((implementer-\d),/gm)].map((row) => row[1]).sort(), ["implementer-1", "implementer-2"]);
+    assert.deepEqual([s.gateRuns(1), s.gateRuns(2)], [["slow pass"], ["slow pass"]]);
+    await quiesce(s.w);
+  });
+
+  it("have the gate command running for them stopped at once when their owner is closed", async () => {
+    const s = await judging();
+    await s.w.orchestrator.closeSeat({ session: "lead-2" });
+    await s.calm();
+    await s.sweep();
+    assert.deepEqual([s.gateRuns(1), s.gateRuns(2), s.w.ledger.work.openContests()], [[], [], []]);
   });
 
   it("reach their owner as ordinary results, with the reason, when tropero cannot compare them after three tries", async () => {

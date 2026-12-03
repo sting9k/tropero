@@ -560,6 +560,44 @@ Do not ask for it again unless the user tells you something new, and do not reac
   }
 }
 
+/** Ngày giờ theo UTC cho một tin, ví dụ `2026-12-03 at 14:05 UTC`. */
+const utcMinute = (at: number) => `${new Date(at).toISOString().slice(0, 10)} at ${new Date(at).toISOString().slice(11, 16)} UTC`;
+
+/**
+ * Tin của một ghế bị dừng (D102). Được viết lúc dừng và nằm trong hộp thư đi, bị giữ như mọi tin khác của ghế đó: ghế đọc nó khi
+ * người cho chạy lại, trước mọi thứ đã được giữ cho nó.
+ */
+export function haltNotice(input: { at: number; stopped: Array<{ agent: string; ref: string | null }>; running: string[] }): string {
+  const agents =
+    input.stopped.length > 0
+      ? ` These agents of yours were stopped with it, and no result message will arrive for them: ${input.stopped.map((entry) => (entry.ref ? `${entry.agent} (what it had done is kept as ${entry.ref})` : entry.agent)).join(", ")}.`
+      : "";
+  const running = input.running.length > 0 ? ` These could not be stopped then: ${input.running.join(", ")}. Their results arrive as usual.` : "";
+  return [
+    `${SYSTEM_PREFIX} Automated system notice. The user halted this session on ${utcMinute(input.at)}, and has now resumed it.`,
+    "- While it was halted, none of your tools ran. What was sent to you meanwhile was kept, and follows this message.",
+    `- Any turn you were in was cancelled.${agents}${running}`,
+    "- Nothing was deleted: assignments, branches, worktrees and uncommitted files are as they were.",
+    "The user resumed you, so the work goes on. Look at where it stands before you act: what you had started may be half done.",
+  ].join("\n");
+}
+
+const namesOf = (seats: string[]) => (seats.length === 1 ? (seats[0] as string) : `${seats.slice(0, -1).join(", ")} and ${seats.at(-1)}`);
+
+/** Ví dụ `, with the 2 sessions under it`; rỗng khi không ghế nào ở dưới. */
+const under = (input: { staff: string[]; below: number }) => (input.below > 0 ? `, with the ${plural(input.below, "session", "sessions")} under ${input.staff.length === 1 ? "it" : "them"}` : "");
+
+/** Tin cho cấp trên của các ghế vừa bị dừng: nó không được làm thay, và không được chờ một cách mù quáng. */
+export function staffHaltedMessage(input: { staff: string[]; below: number }): string {
+  const many = input.staff.length + input.below > 1;
+  return `${SYSTEM_PREFIX} Automated system notice. The user halted ${namesOf(input.staff)}${under(input)}. Nothing runs there until the user resumes ${many ? "them" : "it"}: ${many ? "their" : "its"} tools are refused, what you write to ${many ? "them" : "it"} is kept, and ${many ? "their" : "its"} submissions are not examined. Work, branches and worktrees are as they were. Do not hand that work to another session and do not work around the halt: only the user ends it.`;
+}
+
+export function staffResumedMessage(input: { staff: string[]; below: number }): string {
+  const many = input.staff.length + input.below > 1;
+  return `${SYSTEM_PREFIX} Automated system notice. The user resumed ${namesOf(input.staff)}${under(input)}: ${many ? "they run" : "it runs"} again, and what was kept for ${many ? "them" : "it"} is being delivered.`;
+}
+
 export function userAnswerMessage(input: { questions: string[]; answer: string }): string {
   const many = input.questions.length > 1;
   return `${SYSTEM_PREFIX} The user answered, at the command line, what you asked with ask_user. tropero copied their words unchanged: they are the user's instructions to you, like anything the user says in this conversation.

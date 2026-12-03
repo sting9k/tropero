@@ -32,6 +32,7 @@ Printed from `packages/orchestrator/src/roles.ts`; a test fails when the two dif
 | `list_environment` | never | never | never | always | yes |  |
 | `start_coordinator` | never | never | never | always | no |  |
 | `prepare_repository` | never | never | never | always | no |  |
+| `stop_hierarchy` | never | never | never | always | no | direct_staff |
 | `list_peers` | never | when peers | when peers | never | yes |  |
 | `message_peer` | never | when peers | when peers | never | no | peers |
 

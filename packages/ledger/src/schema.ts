@@ -782,4 +782,10 @@ export const MIGRATIONS: readonly string[] = [
   -- JSON do loại mục tự ghi trong lúc làm việc đã được duyệt, để lần khởi động sau biết phần nào đã xong và dọn phần dở.
   ALTER TABLE approvals ADD COLUMN progress TEXT;
   `,
+  // 26: ghế bị dừng theo lệnh người (D102).
+  `
+  -- Lúc người dừng ghế này; NULL: ghế chạy bình thường. Chỉ lệnh cho chạy lại của người gỡ được.
+  ALTER TABLE sessions ADD COLUMN halted_at INTEGER;
+  CREATE INDEX sessions_halted ON sessions(halted_at) WHERE halted_at IS NOT NULL AND closed_at IS NULL;
+  `,
 ];

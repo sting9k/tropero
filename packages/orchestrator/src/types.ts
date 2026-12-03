@@ -297,6 +297,29 @@ export type Decision =
    */
   | { kind: "request"; request: string; id: number; approved: boolean; what: string; askedBy: string; state: "denied" | "done" | "failed" | "running"; outcome: string | null };
 
+/** Một ghế trong báo cáo của một lần dừng (D102). */
+export interface HaltNode {
+  handle: string;
+  role: SeatRole;
+  /** `already_halted`: ghế đã bị dừng từ trước lần này, và giữ mốc cũ. */
+  state: "halted" | "already_halted";
+  /** Host không huỷ được lượt đang chạy của ghế: lý do. Ghế vẫn bị dừng trong sổ cái, nên mọi tool của nó bị từ chối. */
+  turnKept: string | null;
+  /** Agent của ghế đã bị dừng từ lúc ghế bị dừng; và agent mà host không chịu dừng. */
+  stopped: string[];
+  running: string[];
+}
+
+/** Kết cục của một lần dừng: một dòng cho mỗi ghế trong phạm vi, cấp trên trước cấp dưới. */
+export interface HaltReport {
+  nodes: HaltNode[];
+}
+
+export interface ResumeReport {
+  /** Các ghế vừa được cho chạy lại, cấp trên trước cấp dưới. */
+  resumed: string[];
+}
+
 export interface WorkEnd {
   handle: string;
   title: string;

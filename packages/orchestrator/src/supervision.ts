@@ -45,6 +45,9 @@ const HOUR_MS = 60 * 60_000;
 const INSPECT_RESULTS = 10;
 const INSPECT_AGENTS = 40;
 
+/** Một ghế đang làm gì, cho người đọc là một ghế khác. Ghế bị người dừng (D102) không "rảnh": nó không nhận gì cho tới khi được cho chạy lại. */
+const turnOf = (seat: SessionRow) => (seat.haltedAt !== null ? "halted by the user, runs again only when the user resumes it" : seat.turnState === "running" ? "in a turn" : "idle");
+
 export const HEALTH: Record<string, string> = {
   large: "its context has grown very large",
   failing: "its turns keep failing on the agent host",
@@ -130,7 +133,7 @@ export class Supervision {
   }
 
   /** Cấp dưới trực tiếp mang tên `name` của một ghế giám sát. Tên lạ, agent, ghế đã nghỉ và ghế của người khác bị từ chối kèm việc nên làm. */
-  private requireStaff(caller: SessionRow, name: string, operation: string): SessionRow {
+  requireStaff(caller: SessionRow, name: string, operation: string): SessionRow {
     const open = this.ledger.openSeats();
     const staff = staffOf(caller, open);
     const yours = staff.length > 0 ? `You supervise: ${staff.map((seat) => seat.handle ?? seat.id).join(", ")}.` : "You supervise no session right now.";
@@ -193,7 +196,7 @@ export class Supervision {
     const peers = peersOf(caller, this.ledger.openSeats());
     const role = SEAT_TITLE[caller.role as SeatRole];
     if (peers.length === 0) return `You have no peers right now: no other ${role} is open.`;
-    return [`You have ${plural(peers.length, "peer", "peers")}:`, ...peers.map((seat) => `- ${seat.handle ?? seat.id} (${role}) in ${seat.cwd}: ${seat.turnState === "running" ? "in a turn" : "idle"}`)].join("\n");
+    return [`You have ${plural(peers.length, "peer", "peers")}:`, ...peers.map((seat) => `- ${seat.handle ?? seat.id} (${role}) in ${seat.cwd}: ${turnOf(seat)}`)].join("\n");
   }
 
   /**
@@ -221,7 +224,9 @@ export class Supervision {
     }
     // Ghế nhận không có phiên đọc được thư lúc này: nói thật, và nói đúng lý do, để người gửi không ngồi chờ.
     const kept =
-      recipient.renewReason === "gone" || recipient.renewReason === "undeliverable"
+      recipient.haltedAt !== null
+        ? ` The user halted ${name}: the message is kept, and ${name} reads it when the user resumes it. Only the user can do that.`
+        : recipient.renewReason === "gone" || recipient.renewReason === "undeliverable"
         ? ` ${name} has no session that reads messages right now, and the user has been told to renew it: the message is kept until then. If it cannot wait, tell the user.`
         : this.deps.renewing(recipient.id)
           ? ` ${name} is moving to a fresh session: the message goes to that session.`
@@ -311,7 +316,7 @@ export class Supervision {
   /** Một dòng cho một cấp dưới: nó là gì, ở đâu, đang trong lượt hay không, và thứ gì đang chờ quanh nó. */
   private line(caller: SessionRow, seat: SessionRow, needsUser: ReadonlyMap<string, number>): string {
     const handle = seat.handle ?? seat.id;
-    const parts = [seat.turnState === "running" ? "in a turn" : "idle"];
+    const parts = [turnOf(seat)];
     if (seat.renewReason) parts.push(HEALTH[seat.renewReason] ?? seat.renewReason);
     if (seat.role === "lead") {
       const agents = this.ledger.sessionsOfTree(seat.id).filter((session) => session.id !== seat.id && session.closedAt === null);
@@ -364,7 +369,7 @@ export class Supervision {
     const renewed = seat.generation > 1 ? ` Its session has been replaced ${plural(seat.generation - 1, "time", "times")}.` : "";
     const health = seat.renewReason ? ` The user has been advised to renew it: ${HEALTH[seat.renewReason] ?? seat.renewReason}.` : "";
     const sections = [
-      `${handle}: ${SEAT_TITLE[seat.role as SeatRole]}${mode} on ${seat.provider}, in ${seat.cwd}, opened ${describeAge(this.clock.now() - seat.createdAt)} ago.${renewed}\nState: ${seat.turnState === "running" ? "in a turn" : "idle"}.${health}`,
+      `${handle}: ${SEAT_TITLE[seat.role as SeatRole]}${mode} on ${seat.provider}, in ${seat.cwd}, opened ${describeAge(this.clock.now() - seat.createdAt)} ago.${renewed}\nState: ${turnOf(seat)}.${health}`,
       `# What the user said to it\n${await this.said(seat)}`,
     ];
     const work = this.deps.work.section(seat);

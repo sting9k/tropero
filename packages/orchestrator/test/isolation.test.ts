@@ -209,6 +209,22 @@ describe("the worktree of an agent that has finished", () => {
     assert.deepEqual([existsSync(kept.cwd), s.w.ledger.getSession(kept.id)?.closedAt], [true, null]);
   });
 
+  it("stays while the user has halted the session it worked for, even with its branch merged, and is removed once that session runs again", async () => {
+    const s = await bench();
+    const agent = await s.isolated("Retry");
+    commit(agent.cwd, "src/retry.ts", "export const retries = 3;\n");
+    await s.w.report(agent, "Done.");
+    await until(() => s.w.ledger.getSession(agent.id)?.closedAt !== null, "the agent to be closed", 3 * TURN_MS);
+    sh(s.dir, "merge", "-q", "--ff-only", "tropero/implementer-1");
+    await s.w.orchestrator.haltSeats({ session: "lead-2" });
+    await s.sweep();
+    assert.deepEqual([existsSync(agent.cwd), s.branches()], [true, ["refs/heads/tropero/implementer-1"]]);
+
+    s.w.orchestrator.resumeSeats({ session: "lead-2" });
+    await s.sweep();
+    assert.deepEqual([existsSync(agent.cwd), s.branches()], [false, []]);
+  });
+
   it("is removed when its owner is closed: commits that were never merged are kept under a ref, and files that exist nowhere else wait for the user", async () => {
     const s = await bench();
     const unmerged = await s.isolated("Retry");

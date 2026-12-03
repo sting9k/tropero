@@ -142,7 +142,8 @@ export class Views {
           provider: session.provider,
           depth,
           owner: session.id === root.id ? null : (this.ledger.getSession(this.ledger.everOwnerOf(session.id) ?? root.id)?.handle ?? null),
-          state: !open ? "closed" : request ? this.stateOf(session, request, question, connected) : (session.attention ?? session.observedStatus ?? "unknown"),
+          // Ghế bị người dừng (D102): trạng thái trên host không nói gì, vì không gì trong cây của nó chạy.
+          state: !open ? "closed" : request ? this.stateOf(session, request, question, connected) : session.haltedAt !== null ? "halted" : (session.attention ?? session.observedStatus ?? "unknown"),
           title: request?.title ?? null,
           ageMs: open && request ? now - request.taskAt : null,
           turns: session.turns,

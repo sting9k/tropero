@@ -109,6 +109,17 @@ describe("ledger", () => {
     ledger.close();
   });
 
+  it("outbox: a message is rewritten only while no attempt was made to send it", () => {
+    const ledger = Ledger.open(":memory:");
+    const session = ledger.insertSession(lead(1));
+    const message = ledger.enqueueMessage({ recipientId: session.id, kind: "halt_notice", body: "first", behavior: "queue" });
+    assert.deepEqual([ledger.rewriteMessage(message.id, "second"), ledger.getMessage(message.id)?.body], [true, "second"]);
+    // Một lần thử đã có: bản đó có thể đã tới người nhận, nên không được đổi nữa.
+    ledger.recordAttempt(message.id, { error: "host_unavailable" });
+    assert.deepEqual([ledger.rewriteMessage(message.id, "third"), ledger.getMessage(message.id)?.body], [false, "second"]);
+    ledger.close();
+  });
+
   it("outbox: send, retry, confirm once", () => {
     const ledger = Ledger.open(":memory:");
     const session = ledger.insertSession(lead(1));

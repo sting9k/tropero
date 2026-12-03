@@ -187,6 +187,17 @@ describe("a declared command", () => {
     assert.equal(existsSync(path.join(cwd, "ran.txt")), false);
   });
 
+  it("is stopped at once when it is called off just after the call, while its log file is still being opened", async () => {
+    const cwd = temp();
+    const off = new AbortController();
+    const running = run(cwd, "sleep 15; touch ran.txt", { signal: off.signal });
+    off.abort();
+    const outcome = await running;
+    assert.equal(outcome.verdict, "timed_out");
+    assert.ok(outcome.durationMs < 5_000, `stopped after ${outcome.durationMs} ms`);
+    assert.equal(existsSync(path.join(cwd, "ran.txt")), false);
+  });
+
   it("is stopped with everything it started when the process that ran it is killed", async () => {
     const cwd = temp();
     const code = `import { runCommand } from ${JSON.stringify(path.resolve(import.meta.dirname, "../src/run.ts"))}; await runCommand({ command: "echo $$ > gate.pid; sleep 30", cwd: ${JSON.stringify(cwd)}, timeoutMs: 60_000, logPath: ${JSON.stringify(path.join(cwd, "run.log"))} });`;

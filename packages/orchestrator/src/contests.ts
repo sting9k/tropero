@@ -56,8 +56,8 @@ export class Contests {
   private readonly store: WorkStore;
   /** Nhóm mà lời gọi mở nó còn đang tạo ứng viên: vòng quét chưa xét. */
   private readonly launching = new Set<number>();
-  /** Nhóm đang được xét. */
-  private readonly judging = new Map<number, Promise<void>>();
+  /** Nhóm đang được xét, và cách dừng các lệnh đang chạy cho nó. */
+  private readonly judging = new Map<number, { run: Promise<void>; abort: AbortController }>();
   /** Nhóm mà lần xét gần nhất hỏng: số lần đã hỏng, và lúc sớm nhất được xét lại. */
   private readonly retries = new Map<number, { failed: number; at: number }>();
 
@@ -82,7 +82,7 @@ export class Contests {
   }
 
   async settled(): Promise<void> {
-    while (this.busy) await Promise.all(this.judging.values());
+    while (this.busy) await Promise.all([...this.judging.values()].map((group) => group.run));
   }
 
   // --- Mở một nhóm ---
@@ -147,13 +147,25 @@ export class Contests {
         this.drop(contest);
         continue;
       }
+      // Chủ đang bị dừng (D102): không lệnh nào chạy cho nó, và nhóm được xét khi người cho nó chạy lại.
+      if (owner.haltedAt !== null) continue;
       if ((this.retries.get(contest.id)?.at ?? 0) > now || this.deps.closing.aborted) continue;
       if (entries.some((entry) => this.ledger.resultForRequest(entry.requestId) === null)) continue;
-      const run = this.judge(contest, entries)
+      const abort = new AbortController();
+      const run = this.judge(contest, entries, AbortSignal.any([this.deps.closing, abort.signal]))
         .then(() => void this.retries.delete(contest.id))
-        .catch((error: unknown) => this.failed(contest, entries, error, now))
+        // Bị ngắt giữa chừng không phải là một lần xét hỏng.
+        .catch((error: unknown) => (abort.signal.aborted ? undefined : this.failed(contest, entries, error, now)))
         .finally(() => this.judging.delete(contest.id));
-      this.judging.set(contest.id, run);
+      this.judging.set(contest.id, { run, abort });
+    }
+  }
+
+  /** Chủ bị dừng hoặc bị đóng: lệnh cổng đang chạy cho các nhóm của nó dừng ngay, không chờ hết lệnh. */
+  release(owners: ReadonlySet<SessionId>): void {
+    for (const [id, group] of this.judging) {
+      const contest = this.store.getContest(id);
+      if (contest && owners.has(contest.ownerId)) group.abort.abort();
     }
   }
 
@@ -174,11 +186,13 @@ export class Contests {
     this.drop(contest);
   }
 
-  private async judge(contest: ContestRow, entries: ContestEntryRow[]): Promise<void> {
+  private async judge(contest: ContestRow, entries: ContestEntryRow[], signal: AbortSignal): Promise<void> {
     const { project } = contest;
-    const signal = this.deps.closing;
-    // Sau mỗi lần chờ Git hay chờ một lệnh: nhóm còn mở và chủ còn đó thì mới được ghi gì vào sổ cái.
-    const mine = () => !signal.aborted && this.store.getContest(contest.id)?.state === "open" && this.ledger.getSession(contest.ownerId)?.closedAt === null;
+    // Sau mỗi lần chờ Git hay chờ một lệnh: nhóm còn mở và chủ còn chạy thì mới được ghi gì vào sổ cái.
+    const mine = () => {
+      const owner = this.ledger.getSession(contest.ownerId);
+      return !signal.aborted && this.store.getContest(contest.id)?.state === "open" && owner?.closedAt === null;
+    };
     await this.deps.isolation.measure();
     // Dự án bị thôi tin từ lúc giao: không lệnh nào của nó chạy nữa (D80), và bảng nói rõ là không cổng nào đã chạy.
     const declared = await this.deps.declared(project, contest.gatesAt);

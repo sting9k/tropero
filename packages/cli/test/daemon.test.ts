@@ -602,6 +602,68 @@ describe("tropero daemon", () => {
     }
   });
 
+  it("halts sessions from the command line and lets them run again: the status shows them halted, nothing is called in their place meanwhile, and a command that names no scope, or two, is refused", async () => {
+    const s = await sandbox();
+    try {
+      await s.start();
+      await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
+      await s.cli("chief", "--provider", "fake/model", "--cwd", s.home);
+      await s.cli("call", "lead-1", "delegate_agent", JSON.stringify({ agent_type: "generalist", title: "Rename the module", task: "[[sleep:5000]] Rename it.", acceptance: ["The task is done."] }));
+
+      const usage = "error: halt needs exactly one of a session, --staff or --all, for example: tropero halt manager-1";
+      assert.deepEqual([await s.cli("halt"), await s.cli("halt", "lead-1", "--all")].map((done) => [done.code, done.err]), [[1, usage], [1, usage]]);
+      const halted = await s.cli("halt", "--staff");
+      assert.deepEqual(
+        [halted.code, halted.out],
+        [0, 'Halted 1 session: nothing in it runs until you run "tropero resume <name>", or "tropero resume --all". Nothing was deleted.\n- lead-1 (Lead): halted; stopped 1 agent (generalist-1)'],
+      );
+      assert.match((await s.cli("status")).out, /^lead-1\s+halted\b/m);
+      const called = await s.cli("call", "lead-1", "list_agents");
+      assert.deepEqual([called.code, called.err], [1, 'error: lead-1 is halted: nothing runs in it until you resume it.\nRun "tropero resume lead-1" first.']);
+
+      const vague = await s.cli("resume");
+      assert.deepEqual([vague.code, vague.err], [1, "error: resume needs a session or --all, for example: tropero resume manager-1"]);
+      const resumed = await s.cli("resume", "--all");
+      assert.deepEqual([resumed.code, resumed.out], [0, "Resumed lead-1. It reads first that it was halted, then what was kept for it."]);
+      await until(async () => (await s.received("fake_1")).some((text) => text.includes("The user halted this session on ") && text.includes("generalist-1 (what it had done is kept as result:generalist-1#1)")), "the lead reads that it was halted");
+      assert.equal((await s.cli("call", "lead-1", "list_agents")).out, "No agents are working for you.");
+      const nothing = await s.cli("resume", "--all");
+      assert.deepEqual([nothing.code, nothing.err], [1, 'error: No session is halted.\n"tropero status" shows every session.']);
+      assert.deepEqual(s.log.filter((line) => line.startsWith("the user halted") || line.startsWith("the user resumed")), ["the user halted lead-1 (1 agent(s) stopped)", "the user resumed lead-1"]);
+      assert.deepEqual(s.log.filter((line) => line.startsWith("error")), []);
+    } finally {
+      await s.cleanup();
+    }
+  });
+
+  it("ends the halt command with a failure and names the agents the agent host would not stop, so that a script does not take the halt for complete", async () => {
+    const s = await sandbox();
+    try {
+      await s.start();
+      await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
+      await s.cli("call", "lead-1", "delegate_agent", JSON.stringify({ agent_type: "generalist", title: "Rename the module", task: "[[sleep:5000]] Rename it.", acceptance: ["The task is done."] }));
+      const { terminate } = s.host;
+      s.host.terminate = async () => {
+        throw new Error("the host is not answering");
+      };
+      const partial = await s.cli("halt", "lead-1");
+      s.host.terminate = terminate;
+      assert.deepEqual(
+        [partial.code, partial.out, partial.err],
+        [
+          1,
+          "",
+          'Halted 1 session: nothing in it runs until you run "tropero resume <name>", or "tropero resume --all". Nothing was deleted.\n- lead-1 (Lead): halted; still running, because the agent host would not stop it: generalist-1\nSome agents are still running. Run the same command again in a moment.',
+        ],
+      );
+      const again = await s.cli("halt", "lead-1");
+      assert.deepEqual([again.code, again.out], [0, "Nothing new was halted: every session in that scope was halted already.\n- lead-1 (Lead): was already halted; stopped 1 agent (generalist-1)"]);
+      assert.deepEqual(s.log.filter((line) => line.startsWith("the user halted")), ["the user halted lead-1 (0 agent(s) stopped; still running: generalist-1)", "the user halted nothing new (1 agent(s) stopped)"]);
+    } finally {
+      await s.cleanup();
+    }
+  });
+
   it("stops a tree at its token limit, puts it in the user's inbox, and lets the user raise the limit from the CLI", async () => {
     const s = await sandbox();
     try {

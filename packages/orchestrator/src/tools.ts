@@ -583,6 +583,24 @@ export const PREPARE_REPOSITORY: ToolDefinition = {
   },
 };
 
+/** `stop_hierarchy` (D102): Chief xin, người duyệt một phạm vi, tropero dừng mọi thứ trong phạm vi đó. Chỉ người cho chạy lại. */
+export const STOP_HIERARCHY: ToolDefinition = {
+  name: "stop_hierarchy",
+  description:
+    "Ask the user to let tropero halt sessions: their running turns are cancelled, their agents are stopped, and nothing there runs until the user resumes it; you cannot. Nothing is deleted. " +
+    "Nothing happens until the user approves, and the outcome reaches you as a message. Use it when the user tells you to stop work, or when work must not go on and the user should decide.",
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["scope", "reason"],
+    properties: {
+      scope: { type: "string", enum: ["target", "staff", "all"], description: "`target`: one session you supervise and every session under it. `staff`: every session under you. `all`: those and you." },
+      staff: { type: "string", description: "With `target` only: the session's name, as list_staff shows it." },
+      reason: { type: "string", description: "Why, in a sentence or two. The user reads it as your words when deciding." },
+    },
+  },
+};
+
 /** Tool peer (D61): chỉ có khi `peers.enabled` bật, giữa các ghế cùng vai. */
 export const LIST_PEERS: ToolDefinition = {
   name: "list_peers",
@@ -731,7 +749,7 @@ export function parseCriteria(input: Record<string, unknown>, tool: string): Cri
  * `delegate_work`, và `read_evidence` (ghế giám sát thấy một lời mô tả khác).
  */
 export const FIXED_TOOLS: ReadonlyMap<string, ToolDefinition> = new Map(
-  [...AGENT_TOOLS, ...OWNER_TOOLS, LIST_STAFF, INSPECT_STAFF, READ_STAFF_TRANSCRIPT, MESSAGE_STAFF, INTEGRATE_BRANCH, STOP_LEAD, END_WORK, SUBMIT_WORK, MESSAGE_SUPERVISOR, ASK_USER, LIST_ENVIRONMENT, START_COORDINATOR, PREPARE_REPOSITORY, LIST_PEERS, MESSAGE_PEER]
+  [...AGENT_TOOLS, ...OWNER_TOOLS, LIST_STAFF, INSPECT_STAFF, READ_STAFF_TRANSCRIPT, MESSAGE_STAFF, INTEGRATE_BRANCH, STOP_LEAD, END_WORK, SUBMIT_WORK, MESSAGE_SUPERVISOR, ASK_USER, LIST_ENVIRONMENT, START_COORDINATOR, PREPARE_REPOSITORY, STOP_HIERARCHY, LIST_PEERS, MESSAGE_PEER]
     .filter((tool) => tool.name !== READ_EVIDENCE.name)
     .map((tool) => [tool.name, tool]),
 );
