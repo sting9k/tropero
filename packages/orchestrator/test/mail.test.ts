@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { SeatRole, SessionRow } from "@tropero/ledger";
-import { MINUTE, TOOLS, busy, project, quiesce, reply, until, world, type World } from "./world.ts";
+import { MINUTE, NO_INTENT, TOOLS, busy, project, quiesce, reply, until, world, type World } from "./world.ts";
 
 const HERE = "/tmp";
 const open = (w: World, role: SeatRole, cwd: string, prompt?: string) => w.orchestrator.openSeat({ role, provider: "fake/model", cwd, ...(prompt ? { prompt } : {}) });
@@ -56,14 +56,17 @@ describe("a message between a Lead and its supervisor", () => {
   });
 
   it("arrives in the same message as the results of the reader's own agents, after them", async () => {
-    const w = await world();
+    // Không chép lời người vào lời giao: tin làm Lead bận mang lệnh kéo dài lượt, và agent đọc lời đó sẽ bận lâu y như Lead.
+    const w = await world({}, NO_INTENT);
     const manager = await open(w, "manager", HERE);
-    // Lead đang bận một lượt: kết quả và thư cùng chờ lượt đó xong. Lượt đủ dài để cả hai kịp tới trên một máy đang tải nặng.
-    void w.host.deliver(w.lead.hostSessionId, { messageId: "user-busy", text: busy("OK", 1_500), behavior: "queue" });
-    await w.delegate("scout", "Look", reply("SEEN"));
+    // Lead đang bận một lượt: kết quả và thư cùng chờ lượt đó xong.
+    void w.host.deliver(w.lead.hostSessionId, { messageId: "user-busy", text: busy("OK", 3_000), behavior: "queue" });
+    const scout = await w.delegate("scout", "Look", reply("SEEN"));
     await w.ok(manager, "message_staff", { staff: "lead-1", message: "Tell me when the schema is settled." });
+    await until(() => w.ledger.latestResultsOwnedBy(w.lead.id, 1).length === 1, "the result of the scout to be on record");
+    assert.equal((await inbox(w, w.lead)).length, 0, `${scout.handle} ended while the Lead was still in its turn`);
 
-    await until(async () => (await inbox(w, w.lead)).length === 1, "one message to reach the Lead");
+    await until(async () => (await inbox(w, w.lead)).length === 1, "one message to reach the Lead", 10_000);
     const [text] = await inbox(w, w.lead);
     assert.match(text as string, /^\[tropero\] 1 result about your agents; 1 message from manager-1\. No other agents are working for you\.\n\n<agent-result agent="scout-1"/);
     assert.ok((text as string).indexOf("</agent-result>") < (text as string).indexOf("<seat-message "), "the message stands after the result");
