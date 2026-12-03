@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { asHostSessionId, isTroperoError, sleep, type HostSessionId } from "@tropero/core";
 import { assistantText, type HostAdapter, type HostEvent, type SessionSpec, type TranscriptEntry } from "./adapter.ts";
-import { branchExists } from "./git.ts";
 
 export interface BusyTurn {
   prompt: string;
@@ -24,8 +21,8 @@ export interface ContractHarness {
   steerPrompt(word: string): string;
   /** Cấu hình phiên cần thêm để tạo lượt chạy lâu, và cách tạo lượt đó. */
   busySession(): { spec: Partial<SessionSpec>; busy(word: string): BusyTurn };
-  /** `null`: bỏ qua ca worktree. */
-  repoPath: string | null;
+  /** Một thư mục khác `cwd`, ví dụ một worktree của cùng repo. `null`: bỏ qua ca phiên con ở thư mục riêng. */
+  otherCwd: string | null;
   /** `null`: bỏ qua ca khởi động lại. */
   restartHost: (() => Promise<void>) | null;
   dispose(): Promise<void>;
@@ -139,6 +136,17 @@ export function defineHostContract(name: string, setup: () => Promise<ContractHa
       await sleep(h.quietMs);
       const transcript = await h.host.readTranscript(parent.id);
       assert.equal(transcript.filter((entry) => entry.role === "user").length, 1, "the parent must not receive any extra message");
+    });
+
+    it("runs a child in the directory it was given when its parent works in another one, and keeps the link to the parent", async (t) => {
+      if (!h.otherCwd) return t.skip("the harness has no second directory");
+      const parent = await create({ prompt: h.replyPrompt("PARENT") });
+      await h.host.waitForTurn(parent.id, h.turnTimeoutMs);
+      const child = await create({ parentId: parent.id, cwd: h.otherCwd, prompt: h.replyPrompt("APART") });
+      assert.equal((await h.host.waitForTurn(child.id, h.turnTimeoutMs)).status, "idle");
+      const fresh = await h.host.getSession(child.id);
+      assert.deepEqual([fresh?.cwd, fresh?.parentId], [h.otherCwd, parent.id]);
+      assert.equal((await h.host.listSessions()).find((session) => session.id === child.id)?.cwd, h.otherCwd);
     });
 
     it("progress mark: the same while nothing happens, different once the agent has done more", async () => {
@@ -289,25 +297,6 @@ export function defineHostContract(name: string, setup: () => Promise<ContractHa
       );
       assert.equal(fresh.archived, false);
       assert.ok((await h.host.listSessions()).some((s) => s.id === session.id), "it is listed again");
-    });
-
-    it("worktree: refuses to archive with uncommitted changes, keeps the branch when clean", async (t) => {
-      if (!h.repoPath) return t.skip("the harness has no repository");
-      const branchName = `tropero-test/wt-${Date.now().toString(36)}`;
-      const workspace = await h.host.createWorktree({ repoPath: h.repoPath, baseRef: "main", branchName });
-      assert.ok(workspace.directory && existsSync(workspace.directory), "the worktree directory must exist");
-      assert.ok(branchExists(h.repoPath, branchName));
-      const dirty = path.join(workspace.directory, "dirty.txt");
-      writeFileSync(dirty, "uncommitted work\n");
-      await assert.rejects(
-        h.host.archiveWorkspace(workspace.id, { requireClean: true }),
-        (error: unknown) => isTroperoError(error) && error.category === "invalid_request",
-      );
-      assert.ok(existsSync(dirty), "the uncommitted file must survive the refused archive");
-      rmSync(dirty);
-      await h.host.archiveWorkspace(workspace.id, { requireClean: true });
-      await until(async () => !existsSync(workspace.directory as string), 30_000, "the worktree directory to be removed");
-      assert.ok(branchExists(h.repoPath, branchName), "the branch must be kept");
     });
 
     it("host restart: the running turn is never reported completed, and the session resumes", async (t) => {

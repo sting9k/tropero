@@ -13,7 +13,7 @@ defineHostContract("fake host", async () => {
   git(repoPath, ["add", "README.md"]);
   git(repoPath, ["-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "init"]);
 
-  const host = new FakeHost({ worktreeRoot: path.join(root, "worktrees") });
+  const host = new FakeHost();
   await host.connect();
   return {
     host,
@@ -30,7 +30,7 @@ defineHostContract("fake host", async () => {
         started: () => sleep(40),
       }),
     }),
-    repoPath,
+    otherCwd: path.join(root, "elsewhere"),
     restartHost: () => host.simulateRestart(),
     dispose: async () => {
       await host.close();

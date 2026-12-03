@@ -1,6 +1,3 @@
-import { mkdtempSync } from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { TroperoError, asHostSessionId, sleep, type HostSessionId } from "@tropero/core";
 import type {
   Delivery,
@@ -10,19 +7,15 @@ import type {
   HostInfo,
   HostModel,
   HostSession,
-  HostWorkspace,
   ProviderCapabilities,
   SessionSpec,
   TranscriptEntry,
   TurnWait,
-  WorktreeSpec,
 } from "./adapter.ts";
 import { NEVER_SENT } from "./adapter.ts";
-import { git, uncommittedChanges } from "./git.ts";
 
 export interface FakeHostOptions {
   capabilities?: Partial<ProviderCapabilities>;
-  worktreeRoot?: string;
   /** Như Pi: khi khởi động lại, tin đang xếp hàng được ghi vào transcript với `turnId` rỗng. Mặc định (như Claude): tin biến mất. */
   queueSurvivesRestart?: boolean;
   /** Như Pi: khi khởi động lại, lượt bị giết được báo `failed`. Mặc định (như Claude): không báo gì. */
@@ -75,17 +68,14 @@ function parseSteer(text: string): string | null {
 export class FakeHost implements HostAdapter {
   private connected = false;
   private counter = 0;
-  private worktreeRoot: string | null;
   private readonly options: FakeHostOptions;
   private readonly listeners = new Set<(event: HostEvent) => void>();
   private readonly sessions = new Map<string, FakeSessionState>();
-  private readonly workspaces = new Map<string, { directory: string; repoPath: string }>();
   private readonly specs = new Map<string, SessionSpec>();
   private readonly stuck = new Map<string, string>();
 
   constructor(options: FakeHostOptions = {}) {
     this.options = options;
-    this.worktreeRoot = options.worktreeRoot ?? null;
   }
 
   async connect(): Promise<void> {
@@ -163,7 +153,8 @@ export class FakeHost implements HostAdapter {
       cwd: spec.cwd,
       status: "idle",
       parentId: spec.parentId ?? null,
-      workspaceId: spec.workspaceId ?? parent?.session.workspaceId ?? `ws_auto_${this.counter}`,
+      // Như Paseo: một workspace cho mỗi thư mục, nên phiên con ở thư mục của cha thì chung workspace với cha.
+      workspaceId: parent && parent.session.cwd === spec.cwd ? parent.session.workspaceId : `ws_auto_${this.counter}`,
       title: spec.title ?? null,
       labels: { ...(spec.labels ?? {}) },
       archived: false,
@@ -289,38 +280,6 @@ export class FakeHost implements HostAdapter {
     let start = transcript.findLastIndex((entry) => entry.role === "user");
     while (start > 0 && transcript[start - 1]?.role === "user") start--;
     return transcript.slice(Math.max(start, 0)).map((entry) => ({ ...entry }));
-  }
-
-  async createWorktree(spec: WorktreeSpec): Promise<HostWorkspace> {
-    this.requireConnected("host.createWorktree");
-    this.worktreeRoot ??= mkdtempSync(path.join(os.tmpdir(), "tropero-fake-wt-"));
-    const directory = path.join(this.worktreeRoot, spec.branchName.replaceAll("/", "-"));
-    git(spec.repoPath, ["worktree", "add", "-q", "-b", spec.branchName, directory, spec.baseRef]);
-    const id = `ws_${++this.counter}`;
-    this.workspaces.set(id, { directory, repoPath: spec.repoPath });
-    return { id, directory };
-  }
-
-  async archiveWorkspace(id: string, options: { requireClean: boolean }): Promise<void> {
-    this.requireConnected("host.archiveWorkspace");
-    const workspace = this.workspaces.get(id);
-    if (!workspace) {
-      throw new TroperoError({ category: "target_not_found", operation: "host.archiveWorkspace", message: `No workspace ${id}.` });
-    }
-    if (options.requireClean) {
-      const changes = uncommittedChanges(workspace.directory);
-      if (changes.length > 0) {
-        throw new TroperoError({
-          category: "invalid_request",
-          operation: "host.archiveWorkspace",
-          message: `Workspace ${id} has ${changes.length} uncommitted change(s).`,
-          nextAction: "Commit or discard the changes, then retry.",
-          details: { changes },
-        });
-      }
-    }
-    git(workspace.repoPath, ["worktree", "remove", "--force", workspace.directory]);
-    this.workspaces.delete(id);
   }
 
   // --- Điều khiển cho kiểm thử ---

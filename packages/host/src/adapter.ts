@@ -36,9 +36,8 @@ export type McpServerSpec =
 export interface SessionSpec {
   provider: string;
   cwd: string;
+  /** Phiên cha trên host. Phiên con vẫn chạy ở `cwd` của chính nó, kể cả khi cha chạy ở thư mục khác (D78). */
   parentId?: HostSessionId;
-  /** Đặt phiên vào workspace có sẵn thay vì tạo workspace mới. */
-  workspaceId?: string;
   title?: string;
   labels?: Record<string, string>;
   systemPrompt?: string;
@@ -164,17 +163,6 @@ export interface HostModel {
   thinking: string[];
 }
 
-export interface WorktreeSpec {
-  repoPath: string;
-  baseRef: string;
-  branchName: string;
-}
-
-export interface HostWorkspace {
-  id: string;
-  directory: string | null;
-}
-
 export interface HostInfo {
   host: string;
   version: string | null;
@@ -206,7 +194,10 @@ export interface HostAdapter {
   waitForTurn(id: HostSessionId, timeoutMs: number): Promise<TurnWait>;
   /** Huỷ lượt đang chạy, giữ phiên. */
   cancelTurn(id: HostSessionId): Promise<void>;
-  /** Dừng hẳn: huỷ lượt, thu hồi tiến trình, gỡ khỏi danh sách. Các phiên con (`parentId`) còn gắn với nó bị dừng theo. */
+  /**
+   * Dừng hẳn: huỷ lượt, thu hồi tiến trình, gỡ khỏi danh sách. Các phiên con (`parentId`) còn gắn với nó và chạy cùng thư mục
+   * bị dừng theo. Phiên con chạy ở thư mục khác thì không chắc (Paseo 0.18.2 để nó sống): ai cần nó dừng thì tự dừng nó.
+   */
   terminate(id: HostSessionId): Promise<void>;
   /** Cắt một phiên khỏi phiên cha trên host: cha bị dừng thì phiên này không bị dừng theo. Phiên không có cha thì không đổi gì. */
   detach(id: HostSessionId): Promise<void>;
@@ -219,10 +210,6 @@ export interface HostAdapter {
    * `null`: phiên chưa có bước nào.
    */
   progressMark(id: HostSessionId): Promise<string | null>;
-
-  createWorktree(spec: WorktreeSpec): Promise<HostWorkspace>;
-  /** `requireClean`: từ chối khi còn thay đổi chưa commit. Paseo xoá chúng không cảnh báo. */
-  archiveWorkspace(id: string, options: { requireClean: boolean }): Promise<void>;
 }
 
 export function assistantText(entries: TranscriptEntry[]): string {

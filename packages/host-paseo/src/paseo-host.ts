@@ -5,7 +5,6 @@ import { TroperoError, asHostSessionId, isTroperoError, sleep, type HostSessionI
 import {
   AGENT_CAPABILITIES,
   NEVER_SENT,
-  uncommittedChanges,
   type AgentCapability,
   type Delivery,
   type DeliveryAck,
@@ -15,14 +14,12 @@ import {
   type HostModel,
   type HostSession,
   type HostSessionStatus,
-  type HostWorkspace,
   type ProviderCapabilities,
   type SessionSpec,
   type TranscriptEntry,
   type TurnOutcome,
   type TurnUsage,
   type TurnWait,
-  type WorktreeSpec,
 } from "@tropero/host";
 
 /** Bản Paseo thấp nhất được hỗ trợ (ROADMAP.md, D3). */
@@ -342,9 +339,11 @@ export class PaseoHost implements HostAdapter {
       ...(env ? { env } : {}),
       ...(spec.prompt !== undefined ? { prompt: spec.prompt } : {}),
     };
+    // Đo trên 0.18.2: agent có cha được Paseo đặt vào thư mục và workspace của cha, `cwd` xin kèm bị bỏ qua không báo gì.
+    // Mở workspace của đúng thư mục rồi tạo agent trong đó thì nó chạy ở đó và vẫn giữ cha; thư mục trùng của cha thì đó là workspace của cha.
     const agent = await this.guard(
       operation,
-      () => (spec.workspaceId ? client.workspaces.ref(spec.workspaceId).agents.create(shared) : client.agents.create({ ...shared, cwd: spec.cwd })),
+      async () => (spec.parentId ? (await client.workspaces.open(spec.cwd)).agents.create(shared) : client.agents.create({ ...shared, cwd: spec.cwd })),
       undefined,
       this.createTimeoutMs,
     );
@@ -482,48 +481,6 @@ export class PaseoHost implements HostAdapter {
     };
     const next = page.window?.nextSeq ?? 0;
     return next === 0 ? null : `${page.epoch ?? ""}:${next}`;
-  }
-
-  async createWorktree(spec: WorktreeSpec): Promise<HostWorkspace> {
-    const operation = "host.createWorktree";
-    const client = this.requireClient(operation);
-    const workspace = await this.guard(
-      operation,
-      () =>
-        client.workspaces.create({
-          source: { kind: "worktree", cwd: spec.repoPath, action: "branch-off", refName: spec.baseRef, branchName: spec.branchName },
-        }),
-      undefined,
-      this.createTimeoutMs,
-    );
-    for (let attempt = 0; attempt < 60 && !workspace.directory; attempt++) {
-      await sleep(250);
-      await this.guard(operation, () => workspace.refresh()).catch(() => null);
-    }
-    return { id: workspace.id, directory: workspace.directory };
-  }
-
-  async archiveWorkspace(id: string, options: { requireClean: boolean }): Promise<void> {
-    const operation = "host.archiveWorkspace";
-    const client = this.requireClient(operation);
-    const workspace = client.workspaces.ref(id);
-    await this.guard(operation, () => workspace.refresh());
-    if (options.requireClean && workspace.directory) {
-      const changes = uncommittedChanges(workspace.directory);
-      if (changes.length > 0) {
-        throw new TroperoError({
-          category: "invalid_request",
-          operation,
-          message: `Workspace ${id} has ${changes.length} uncommitted change(s); Paseo would delete them on archive.`,
-          nextAction: "Commit or discard the changes, then retry.",
-          details: { directory: workspace.directory, changes },
-        });
-      }
-    }
-    const result = await this.guard(operation, () => client.workspaces.archive(id));
-    if (result.error) {
-      throw new TroperoError({ category: "internal_failure", operation, message: `Paseo could not archive the workspace: ${result.error}` });
-    }
   }
 
   // --- Nội bộ ---

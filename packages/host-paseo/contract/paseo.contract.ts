@@ -37,7 +37,7 @@ const steerPrompt = (word: string) =>
 const slowPrompt = (word: string) =>
   `Call the tool \`slow_wait\` from the MCP server \`tropero_test\` with seconds=${SLOW_SECONDS}. After it returns, reply with exactly ${word} and nothing else.`;
 
-function scratchRepo(): { root: string; repoPath: string } {
+function scratchRepo(): { root: string; repoPath: string; worktree: string } {
   const base = path.join(repoRoot, ".tropero-test");
   mkdirSync(base, { recursive: true });
   const root = mkdtempSync(path.join(base, "paseo-"));
@@ -46,7 +46,10 @@ function scratchRepo(): { root: string; repoPath: string } {
   writeFileSync(path.join(repoPath, "README.md"), "# contract test repository\n");
   git(repoPath, ["add", "README.md"]);
   git(repoPath, ["-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "init"]);
-  return { root, repoPath };
+  // Một worktree của cùng repo: thư mục mà một agent làm việc cách ly được giao (D78).
+  const worktree = path.join(root, "worktree");
+  git(repoPath, ["worktree", "add", "-q", "-b", "apart", worktree]);
+  return { root, repoPath, worktree };
 }
 
 async function restartDaemon(): Promise<void> {
@@ -98,7 +101,7 @@ for (const provider of providers.length ? providers : ["(not configured)"]) {
       const host = new PaseoHost({ url: url as string, clientId: "tropero-contract" });
       await host.connect();
       const tools = await startSlowToolServer();
-      const { root, repoPath } = scratchRepo();
+      const { root, repoPath, worktree } = scratchRepo();
       return {
         host,
         provider,
@@ -108,7 +111,7 @@ for (const provider of providers.length ? providers : ["(not configured)"]) {
         replyPrompt,
         steerPrompt,
         busySession: () => busySessionFor(host, provider, tools),
-        repoPath,
+        otherCwd: worktree,
         restartHost: daemonHome ? restartDaemon : null,
         dispose: async () => {
           await host.close();
@@ -124,7 +127,7 @@ for (const provider of providers.length ? providers : ["(not configured)"]) {
 describe("Paseo specifics", { skip }, () => {
   let host: PaseoHost;
   let tools: SlowToolServer;
-  let scratch: { root: string; repoPath: string };
+  let scratch: ReturnType<typeof scratchRepo>;
   const provider = providers[0] as string;
 
   before(async () => {
