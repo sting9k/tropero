@@ -218,7 +218,7 @@ async function serve(args: Parsed, io: CliIo, argv: string[]): Promise<number> {
         peers: config.get<boolean>("peers.enabled"),
         expireAfterMs: config.get<number>("retention.days") * 24 * 60 * 60_000,
       },
-      work: { lead: { provider: config.get<string>("lead.provider") || null, mode: config.get<import("@tropero/ledger").LeadMode>("lead.mode") } },
+      lead: { provider: config.get<string>("lead.provider") || null, mode: config.get<import("@tropero/ledger").LeadMode>("lead.mode") },
       onFatal: fatal,
       maxRssMb: config.get<number>("maxRssMb"),
       ...(notify !== "" ? { notifyCommand: notify } : {}),

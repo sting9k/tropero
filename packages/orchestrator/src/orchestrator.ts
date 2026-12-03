@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import {
   TroperoError,
@@ -16,7 +17,7 @@ import {
   type ToolResult,
   type ToolSurface,
 } from "@tropero/core";
-import { projectKey, projectName, type AgentDefinition } from "@tropero/definitions";
+import { projectKey, projectName, projectRoot, type AgentDefinition } from "@tropero/definitions";
 import { finalMessage, wasProcessed, type AgentCapability, type HostAdapter, type HostEvent, type HostSession, type TranscriptEntry, type TurnOutcome } from "@tropero/host";
 import {
   isSeat,
@@ -51,6 +52,7 @@ import { describeLane, laneOutside, lanesOverlap, normalizeLane, WHOLE_DIRECTORY
 import {
   answerMessage,
   childBrief,
+  coordinatorBrief,
   criterionId,
   describeAge,
   expiredOn,
@@ -65,6 +67,7 @@ import {
   operatorMessage,
   plural,
   quoteAgentText,
+  quotePath,
   reanchorMessage,
   resumeBrief,
   SEAT_TITLE,
@@ -87,6 +90,7 @@ import {
   FIXED_TOOLS,
   MESSAGE_SUPERVISOR,
   STAFF_EVIDENCE,
+  START_COORDINATOR,
   cleanTitle,
   delegateTool,
   optionalCount,
@@ -272,6 +276,8 @@ export class Orchestrator implements ToolSurface {
   private readonly renewing = new Set<SessionId>();
   /** Một lượt đặt tên workspace đang chạy: lượt thứ hai không chen vào. */
   private naming = false;
+  /** Dự án mà một ghế đang được mở cho Chief (D100): hai lời gọi sát nhau không mở hai ghế ở một chỗ, và không cùng lọt qua trần số ghế. */
+  private readonly seating = new Set<string>();
   /** Phiên đã được cấp token nhưng chưa có bản ghi trong sổ cái. */
   private readonly starting = new Map<SessionId, Starting>();
   /** Dấu tiến triển gần nhất của từng agent đang chạy, và kích thước context lần đo trước. Mất khi khởi động lại: đồng hồ đứng lâu tính lại từ đầu. */
@@ -406,6 +412,7 @@ export class Orchestrator implements ToolSurface {
       approvals: this.approvals,
       onError: (error) => this.options.onError?.(error),
       checkLead: (lead) => void this.seatSetup("lead", lead.provider, lead.cwd, lead.project, lead.mode, "tool.delegate_work", true),
+      leadFor: (caller) => this.leadFor(caller),
       requireDay: (caller, operation) => this.day.requireOpen(caller, operation),
       trusted: (project) => this.trusted(project),
       openLead: (lead) =>
@@ -487,30 +494,158 @@ export class Orchestrator implements ToolSurface {
     const project = projectOf(input.cwd);
     const setup = this.seatSetup(input.role, input.provider, input.cwd, project, input.mode ?? DEFAULT_MODE[input.role], operation);
     this.requireVacant(input.role, project, operation);
-    const handle = `${input.role}-${this.ledger.nextSequence(`handle:${input.role}`)}`;
+    return (await this.seatAt({ ...input, project, setup, operation })).seat;
+  }
+
+  /**
+   * Mở một ghế đã qua các phép kiểm của người gọi: đặt tên, và với một Manager thì trao việc Manager trước để lại (D89).
+   * `prompt` nhận tên ghế, để lời mở gọi được ghế bằng tên. `tookOver`: Manager này đã nhận việc đang đứng.
+   */
+  private async seatAt(input: {
+    role: SeatRole;
+    provider: string;
+    cwd: string;
+    project: string;
+    setup: ReturnType<Orchestrator["seatSetup"]>;
+    operation: string;
+    prompt?: string | ((handle: string) => string);
+    title?: string;
+    recovery?: "adopt" | "discard";
+    onCommit?: (row: SessionRow) => void;
+  }): Promise<{ seat: SessionRow; tookOver: boolean }> {
+    const { role, project } = input;
+    const handle = `${role}-${this.ledger.nextSequence(`handle:${role}`)}`;
+    const prompt = typeof input.prompt === "function" ? input.prompt(handle) : input.prompt;
+    let tookOver = false;
     // Manager mở trên một dự án còn việc do Manager trước giao: nó nhận việc đó bằng một tin, ghi cùng giao dịch với phiên (D89).
     const takeOver = (row: SessionRow) => {
       const lines = this.work.standing(project);
-      if (lines.length > 0) this.ledger.enqueueMessage({ recipientId: row.id, kind: WORK_STANDING_KIND, body: workStandingMessage({ handle, lines }), behavior: "queue", refId: null });
+      tookOver = lines.length > 0;
+      if (tookOver) this.ledger.enqueueMessage({ recipientId: row.id, kind: WORK_STANDING_KIND, body: workStandingMessage({ handle, lines }), behavior: "queue", refId: null });
     };
     try {
       const seat = await this.launchSeat({
-        role: input.role,
+        role,
         provider: input.provider,
         cwd: input.cwd,
         project,
         handle,
-        setup,
+        setup: input.setup,
         ...(input.title !== undefined ? { title: input.title } : {}),
-        ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
-        ...(input.role === "manager" ? { onCommit: takeOver } : {}),
+        ...(prompt !== undefined ? { prompt } : {}),
+        ...(input.recovery ? { recovery: input.recovery } : {}),
+        onCommit: (row) => {
+          if (role === "manager") takeOver(row);
+          input.onCommit?.(row);
+        },
       });
-      if (input.role === "manager") this.touch(seat.id);
-      return seat;
+      if (role === "manager") this.touch(seat.id);
+      return { seat, tookOver };
     } catch (error) {
       // Hai lệnh mở cùng một ghế chạy sát nhau: chỉ mục duy nhất của sổ cái chặn lệnh sau, và lý do được nói lại bằng lời của ghế.
-      this.requireVacant(input.role, project, operation);
+      this.requireVacant(role, project, input.operation);
       throw error;
+    }
+  }
+
+  /** Provider và chế độ của Lead mà tropero mở thay một ghế giám sát (D83, D100). */
+  private leadFor(caller: SessionRow): { provider: string; mode: LeadMode } {
+    return { provider: this.options.lead?.provider ?? caller.provider, mode: this.options.lead?.mode ?? "flexible" };
+  }
+
+  /**
+   * Chief mở một Manager hoặc một Lead cho một dự án (D100). Lời của người với Chief đi cùng nguyên văn: bản ghi lời của ghế mới
+   * được gieo từ bản của Chief, nên việc ghế đó giao về sau phục vụ đúng lời đó. Chief chỉ viết `part`. Không mở gì ở chỗ đã có
+   * một ghế giữ: khi đó câu trả lời nêu tên ghế ấy, để Chief chỉ người tới nó (D98).
+   */
+  private async startCoordinator(caller: SessionRow, input: { role: string; directory: string; part: string }): Promise<string> {
+    const operation = `tool.${START_COORDINATOR.name}`;
+    const refuse = (message: string, nextAction: string) => new TroperoError({ category: "invalid_request", operation, message, nextAction });
+    const chief = caller.handle ?? caller.id;
+    if (input.role !== "manager" && input.role !== "lead") throw refuse(`"role" must be "manager" or "lead"; you passed "${label(input.role)}".`, "Call again with one of the two.");
+    const role = input.role;
+    if (input.part.length > this.limits.mailMaxChars) {
+      throw refuse(`"part" has ${input.part.length} characters, and the limit is ${this.limits.mailMaxChars}.`, "Say only which part of what the user asked is for this session: it gets the user's own messages from tropero.");
+    }
+    if (!path.isAbsolute(input.directory)) throw refuse(`"directory" must be an absolute path; you passed ${quotePath(input.directory)}.`, "Take the path from list_environment.");
+    const cwd = await realpath(input.directory).catch(() => null);
+    if (cwd === null || !(await stat(cwd)).isDirectory()) {
+      throw refuse(`There is no folder at ${quotePath(input.directory)}.`, "Take the path from list_environment. A folder that does not exist yet is for the user to create.");
+    }
+    if (await this.work.owns(cwd)) {
+      throw refuse(`${quotePath(cwd)} is a worktree that tropero made for one piece of work, and it is removed when that work ends: no session is opened there.`, "Take the folder of the project from list_environment.");
+    }
+    this.day.requireOpen(caller, operation);
+    const project = projectOf(cwd);
+    const root = quotePath(projectRoot(project));
+    const splits = this.work.gives({ role: "manager", project });
+    if (role === "manager" && !splits) {
+      throw refuse(`${root} is not a Git repository, and a Manager works by giving each piece of work to a Lead on a branch of its own: it could give no work there.`, 'Open a Lead there instead: "role": "lead".');
+    }
+    if (!this.trusted(project)) {
+      throw new TroperoError({
+        category: "not_authorized",
+        operation,
+        message: `The user has not trusted the project at ${root}, so no session is opened there for you: a session that starts in a folder loads the settings and commands that folder carries.`,
+        nextAction: `Only the user can trust it, with "tropero trust ${root}". Tell them that; do not look for another folder that reaches the same files.`,
+      });
+    }
+    // Chỗ đã có ghế giữ, và trần số ghế: xét lại sau lần chờ đọc transcript, ngay trước khi mở.
+    const toIt = (name: string) => `Nothing was opened, and nothing was sent to ${name}. What the user wants there, the user says to ${name} in the Paseo app: tell them its name.`;
+    const held = (): string | null => {
+      const here = this.ledger.openSeats().filter((seat) => seat.project === project);
+      const manager = here.find((seat) => seat.role === "manager")?.handle;
+      if (manager) return `Already open: ${manager} is the Manager of this project${role === "lead" ? ", and work in a project that has a Manager goes through it" : ""}. ${toIt(manager)}`;
+      const lead = role === "lead" ? here.find((seat) => seat.role === "lead" && seat.kind !== "managed")?.handle : undefined;
+      if (!lead) return null;
+      const several = splits ? " For several pieces of work in this repository, open a Manager here instead: it gives each piece to a Lead on a branch of its own." : "";
+      return `Already open: ${lead} is a Lead in this project. ${toIt(lead)}${several}`;
+    };
+    const room = () => {
+      if (this.seating.has(project)) throw new TroperoError({ category: "agent_busy", operation, message: "A session is being opened in this project right now.", nextAction: "Call list_staff in a moment to see it." });
+      const open = this.ledger.openSeats().length + this.seating.size;
+      if (open < this.limits.maxOpenSeats) return;
+      throw refuse(
+        `${plural(open, "Lead, Manager or Chief is", "Leads, Managers and Chiefs are")} open, and from ${this.limits.maxOpenSeats} on you cannot open another.`,
+        'Only the user can make room: "tropero close <name>" retires one, and the limit is theirs to raise. Tell them which sessions list_environment shows without work.',
+      );
+    };
+    const already = held();
+    if (already) return already;
+    room();
+    const { provider, mode } = role === "manager" ? { provider: caller.provider, mode: DEFAULT_MODE.manager } : this.leadFor(caller);
+    const setup = this.seatSetup(role, provider, cwd, project, mode, operation);
+    // Lời của người được chép sau mọi phép kiểm khác (như D70): không có lời nào thì không có gì để một ghế mới phục vụ.
+    const intent = await this.intents.capture(caller, null, null, { always: true });
+    if (!intent) throw refuse("The user has not asked you for anything yet. A session is opened only to carry out something the user asked for.", "Wait until the user tells you what they want.");
+    const now = held();
+    if (now) return now;
+    room();
+    this.seating.add(project);
+    try {
+      const shown = this.limits.intentMaxChars > 0 ? this.intents.view(intent) : null;
+      const { seat, tookOver } = await this.seatAt({
+        role,
+        provider,
+        cwd,
+        project,
+        setup,
+        operation,
+        // Chết giữa lúc mở: phiên host tạo dở không được nhận về làm một ghế thiếu lời người; Chief hoặc người mở lại.
+        recovery: "discard",
+        prompt: (handle) => coordinatorBrief({ handle, role, chief, root: projectRoot(project), intent: shown, part: input.part }),
+        onCommit: (row) => {
+          this.intents.seed(row.id, intent);
+          this.ledger.noteOrigin(row.id, caller.id, input.part.trim());
+        },
+      });
+      return [
+        `Started: ${seat.handle}, ${role === "manager" ? "the Manager of the project" : "a Lead"} in ${root}, on ${provider}.`,
+        `It opened with ${shown ? "the user's messages to you, unchanged, and with " : ""}your part.${tookOver ? " It also took over the unfinished work that the Manager before it gave in this project." : ""}`,
+        `It answers to you: list_staff shows it. The user talks to it in the Paseo app, in the workspace named "${workspaceTitle(seat)}".`,
+      ].join("\n");
+    } finally {
+      this.seating.delete(project);
     }
   }
 
@@ -687,6 +822,7 @@ export class Orchestrator implements ToolSurface {
               }
             : null,
         mail: this.supervision.handoffMail(root),
+        origin: ((origin) => (origin ? { chief: this.ledger.getSession(origin.openedBy)?.handle ?? "the Chief", part: origin.part } : null))(this.ledger.originOf(root.id)),
         asked: this.asks.openOf(root.id).map((ask) => ({ question: ask.question, ageMs: this.clock.now() - ask.createdAt })),
         note: note.text,
         standing: root.role === "manager" && root.project !== null ? this.work.standing(root.project) : [],
@@ -2097,6 +2233,8 @@ export class Orchestrator implements ToolSurface {
           return { text: await this.asks.ask(session, text("question")) };
         case "list_environment":
           return { text: (await this.readEnvironment(optionalText(input, "filter") ?? null)).text };
+        case "start_coordinator":
+          return { text: await this.startCoordinator(session, { role: text("role"), directory: text("directory"), part: text("part") }) };
         case "list_peers":
           return { text: this.supervision.peers(session) };
         case "delegate_work": {

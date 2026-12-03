@@ -767,4 +767,14 @@ export const MIGRATIONS: readonly string[] = [
   ) STRICT;
   CREATE INDEX seat_workspaces_owed ON seat_workspaces(session_id) WHERE owes = 1;
   `,
+  // 24: ghế do Chief mở (D100).
+  `
+  -- Một dòng cho mỗi ghế mà một Chief đã mở: ai mở, và phần việc của ghế đó, nguyên văn như Chief viết lúc mở.
+  -- Lời của người đi cùng nằm ở bảng intents; dòng này giữ phần còn lại của lời mở, để phiên host sau của ghế vẫn có nó.
+  CREATE TABLE seat_origins (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id),
+    opened_by  TEXT NOT NULL REFERENCES sessions(id),
+    part       TEXT NOT NULL
+  ) STRICT;
+  `,
 ];

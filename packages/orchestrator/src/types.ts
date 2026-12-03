@@ -128,6 +128,8 @@ export interface OrchestratorLimits {
   environmentTokensPerDay: number;
   /** Số câu một ghế giám sát được để mở với người cùng lúc (D104); câu kế tiếp bị từ chối. */
   askMaxOpen: number;
+  /** Số ghế (Lead, Manager, Chief) đang mở mà từ đó Chief không mở thêm được ghế nào (D100). Lệnh của chính người không bị chặn. */
+  maxOpenSeats: number;
   /**
    * Thời gian hoạt động của một nhiệm vụ được cộng theo từng vòng xử lý, mỗi lần tối đa chừng này. Một quãng dài hơn
    * giữa hai vòng nghĩa là máy đã ngủ hoặc tropero đã tắt, không phải agent đã làm việc suốt quãng đó.
@@ -300,8 +302,6 @@ export interface WorkEnd {
 export interface WorkOptions {
   /** Thư mục của tropero trên máy này, ví dụ `~/.tropero`: worktree nằm dưới `worktrees/`, log của lệnh `setup` dưới `logs/`. */
   dir: string;
-  /** Provider và chế độ của các Lead được giao việc. Bỏ trống: provider của Manager, chế độ `flexible`. */
-  lead?: { provider?: string | null; mode?: LeadMode };
 }
 
 /** Trần token của một cây và mức đã dùng. */
@@ -345,6 +345,11 @@ export interface OrchestratorOptions {
    * trong đó chạy, và Chief không mở được ghế nào ở đó (D100). Bỏ trống: không dự án nào được tin.
    */
   trusted?: (project: string) => boolean;
+  /**
+   * Provider và chế độ của Lead mà tropero mở thay một ghế giám sát: Lead nhận việc của một Manager (D83) và Lead do Chief mở
+   * (D100). Bỏ trống: provider của ghế đó, chế độ `flexible`.
+   */
+  lead?: { provider?: string | null; mode?: LeadMode };
   /** Kênh peer giữa các ghế cùng vai (D61). Mặc định tắt: khi đó không phiên nào thấy `list_peers` và `message_peer`. */
   peers?: boolean;
   /** Model mà Lead và agent được chọn cho từng lần giao, dạng `provider/model` (D52). Rỗng (mặc định): không có lựa chọn nào. */
@@ -741,6 +746,7 @@ export const DEFAULT_LIMITS: OrchestratorLimits = {
   mailMaxWaiting: 5,
   mailPerHour: 20,
   askMaxOpen: 3,
+  maxOpenSeats: 12,
   environmentTokensPerDay: 100_000_000,
   activeStepMaxMs: 5 * 60_000,
 };

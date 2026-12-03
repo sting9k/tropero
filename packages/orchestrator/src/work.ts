@@ -68,6 +68,8 @@ export interface WorkDeps {
   requireDay(caller: SessionRow, operation: string): void;
   /** Dự án đã được người tin chưa (D80). */
   trusted(project: string): boolean;
+  /** Provider và chế độ của Lead mà tropero mở thay một ghế giám sát đứng ở `caller` (D83). */
+  leadFor(caller: SessionRow): { provider: string; mode: LeadMode };
   /** Mở ghế Lead của một phân công. `onCommit` chạy trong giao dịch ghi phiên; nó ném lỗi thì phiên host bị dừng. */
   openLead(input: { handle: string; provider: string; mode: LeadMode; cwd: string; project: string; title: string; prompt: string; onCommit(row: SessionRow): void }): Promise<SessionRow>;
   /** Đóng một ghế theo đường của `tropero close`. `onClose` chạy trong cùng giao dịch đóng phiên. */
@@ -275,8 +277,7 @@ export class Work {
     const base = await resolveCommit(project, target);
     if (base === null) throw refuse(`The branch ${branch} has no commits yet, so a Lead has nothing to start from.`, "Tell the user to make a first commit.");
     const writes = input.writes === null ? null : normalizeLane(input.writes, operation);
-    const provider = options.lead?.provider ?? caller.provider;
-    const mode = options.lead?.mode ?? "flexible";
+    const { provider, mode } = this.deps.leadFor(caller);
     this.deps.checkLead({ provider, mode, cwd: caller.cwd, project });
     const declaration = await this.declared(project, base);
     if (!declaration.ok) {
@@ -343,6 +344,13 @@ export class Work {
     return path.join(await canonicalPath((this.options as WorkOptions).dir), "worktrees", `${named}-${createHash("sha256").update(project).digest("hex").slice(0, 8)}`);
   }
 
+  /** Thư mục này nằm trong một worktree tropero tạo cho một việc: nó bị gỡ khi việc đó xong, nên không ghế nào được mở ở đó. */
+  async owns(cwd: string): Promise<boolean> {
+    if (this.options === null) return false;
+    const inside = path.relative(path.join(await canonicalPath(this.options.dir), "worktrees"), cwd);
+    return inside !== "" && !inside.startsWith("..") && !path.isAbsolute(inside);
+  }
+
   /** Tên worktree chưa ai dùng: sổ cái này, nhánh, ref lưu và thư mục đều chưa có nó. Một nhà tropero khác trên cùng repo có thể đã lấy cùng số. */
   private async freeName(project: string, root: string, wanted: string): Promise<string> {
     for (let attempt = 1; ; attempt++) {
@@ -387,7 +395,7 @@ export class Work {
         project: assignment.project,
         title: `${assignment.handle}: ${assignment.title}`,
         // Người tắt việc chép lời (`intentMaxChars` bằng 0) thì lời giao không mang lời người; luật "người phải đã nói" vẫn đã được kiểm.
-        prompt: assignmentBrief({ handle: assignment.handle, intent: this.limits.intentMaxChars > 0 ? this.deps.intents.view(intent) : null, work: this.view(assignment, worktree) }),
+        prompt: assignmentBrief({ handle: assignment.handle, intent: this.limits.intentMaxChars > 0 ? this.deps.intents.viewPassed(intent) : null, work: this.view(assignment, worktree) }),
         onCommit: (row) => {
           this.deps.intents.seed(row.id, intent);
           this.store.readyWorktree(worktree.id, row.id);

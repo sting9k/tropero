@@ -31,8 +31,8 @@ export interface DaemonOptions {
   log?: (line: string) => void;
   orchestrator?: Pick<OrchestratorOptions, "onUnsupported" | "limits" | "coalesceMs" | "sweepMs" | "debounceMs" | "retentionMs" | "expireAfterMs" | "healthEveryMs" | "modelChoices" | "candidates" | "peers">;
   outbox?: { deliverTimeoutMs?: number; resendGraceMs?: number; confirmGraceMs?: number };
-  /** Provider và chế độ của Lead mà một Manager giao việc (G9). Worktree và log của việc đó nằm dưới `home`. */
-  work?: Pick<WorkOptions, "lead">;
+  /** Provider và chế độ của Lead mà tropero mở thay một Manager (G9) hay một Chief (G10). */
+  lead?: OrchestratorOptions["lead"];
   /** `false`: agent chạy với cấu hình của máy thay vì trong room. Mặc định: room ở `<home>/rooms`. */
   rooms?: Rooms | false;
   /**
@@ -191,7 +191,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const workOff = found?.supported ? null : `Git ${MIN_GIT.join(".")} or newer is needed, and this machine has ${found ? found.raw : "no git that runs"}`;
     if (workOff !== null) log(`warning: Managers cannot give work to Leads: ${workOff}`);
     const trust = new TrustStore(options.home);
-    const work: WorkOptions | null = workOff === null ? { dir: options.home, ...options.work } : null;
+    const work: WorkOptions | null = workOff === null ? { dir: options.home } : null;
 
     const runtime = new Runtime({ host: options.host, ledger, onError, ...(options.outbox ? { outbox: options.outbox } : {}) });
     const orchestrator = new Orchestrator({
@@ -204,6 +204,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       onError,
       onNeedsHuman: (item) => needsHuman(item),
       trusted: (project) => trust.isTrusted(project),
+      ...(options.lead ? { lead: options.lead } : {}),
       ...(work ? { work } : {}),
       ...options.orchestrator,
     });

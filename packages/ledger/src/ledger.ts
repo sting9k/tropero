@@ -1968,6 +1968,19 @@ export class Ledger {
     return rows;
   }
 
+  // --- Ghế do Chief mở (D100) ---
+
+  /** Ghi ai đã mở một ghế và phần việc viết cho nó. Gọi trong giao dịch ghi phiên của ghế đó. */
+  noteOrigin(sessionId: SessionId, openedBy: SessionId, part: string): void {
+    this.run("INSERT INTO seat_origins (session_id, opened_by, part) VALUES (?, ?, ?)", sessionId, openedBy, part);
+  }
+
+  /** `null`: ghế do người mở, hoặc là Lead của một phân công. */
+  originOf(sessionId: SessionId): { openedBy: SessionId; part: string } | null {
+    const row = this.get("SELECT opened_by, part FROM seat_origins WHERE session_id = ?", sessionId);
+    return row ? { openedBy: asSessionId(row.opened_by as string), part: row.part as string } : null;
+  }
+
   // --- Workspace của ghế (D99) ---
 
   /** Ghi workspace mà phiên host hiện tại của một ghế đang ở; `null`: host không có. Workspace mới thì còn nợ một lần đặt tên. */

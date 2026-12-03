@@ -103,8 +103,11 @@ export interface IntentView {
   ref: string;
   /** Phiên gốc đã nhận những lời này, ví dụ `lead-1`. */
   to: string;
-  /** Ghế giám sát đã nghe một phần các lời này rồi giao việc cho `to` (D70), ví dụ `manager-1`; `null`: mọi lời đều nói thẳng với `to`. */
-  passedBy: string | null;
+  /**
+   * Các ghế đã nghe một phần các lời này trước khi chúng tới `to` (D70, D100), ví dụ `["chief-1", "manager-1"]`; mỗi tin như thế
+   * mang nhãn `said to <ghế>`. Rỗng: mọi lời đều nói thẳng với `to`.
+   */
+  passedBy: string[];
   /** Phần được chèn vào lời giao; có thể đã cắt bớt các tin cũ. */
   text: string;
   /** Có phần không nằm trong `text`. */
@@ -147,6 +150,12 @@ function placeBlock(place: NonNullable<BriefInput["place"]>, owner: string): str
 - It is a fresh checkout: files that Git ignores, such as installed dependencies and build output, are not in it.${setup}`;
 }
 
+/** Ví dụ `["chief-1", "manager-1"]` → `` `chief-1` and `manager-1` ``; `tick` rỗng thì không có dấu mã. */
+const listed = (names: string[], tick = "`") => {
+  const shown = names.map((name) => `${tick}${name}${tick}`);
+  return shown.length <= 2 ? shown.join(" and ") : `${shown.slice(0, -1).join(", ")} and ${shown.at(-1)}`;
+};
+
 /** Khối lời của người. Agent không có tool thì không hỏi lại được, nên lối xử lý khi vênh nhau khác đi. */
 function intentBlock(intent: IntentView | null, canAsk: boolean): string {
   if (!intent) return "";
@@ -160,11 +169,14 @@ function intentBlock(intent: IntentView | null, canAsk: boolean): string {
     : "";
   // Thứ duy nhất bị đổi trong lời của người: thẻ có thể đóng chính khối này.
   const text = intent.text.replaceAll(/<(\/?)user-messages/gi, "&lt;$1user-messages");
-  // Cây của một Lead nhận việc từ ghế giám sát (D70): một phần lời là nói với ghế đó, và mỗi tin mang nhãn riêng.
-  const heard = intent.passedBy ? `\`${intent.passedBy}\`, which gave \`${intent.to}\` its work, and to \`${intent.to}\`; each message says which` : `\`${intent.to}\``;
+  // Cây của một ghế nhận việc qua ghế khác (D70, D100): một phần lời là nói với các ghế đó, và mỗi tin mang nhãn riêng.
+  const passed = intent.passedBy.length > 0;
+  const heard = passed
+    ? `, unchanged, from the user's own messages to ${listed(intent.passedBy)}, through which \`${intent.to}\` got its work, and to \`${intent.to}\`: a message marked "said to" was said to the session it names, the others to \`${intent.to}\``
+    : ` from the user's own messages to \`${intent.to}\`, unchanged`;
   return `# From the user
-tropero copied this from the user's own messages to ${heard}, unchanged. No agent wrote it and no agent can edit it. Where two messages disagree, the later one counts.
-The user was speaking to ${intent.passedBy ? "them" : `\`${intent.to}\``}, not to you. Read it for what the user wants: the outcome, the facts and the limits; a limit on the work binds you as well. What it tells \`${intent.to}\` to do itself, such as which agents to start or how to reply to a message, was for \`${intent.to}\` alone: your task below is how \`${intent.to}\` organised the work, and a message tropero sends you is yours to act on as it says. It may cover more than your task; the task says which part is yours.
+tropero copied this${heard}. No agent wrote it and no agent can edit it. Where two messages disagree, the later one counts.
+The user was speaking to ${passed ? "them" : `\`${intent.to}\``}, not to you. Read it for what the user wants: the outcome, the facts and the limits; a limit on the work binds you as well. What it tells \`${intent.to}\` to do itself, such as which agents to start or how to reply to a message, was for \`${intent.to}\` alone: your task below is how \`${intent.to}\` organised the work, and a message tropero sends you is yours to act on as it says. It may cover more than your task; the task says which part is yours.
 If the task asks for an outcome the user's words rule out, or for something a limit of the user forbids, the user's words win: ${conflict}.
 <user-messages ref="${intent.ref}">
 ${text}
@@ -287,12 +299,14 @@ ${work.acceptance.map((text, index) => `- ${criterionId(index)}: ${oneLine(quote
 export function assignmentBrief(input: { handle: string; intent: IntentView | null; work: AssignmentView }): string {
   const { intent, work } = input;
   // `intent` là `null` khi người đã tắt việc chép lời (`intentMaxChars` bằng 0): khi đó chỉ còn phần ghế giám sát viết.
+  // Lời tới Manager qua một ghế phía trên (D100) thì mỗi tin nói người đã nói nó với ai; không thì mọi lời đều nói với Manager.
+  const heard = intent && intent.passedBy.length > 0 ? intent.passedBy : [work.from];
   const said = intent
     ? `
 
 # From the user
-tropero copied this from the user's own messages to \`${work.from}\`, unchanged. No session wrote it and none can edit it. Where two messages disagree, the later one counts.
-The user was speaking to \`${work.from}\`. It may cover more than your work: the next section says which part is yours. If that section asks for an outcome the user's words rule out, or for something a limit of the user forbids, the user's words win: leave that part undone and tell \`${work.from}\` with \`message_supervisor\`.
+tropero copied this from the user's own messages to ${listed(heard)}, unchanged${heard.length > 1 ? "; each message says to which" : ""}. No session wrote it and none can edit it. Where two messages disagree, the later one counts.
+The user was speaking to ${heard.length > 1 ? "them" : listed(heard)}. It may cover more than your work: the next section says which part is yours. If that section asks for an outcome the user's words rule out, or for something a limit of the user forbids, the user's words win: leave that part undone and tell \`${work.from}\` with \`message_supervisor\`.
 <user-messages ref="${intent.ref}">
 ${intent.text.replaceAll(/<(\/?)user-messages/gi, "&lt;$1user-messages")}
 </user-messages>${intent.shortened ? `\nOlder messages were left out to keep this short. Read all of it with read_evidence, ref "${intent.ref}".` : ""}`
@@ -305,6 +319,40 @@ ${assignmentBlock(work)}
 - Plan, delegate and check as a Lead does. tropero puts ${intent ? "the user's messages above, unchanged, and " : ""}the limits of this assignment into every task you delegate.
 - The user may also speak to you here. What the user says to you counts over what \`${work.from}\` wrote${intent ? ", and tropero passes it on to your agents with the rest" : ""}.${limited(work.writes) ? ` The lane is the exception: tropero checks it on every submission, whoever asked for the change, so tell \`${work.from}\` before you change anything outside it.` : ""}
 - Write to \`${work.from}\` with \`message_supervisor\` when you cannot do the work as it is written, when it must decide something that affects other Leads, or when the work waits on a decision of the user: the user may not be reading this session, and \`${work.from}\` is where they asked for the work.`;
+}
+
+/**
+ * Lời mở của một ghế do Chief mở (D100): lời của người với Chief trước, nguyên văn; rồi phần Chief viết, ghi rõ là của một phiên.
+ * Mở đầu bằng tiền tố hệ thống, để chính nó không bị chép lại thành lời của người. `intent` là `null` khi việc chép lời đang tắt.
+ */
+export function coordinatorBrief(input: { handle: string; role: "manager" | "lead"; chief: string; root: string; intent: IntentView | null; part: string }): string {
+  const { chief, intent } = input;
+  const said = intent
+    ? `
+
+# From the user
+tropero copied this from the user's own messages to \`${chief}\`, unchanged. No session wrote it and none can edit it. Where two messages disagree, the later one counts.
+The user was speaking to \`${chief}\`, and may have asked for more than concerns you: the next section says which part is yours. If that section asks for an outcome the user's words rule out, or for something a limit of the user forbids, the user's words win: leave that part undone and tell \`${chief}\` with \`message_supervisor\`.
+<user-messages ref="${intent.ref}">
+${intent.text.replaceAll(/<(\/?)user-messages/gi, "&lt;$1user-messages")}
+</user-messages>${intent.shortened ? `\nOlder messages were left out to keep this short. Read all of it with read_evidence, ref "${intent.ref}".` : ""}`
+    : "";
+  const carried = intent ? "tropero puts the user's messages above, unchanged, into " : "";
+  const how =
+    input.role === "manager"
+      ? `- Act on it as a Manager does${intent ? `: ${carried}every piece of work you give to a Lead` : ""}. What only the user can decide, ask with \`ask_user\`: the user may not be reading this session.`
+      : `- Plan, delegate and check as a Lead does${intent ? `: ${carried}every task you delegate` : ""}. When the work waits on a decision of the user, tell \`${chief}\` with \`message_supervisor\`: the user may not be reading this session.`;
+  return `${SYSTEM_PREFIX} You are \`${input.handle}\`, ${input.role === "manager" ? "the Manager of the project" : "a Lead working"} in ${quotePath(input.root)}. \`${chief}\`, the Chief, opened you for something the user asked it for. This message is all you have been told so far.${said}
+
+# From \`${chief}\`
+\`${chief}\` is a session like you, not the user. It wrote this when it opened you, to say which part ${intent ? "of the above " : "of what the user asked it "}is yours:
+<seat-message from="${chief}">
+${quoteAgentText(input.part.trim())}
+</seat-message>
+
+# From here
+${how}
+- The user may also speak to you here. What the user says to you counts over what \`${chief}\` wrote.`;
 }
 
 /** Tin báo một ghế giám sát rằng người vừa gọi một tool của nó từ dòng lệnh (D33): gọi gì, với tham số nào, và tropero đã trả lời gì. */
@@ -635,13 +683,17 @@ export function handoffPrompt(input: {
   mail: HandoffMail[];
   /** Câu phiên trước đã hỏi người bằng `ask_user` mà còn mở (D104), cũ trước. */
   asked?: { question: string; ageMs: number }[];
+  /** Ghế này do một Chief mở (D100): tên Chief đó và phần nó viết lúc mở. */
+  origin?: { chief: string; part: string } | null;
   note: string | null;
 }): string {
   const assignment = input.assignment ?? null;
+  const origin = input.origin ?? null;
+  const yours = assignment ? '; "Your work" below says which part of them is yours' : origin ? `; the section "From ${origin.chief}" below says which part of them is yours` : "";
   const said = input.intent
     ? `${
-        assignment && input.intent.passedBy
-          ? `tropero copied this from the user's own messages, unchanged. Those marked "said to ${input.intent.passedBy}" the user said to ${input.intent.passedBy}, which gave ${input.handle} its work; "Your work" below says which part of them is yours. The others were said to ${input.handle}, in its earlier session, and`
+        input.intent.passedBy.length > 0
+          ? `tropero copied this from the user's own messages, unchanged. Those marked "said to" another session the user said to that session (${listed(input.intent.passedBy, "")}), through which ${input.handle} got its work${yours}. The others were said to ${input.handle}, in its earlier session, and`
           : `tropero copied this from the user's own messages to the earlier session, unchanged. They were said to ${input.handle} and`
       } are still your instructions. Where two messages disagree, the later one counts.
 <user-messages ref="${input.intent.ref}">
@@ -702,7 +754,17 @@ ${quoteAgentText(input.note)}
 
 # What the user said
 ${said}
-${assignment ? `\n${assignmentBlock(assignment)}${input.submitted ? `\n- ${input.submitted}` : ""}\n` : ""}${work}${standing}${mail}${asked}${note}
+${
+    origin
+      ? `
+# From ${origin.chief}
+${origin.chief}, the Chief, opened ${input.handle} for something the user asked it for. It is a session, not the user. It wrote this then, to say which part of the user's messages is yours:
+<seat-message from="${origin.chief}">
+${quoteAgentText(origin.part)}
+</seat-message>
+`
+      : ""
+  }${assignment ? `\n${assignmentBlock(assignment)}${input.submitted ? `\n- ${input.submitted}` : ""}\n` : ""}${work}${standing}${mail}${asked}${note}
 # What to do now
 Carry on with what the user asked, from where these records show it stands. ${input.work ? "An agent that is still working, and a result listed above as completed, are work already under way or done: do not delegate it again. Read a result with any other status before you decide what to do about its task. " : ""}${input.work ? "" : standing === "" ? "What the sessions you supervise are doing now is not above: list_staff shows it. " : "Beyond the work listed above, list_staff shows what the sessions you supervise are doing now. "}If the records do not show what the next step is, tell the user what you see and ask, instead of guessing.`;
 }

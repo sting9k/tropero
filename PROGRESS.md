@@ -9,7 +9,7 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 ## Đang đứng ở đâu
 
 - **Đang làm:** G10. G9 đã đóng: khối trạng thái kèm số đo nằm ở mục G9 của ROADMAP.
-- **Bước kế tiếp:** G10, hạng mục 7 (`start_coordinator`, D100), rồi theo thứ tự ở mục G10 bên dưới. Thiết kế đã chốt (D98–D108, mục G10 của ROADMAP viết lại sau lượt đo trên Paseo thật); hạng mục 1 tới 6 đã commit.
+- **Bước kế tiếp:** G10, hạng mục 8 (`prepare_repository`, D101, cùng phần luồng duyệt do một phiên xin của D103), rồi theo thứ tự ở mục G10 bên dưới. Thiết kế đã chốt (D98–D108, mục G10 của ROADMAP viết lại sau lượt đo trên Paseo thật); hạng mục 1 tới 7 đã commit.
 - **G6, G7, G8 và G9 đã đóng**: khối trạng thái kèm số đo nằm ở mục tương ứng của ROADMAP.
 - **Daemon Paseo thử** (`.g0/home`, cổng 6790): bật khi chạy các bộ kiểm thật (`scratchpad/real/run-at2.sh` trong phiên làm việc, hoặc lệnh ở mục 5 của ROADMAP); tắt khi không dùng. Mỗi lần chỉ chạy một bộ.
 - **Chạy bộ kiểm thật trên đúng một commit**: dùng một `git worktree` riêng trỏ vào commit đó, để cây làm việc chính vẫn sửa được trong lúc bộ kiểm chạy.
@@ -200,7 +200,7 @@ Thiết kế: D98–D108 và mục G10 của ROADMAP (viết lại ngày 2026-12
 | 4 | Trần ngày của môi trường (D107): `usage_days`, cửa nhận việc, mục inbox, `tropero budget --environment` | Xong (sổ cái bản 22; `day-budget.ts`; `day-budget.test.ts` 10 ca và một ca CLI, 25 phép đột biến: 24 bị bắt, một tương đương; `interrupt_agent` cũng bị chặn; lệnh người gõ thay ghế nhận lời từ chối dành cho người) |
 | 5 | Ghế và workspace (D99): workspace của ghế trong sổ cái, `renew` dùng lại, tên ghế trên workspace | Xong (sổ cái bản 23 `seat_workspaces`; adapter: `SessionSpec.workspaceId`, `listWorkspaces`, `renameWorkspace`; `workspaces.test.ts` 7 ca, 12 phép đột biến đều bị bắt; hai ca hợp đồng adapter và một ca ghế xanh trên Paseo thật, Claude và Pi) |
 | 6 | `list_environment`; `tropero status --environment` | Xong (`environment.ts`; adapter: `listProjects`; phép kiểm tin cậy lên thành tuỳ chọn của orchestrator; `environment.test.ts` 9 ca và một ca CLI, 19 phép đột biến đều bị bắt; một khẳng định trên Paseo thật trong ca workspace của ghế, Claude và Pi; `list_environment` khoảng 150 token, trần Chief 1 300) |
-| 7 | `start_coordinator` (D100) | Chờ |
+| 7 | `start_coordinator` (D100) | Xong trên host giả (sổ cái bản 24 `seat_origins`; `limits.maxOpenSeats`; nhãn "said to" qua nhiều tầng; `coordinator.test.ts` 12 ca, 25 phép đột biến đều bị bắt, một cái sau khi thêm phép kiểm; bề mặt: tool thêm khoảng 225 token, trần Chief 1 525). Ca trên Paseo thật (một Chief thật dựng một dự án) nằm ở hạng mục 13 |
 | 8 | `prepare_repository` (D101): `init` và `clone` trong `@tropero/git`, `tropero prepare` | Chờ |
 | 9 | `stop_hierarchy` (D102): `halted`, `tropero halt`/`resume`, huỷ cổng của nhóm ứng viên (nợ của G9) | Chờ |
 | 10 | Thư của ghế bị đóng (D108, trả B22) | Chờ |
@@ -342,6 +342,7 @@ Các quyết định tôi đã tự chọn mà chủ có thể muốn đảo. Vi
 | 91 | **D107** (G10): trần token mỗi ngày của cả môi trường, mặc định 100 triệu, 0 là tắt; chạm trần thì không nhận việc mới, việc đang chạy chạy tiếp | Nhiều dự án chạy song song không có trần chung | `tropero config set limits.environmentTokensPerDay 0` |
 | 92 | **D108** (G10): người gửi được báo một lần khi ghế nhận thư chưa đọc của nó bị đóng | Thư gửi vào chỗ không còn ai đọc | Bỏ tin báo: một nhánh trong `closeSeat` |
 | 93 | **D99** (G10): mỗi ghế có một workspace Paseo riêng mang tên ghế (`manager-1 · shop`), `tropero renew` dùng lại workspace đó, ghế đóng thì workspace đổi tên thành `manager-1 (closed)` và không bị archive | Người phải tìm được ghế trong app để nói với nó; archive rồi mở lại thư mục làm các phiên cũ sống lại (đã đo) | Bỏ tên: một lời gọi trong `openSeat`. Archive khi đóng: một lời gọi trong `closeSeat` |
+| 94 | **D100** (G10): Chief mở Manager hoặc Lead bằng `start_coordinator`; nơi đã có ghế giữ thì nó không mở thêm và không gửi gì cho ghế đó (kể cả một Lead không có Manager: không mở Lead thứ hai cạnh nó); Manager chỉ mở trong repo Git; `limits.maxOpenSeats` mặc định 12 chỉ chặn Chief, không chặn lệnh của chủ | Chief là bàn điều khiển (D98): nó mở chỗ cho lời của người, không thuật lại lời đó và không chen vào ghế đang chạy. Hai Lead cùng ghi một checkout là thứ Manager sinh ra để tránh | Cho mở Lead thứ hai: bỏ nhánh `lead` trong `held()` của `startCoordinator`. Đổi trần: `tropero config set limits.maxOpenSeats <n>` |
 
 ## Nhật ký mốc
 

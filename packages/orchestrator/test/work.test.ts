@@ -170,7 +170,7 @@ describe("a Lead that carries work from a Manager", () => {
     const handed = s.promptOf(s.w.ledger.getSession(lead.id) as SessionRow);
     assert.ok(
       handed.includes(
-        'tropero copied this from the user\'s own messages, unchanged. Those marked "said to manager-1" the user said to manager-1, which gave lead-2 its work; "Your work" below says which part of them is yours. The others were said to lead-2, in its earlier session, and are still your instructions. Where two messages disagree, the later one counts.',
+        'tropero copied this from the user\'s own messages, unchanged. Those marked "said to" another session the user said to that session (manager-1), through which lead-2 got its work; "Your work" below says which part of them is yours. The others were said to lead-2, in its earlier session, and are still your instructions. Where two messages disagree, the later one counts.',
       ),
       handed,
     );

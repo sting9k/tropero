@@ -44,6 +44,11 @@ export function projectName(key: string): string {
   return base === ".git" ? path.basename(path.dirname(key)) : base;
 }
 
+/** Thư mục người nhận ra một dự án, từ khoá của nó: chỗ để mở một ghế ở đó. Ví dụ `/work/shop/.git` → `/work/shop`. */
+export function projectRoot(key: string): string {
+  return path.basename(key) === ".git" ? path.dirname(key) : key;
+}
+
 export function keyOf(project: ProjectLocation): string {
   return project.gitCommonDir ?? project.root;
 }

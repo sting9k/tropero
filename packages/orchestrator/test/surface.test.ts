@@ -15,9 +15,10 @@ const CAPS = { lead: 2_800, delegating: 3_600, leaf: 1_200 };
  * Ghế trong một tổ chức có tầng giám sát (G8). Lead có cấp trên mang thêm đúng một tool, `message_supervisor`; ghế giám sát chỉ có
  * tool đọc và tool thư. `peers`: khi người bật `peers.enabled`, Lead và Manager mang thêm `list_peers` và `message_peer`.
  * G10 (D104): Manager và Chief có thêm `ask_user`, khoảng 160 token; trần của hai ghế đó được nâng một lần, tới số đo được.
- * G10 (D98): mỗi tool riêng của Chief nâng trần của Chief một lần, tới số đo được: `list_environment` khoảng 150 token.
+ * G10 (D98): mỗi tool riêng của Chief nâng trần của Chief một lần, tới số đo được: `list_environment` khoảng 150 token,
+ * `start_coordinator` (D100) khoảng 225 token.
  */
-const SEAT_CAPS = { supervisedLead: 3_050, manager: 1_420, chief: 1_300, peers: 350 };
+const SEAT_CAPS = { supervisedLead: 3_050, manager: 1_420, chief: 1_525, peers: 350 };
 
 /**
  * Tầng giao việc của Manager (G9), đo trong một repo Git. Manager có thêm bốn tool (D77: trần của nó được nâng một lần, tới số đo

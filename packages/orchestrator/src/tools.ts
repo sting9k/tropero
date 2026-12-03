@@ -546,6 +546,27 @@ export const LIST_ENVIRONMENT: ToolDefinition = {
   },
 };
 
+/** Chief mở một ghế cho một dự án (D100): lời người đi cùng nguyên văn; Chief chỉ viết phần của ghế đó. */
+export const START_COORDINATOR: ToolDefinition = {
+  name: "start_coordinator",
+  description:
+    "Open a Manager or a Lead in a project the user trusted, for something the user asked you for. tropero gives it the user's messages to you, unchanged, then your `part`; it answers to you. " +
+    "A Manager for work in a Git repository that splits into pieces (it gives each to a Lead on a branch of its own); a Lead for one piece of work, or for a folder that is not a Git repository.",
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["role", "directory", "part"],
+    properties: {
+      role: { type: "string", enum: ["manager", "lead"] },
+      directory: { type: "string", description: "Absolute path of the project's folder, as list_environment shows it." },
+      part: {
+        type: "string",
+        description: "Which part of what the user asked is for this session, in a few sentences. Do not retell or add to the user's words: where your part differs from them, theirs count.",
+      },
+    },
+  },
+};
+
 /** Tool peer (D61): chỉ có khi `peers.enabled` bật, giữa các ghế cùng vai. */
 export const LIST_PEERS: ToolDefinition = {
   name: "list_peers",
@@ -694,7 +715,7 @@ export function parseCriteria(input: Record<string, unknown>, tool: string): Cri
  * `delegate_work`, và `read_evidence` (ghế giám sát thấy một lời mô tả khác).
  */
 export const FIXED_TOOLS: ReadonlyMap<string, ToolDefinition> = new Map(
-  [...AGENT_TOOLS, ...OWNER_TOOLS, LIST_STAFF, INSPECT_STAFF, READ_STAFF_TRANSCRIPT, MESSAGE_STAFF, INTEGRATE_BRANCH, STOP_LEAD, END_WORK, SUBMIT_WORK, MESSAGE_SUPERVISOR, ASK_USER, LIST_ENVIRONMENT, LIST_PEERS, MESSAGE_PEER]
+  [...AGENT_TOOLS, ...OWNER_TOOLS, LIST_STAFF, INSPECT_STAFF, READ_STAFF_TRANSCRIPT, MESSAGE_STAFF, INTEGRATE_BRANCH, STOP_LEAD, END_WORK, SUBMIT_WORK, MESSAGE_SUPERVISOR, ASK_USER, LIST_ENVIRONMENT, START_COORDINATOR, LIST_PEERS, MESSAGE_PEER]
     .filter((tool) => tool.name !== READ_EVIDENCE.name)
     .map((tool) => [tool.name, tool]),
 );

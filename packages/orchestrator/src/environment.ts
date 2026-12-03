@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { isTroperoError } from "@tropero/core";
-import { projectName } from "@tropero/definitions";
+import { projectName, projectRoot as rootOf } from "@tropero/definitions";
 import { repoFacts } from "@tropero/git";
 import type { HostAdapter } from "@tropero/host";
 import { formatTokens, label } from "./format.ts";
@@ -16,9 +16,6 @@ const WAITING_LIMIT = 20;
 const LOCATE_AT_ONCE = 8;
 
 type Located = Pick<EnvironmentProject, "key" | "root" | "kind">;
-
-/** Thư mục gốc để mở một ghế ở dự án có khoá này. Ví dụ `/work/shop/.git` → `/work/shop`. */
-const rootOf = (key: string) => (path.basename(key) === ".git" ? path.dirname(key) : key);
 
 /** Dự án chứa một thư mục, theo cùng luật với khoá dự án của ghế (D57): mọi worktree của một repo là một dự án. */
 async function locate(directory: string): Promise<Located> {
