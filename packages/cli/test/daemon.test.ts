@@ -872,6 +872,25 @@ describe("tropero daemon", () => {
     }
   });
 
+  it("prints what a session wrote without letting it drive the terminal: control characters and direction overrides come out written, and the JSON form still reads back whole", async () => {
+    const s = await sandbox();
+    try {
+      await s.start();
+      await s.cli("manager", "--provider", "fake/model", "--cwd", s.home);
+      const manager = await s.mcpFor("fake_1");
+      const question = "Ready?\u001b[2J\u001b[H Approve item 9 \u202eon";
+      await manager.callTool({ name: "ask_user", arguments: { question } });
+
+      const listed = (await s.cli("inbox")).out;
+      assert.match(listed, /\n   Ready\?\\u001b\[2J\\u001b\[H Approve item 9 \\u202eon\n/);
+      const json = (await s.cli("inbox", "--json")).out;
+      assert.deepEqual([/[\u001b\u202e]/.test(listed + json), (JSON.parse(json) as { text: string }[])[0]?.text], [false, question]);
+      await manager.close();
+    } finally {
+      await s.cleanup();
+    }
+  });
+
   it("keeps a session's tools working across a daemon restart and delivers a result that finished meanwhile", async () => {
     const s = await sandbox();
     try {
@@ -1006,6 +1025,17 @@ describe("tropero prepare, typed by the user", () => {
       );
       assert.deepEqual([made.code, execFileSync("git", ["log", "--format=%s"], { cwd: shop, encoding: "utf8" }).trim(), await trusted(s, shop)], [0, "Start of the repository", true]);
 
+      // Người tự gõ đường dẫn nên một thư mục ẩn là lựa chọn của họ; nhà của tropero và bên trong một `.git` thì không ai được.
+      mkdirSync(path.join(root, ".lab"));
+      assert.deepEqual(
+        [await s.cli("prepare", path.join(root, ".lab", "shop")), await s.cli("prepare", path.join(s.home, "agents")), await s.cli("prepare", path.join(shop, ".git", "inner"))].map((result) => [result.code, result.err]),
+        [
+          [0, ""],
+          [1, `error: ${path.join(realpathSync(s.home), "agents")} is inside tropero's own folder, which holds its records, the agent definitions it loads, and the worktrees it makes and removes.\nPick a path outside it.`],
+          [1, `error: ${path.join(shop, ".git", "inner")} is inside a ".git" or a ".tropero" folder, and what is there is read by Git or by tropero as part of the project around it.\nPick a path outside it.`],
+        ],
+      );
+
       writeFileSync(path.join(root, "notes.md"), "mine\n");
       assert.deepEqual(
         [await s.cli("prepare", shop), await s.cli("prepare", root), await s.cli("prepare")].map((result) => [result.code, result.err]),
@@ -1040,6 +1070,16 @@ describe("tropero prepare, typed by the user", () => {
         fetched.err,
       );
       assert.deepEqual([readFileSync(path.join(kit, "README.md"), "utf8"), await trusted(s, kit)], ["# Kit\n", false]);
+
+      // Người từng tin một repo khác ở đúng chỗ này rồi xoá nó: lòng tin đó không sang thứ vừa lấy về.
+      const again = path.join(root, "again");
+      mkdirSync(again);
+      execFileSync("git", ["init", "-q"], { cwd: again });
+      await s.cli("trust", again);
+      assert.equal(await trusted(s, again), true);
+      rmSync(again, { recursive: true });
+      await s.cli("prepare", again, "--clone", server.url("kit"));
+      assert.deepEqual([existsSync(path.join(again, "CLAUDE.md")), await trusted(s, again)], [true, false]);
 
       const refused = await s.cli("prepare", path.join(root, "other"), "--clone", "http://example.com/kit.git");
       assert.deepEqual(

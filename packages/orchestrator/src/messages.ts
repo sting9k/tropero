@@ -1060,10 +1060,11 @@ const attribute = (value: string) => quoteAgentText(value.replaceAll('"', "'").r
 const oneLine = (value: string) => value.replaceAll(/\s+/g, " ").trim();
 
 /**
- * Một đường dẫn, hay một dòng Git in ra có đường dẫn, trước khi vào một tin hay một mục chờ người: tên file do agent đặt, nên
- * nó nằm trên một dòng và không giả được thẻ hay tiền tố của tropero.
+ * Một đường dẫn, hay một dòng Git in ra có đường dẫn, trước khi vào một tin hay một mục chờ người: tên file do agent hay một
+ * máy chủ đặt, nên nó nằm trên một dòng, không giả được thẻ hay tiền tố của tropero, và mọi ký tự điều khiển hay vô hình trong nó
+ * hiện ra thành chữ. Ví dụ ESC → `\u{1b}`, ký tự đổi chiều chữ U+202E → `\u{202e}`.
  */
-export const quotePath = (file: string) => oneLine(quoteAgentText(file));
+export const quotePath = (file: string) => oneLine(quoteAgentText(file)).replaceAll(/[\p{Cc}\p{Cf}]/gu, (hidden) => `\\u{${(hidden.codePointAt(0) as number).toString(16)}}`);
 
 /** Ví dụ `plural(1, "time", "times")` → `1 time`. */
 export const plural = (count: number, one: string, many: string) => (count === 1 ? `1 ${one}` : `${count} ${many}`);

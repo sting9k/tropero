@@ -206,6 +206,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       onNeedsHuman: (item) => needsHuman(item),
       trusted: (project) => trust.isTrusted(project),
       trust: (project) => trust.trust(project),
+      distrust: (project) => trust.untrust(project),
+      home: options.home,
       ...(options.lead ? { lead: options.lead } : {}),
       ...(work ? { work } : {}),
       ...options.orchestrator,

@@ -383,6 +383,10 @@ export interface OrchestratorOptions {
   trusted?: (project: string) => boolean;
   /** Ghi một dự án vào danh sách người đã tin. Chỉ được gọi sau khi người duyệt một mục nói rõ điều đó: repo mới do tropero tạo (D101). */
   trust?: (project: string) => void;
+  /** Bỏ một dự án khỏi danh sách người đã tin: khoá của nó sắp thuộc về một repo vừa lấy về, thứ người chưa xem (D101). */
+  distrust?: (project: string) => void;
+  /** Nhà của tropero: sổ cái, định nghĩa agent, worktree. Không repo nào được dựng trong đó (D101). Bỏ trống: không chỗ nào bị cấm vì lý do này. */
+  home?: string;
   /** Sau khi duyệt một việc do một phiên xin, lệnh của người chờ kết cục lâu nhất chừng này; việc dài hơn chạy tiếp ở nền (D103). Mặc định 20 giây. */
   approveWaitMs?: number;
   /**

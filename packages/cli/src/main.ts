@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import path from "node:path";
-import { isTroperoError } from "@tropero/core";
+import { isTroperoError, printable } from "@tropero/core";
 import { TrustStore, keyOf, loadRoster, locateProject, resolveRosterDirs, troperoHome, type AgentDefinition } from "@tropero/definitions";
 import { Rooms, loginCommand } from "@tropero/rooms";
 
@@ -337,24 +337,25 @@ async function decide(args: Parsed, io: CliIo, approve: boolean): Promise<number
  * duyệt, và việc chạy ngay trong tiến trình này: một lần lấy về dài không phụ thuộc daemon đang chạy hay không.
  */
 async function prepare(args: Parsed, io: CliIo): Promise<number> {
-  const { describeLoaded, describePrepared, inWorktrees, planPreparation, prepareRepository } = await import("@tropero/orchestrator");
+  const { describeLoaded, describePrepared, planPreparation, prepareRepository } = await import("@tropero/orchestrator");
   const target = args.positional[1];
   const clone = args.flags.get("clone");
   if (!target || clone === true) throw new Error("prepare needs a folder, and an address after --clone, for example: tropero prepare ~/work/shop --clone https://example.com/team/shop.git");
   const home = troperoHome();
-  const plan = await planPreparation({ directory: path.resolve(target), clone: clone ?? null }, { operation: "cli.prepare", owns: (directory) => inWorktrees(home, directory), byUser: true });
+  const plan = await planPreparation({ directory: path.resolve(target), clone: clone ?? null }, { operation: "cli.prepare", home, byUser: true });
   // Git chạy trong nhóm tiến trình riêng: Ctrl-C phải tự dừng nó, và thư mục tạm được dọn.
   const stop = new AbortController();
   const interrupt = () => stop.abort();
   process.once("SIGINT", interrupt);
-  const prepared = await prepareRepository(plan.payload, { signal: stop.signal }).finally(() => process.off("SIGINT", interrupt));
+  const store = new TrustStore(home);
+  const prepared = await prepareRepository(plan.payload, { signal: stop.signal, distrust: (project) => store.untrust(project) }).finally(() => process.off("SIGINT", interrupt));
   if (!prepared.ok) {
     io.err(prepared.why);
     return 1;
   }
   io.out(describePrepared(prepared));
   if (prepared.clone === null) {
-    new TrustStore(home).trust(keyOf(locateProject(prepared.directory)));
+    store.trust(keyOf(locateProject(prepared.directory)));
     io.out("It has one empty commit, and it is trusted: a Lead, a Manager or the Chief can open a session there.");
     return 0;
   }
@@ -826,7 +827,9 @@ async function config(args: Parsed, io: CliIo): Promise<number> {
   return 0;
 }
 
-export function run(argv: string[], io: CliIo): number | Promise<number> {
+export function run(argv: string[], terminal: CliIo): number | Promise<number> {
+  // Mọi lệnh in qua đây: thứ agent viết, tên file và lời của máy chủ Git đều có thể nằm trong đầu ra của bất kỳ lệnh nào.
+  const io: CliIo = { out: (text) => terminal.out(printable(text)), err: (text) => terminal.err(printable(text)) };
   const fail = (error: unknown): number => {
     const next = isTroperoError(error) && error.nextAction ? `\n${error.nextAction}` : "";
     io.err(`error: ${error instanceof Error ? error.message : String(error)}${next}`);
