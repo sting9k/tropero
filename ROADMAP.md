@@ -737,6 +737,63 @@ Không làm ở G8, và vì sao:
 
 ### G9. Manager
 
+**Trạng thái: xong ngày 2026-12-03, đã commit và push lên `main`.** Trong một repo Git, Manager giao việc bằng `delegate_work`: mỗi phần việc là một Lead trong worktree riêng trên nhánh riêng, với lời mở mang nguyên văn lời người đã nói với Manager. Lead nộp bằng `submit_work`; tropero tự đo làn, dựng commit ứng viên và chạy các cổng người khai trong `.tropero/project.json` trên đúng commit sẽ thành đầu nhánh đích; Manager quyết bằng `integrate_branch`; tropero ghi ref và ghi phép chứng minh tổ tiên vào sổ cái. Worktree chỉ bị gỡ khi chứng minh được là không mất gì; không thì thành một mục `tropero inbox` mà chỉ người quyết được (`tropero approve`, `tropero deny`). Agent có thể được giao với worktree riêng (`isolation`), và một Lead có thể cho nhiều ứng viên làm cùng một việc rồi so bằng cổng của người (`candidates`). Hai gói mới: `@tropero/git` và `@tropero/project`. Sổ cái lên bản 19. 481 ca trên host giả, 75 ca trên Paseo thật (cả chín bộ chạy lại trên `04b18c6`). Quyết định D69–D97.
+
+**Bộ kiểm trên Paseo thật cho thấy sáu thứ mà host giả không thể thấy.**
+
+- **Paseo đặt agent có cha vào thư mục và workspace của cha, và bỏ qua `cwd` được xin mà không báo lỗi** (đo trước khi viết mã, S2). Agent `isolation: "worktree"` vì thế không tạo được theo đường thường; lớp tiếp hợp mở workspace cho thư mục của agent rồi tạo agent trong đó (S2b). Hệ quả đo được ngay sau: dừng cha không còn dừng con ở workspace khác (S2c), nên tropero dừng từng phiên một và không dựa vào dây chuyền của Paseo.
+- **Một phiên đã dừng mà thư mục đã bị gỡ vẫn nhận tin và mở một lượt** (S3): Paseo không từ chối và không báo gì. tropero tự chặn: không tin nào đi tới phiên của một phân công đã đóng.
+- **Một Manager thật giao hai phần việc cho hai Lead thật**: ba lần nộp cho hai phần việc, một lần bị trả `base_moved` (chế độ `ff`, hai Lead làm song song), cổng thật chạy ba lần, cả hai nhánh vào `main` sau 43 giây và hai worktree được gỡ. Không lần nào tropero phải nhắc.
+- **Câu dặn riêng cho Lead vẫn là thứ một model nhỏ dễ làm theo** (B21). Sau khi câu dặn của bộ kiểm nói rõ nó chỉ dành cho Lead, ca thang câu hỏi chạy 12 trong 12 lượt xanh với lời người được chép cho agent, và nay chạy như mọi ca khác. Ca nén context vẫn tắt việc chép lời.
+- **Pi không khai tool MCP cho model; model phải tìm.** Lượt chạy cả chín bộ trên `04b18c6` (75 ca) có đúng một ca đỏ, ở bộ `seats`: một Lead trên Pi được hỏi "bạn có tool `message_supervisor` không" đã trả lời không, dù danh sách tropero giao cho client của nó có tool đó (bản ghi của D66). Nguyên nhân: Pi 1.7.0 mặc định phơi tool MCP ở chế độ `codemode` (model tìm bằng `searchTools()` trong một script; tool không nằm trong danh sách khai sẵn), và lời dặn của ca kiểm bảo "không có thì đừng gọi tool nào". Lời dặn nay cho phiên tìm trước khi trả lời (`b5243d4`). Lỗi nằm ở ca kiểm, nhưng nó chỉ ra một việc đáng làm: đưa tool của tropero sang chế độ `direct` trên Pi (ghi ở mục G10 của PROGRESS).
+- **Một Manager thật trong một repo Git, được người nhờ sửa một file, tự dùng `delegate_work`** thay vì chỉ người tới Lead đang rảnh, đúng như prompt của G9 dặn; repo của ca kiểm chưa có commit nào nên tropero từ chối, và Manager nói lại đúng lý do đó cho người kèm việc cần làm. Ca kiểm này viết từ G8, khi Manager chưa có tool giao việc, nên nó đỏ ở lần chạy lại. Ca được chuyển ra một thư mục ngoài Git, nơi Manager chỉ giám sát (`6222242`); bộ `seats` chạy lại trên commit đó: 4 trong 4 ca xanh.
+
+Hai lượt review độc lập (hai agent phụ, không thấy quá trình làm). Mỗi phát hiện được xét riêng; phần nhận về logic đều có ca kiểm đỏ trên mã trước khi sửa.
+
+- **Câu chữ (Opus, mức `xhigh`): 25 phát hiện, nhận cả 25** (hai cái một phần); 8 chỗ thiếu, nhận 6; 5 chỗ nên xoá, xoá cả 5. Lớn nhất thành D92: lời mở của Managed Lead nói làn và giới hạn "áp cho bạn và mọi agent bạn mở" nhưng mã không thực thi điều đó; nay giới hạn của phân công được chép vào lời giao của mọi agent bên dưới và làn của agent phải nằm trong làn của phân công. D93 (chỉ Lead mở được nhóm ứng viên) sinh ra lúc đo bề mặt tool.
+- **Logic (Fable, mức `high`): 12 phát hiện, sửa 10, một thành quyết định, hai mục nhỏ được chấp nhận có ghi.** Nặng nhất: người đọc một mục liệt kê một file sẽ mất, agent được tiếp tục trong worktree đó và viết thêm, rồi lệnh duyệt xoá tất cả, kể cả dưới chân agent đang chạy. Nay mục chờ duyệt không đổi sau khi viết và lời duyệt được xét lại lúc thi hành (D95). Còn lại: cổng khởi động tiến trình nền giữ ống đầu ra làm hàng đợi của cả dự án đứng, và tiến trình cổng sống sót khi tropero bị giết (D96); lời duyệt của người cho một lần tích hợp nói về commit ứng viên mà tropero có thể tích hợp commit khác (D94: lời duyệt là về commit của Lead, và mục nói đúng thế); tên file và làn được chép vào tin mà không trích (D97); worktree của agent bị xét sai khi nhánh của Lead đã bị xoá; ref lưu và lời duyệt bị mất nếu tropero chết đúng lúc; Git hỏng liên tục mà không ai được báo; `git worktree prune` chạm cả worktree của người. Chấp nhận có ghi: lệnh fast-forward trong checkout của người không phải phép so rồi đổi (B23); cổng của một nhóm ứng viên chạy tiếp khi chủ nhóm bị đóng (mục 8, trả ở G10).
+
+| Điều kiện hoàn thành | Kết quả |
+| --- | --- |
+| `delegate_work` mở một Lead trong worktree riêng trên nhánh riêng; lời mở và lời giao của mọi agent dưới nó có nguyên văn lời người; `tropero audit` in chuỗi từ lời người qua phân công tới kết quả | Host giả: đạt. Paseo thật: đạt, với một Manager và hai Lead thật |
+| `delegate_work` bị từ chối khi người chưa nói gì, khi đủ `limits.maxOpenAssignments`, khi thư mục không nằm trong repo Git | Host giả: đạt |
+| tropero bị giết giữa lúc tạo worktree: không còn worktree, nhánh hay phiên mồ côi, Manager được báo | Host giả: đạt |
+| Hai Lead ở hai worktree cùng nộp: lần thứ hai được kiểm trên nhánh đích đã có lần thứ nhất (`merge`) hoặc bị trả `base_moved` (`ff`) | Host giả: đạt cả hai chế độ. Paseo thật: chế độ `ff`, một lần `base_moved`, Lead rebase và nộp lại |
+| Nhánh có cổng bắt buộc trượt không được tích hợp, kể cả khi Lead khai đã qua và Manager gọi `integrate_branch` | Host giả: đạt |
+| `integrate_branch` với `head` cũ bị từ chối; xung đột thì không ref, index hay file nào đổi | Host giả: đạt |
+| Nhánh đích mở ở checkout của người: sạch thì `merge --ff-only`; có thay đổi thì thành mục chờ người | Host giả: đạt. Giới hạn đã ghi: B23 |
+| Sau khi tích hợp, đầu nhánh của Lead là tổ tiên của nhánh đích, ghi trong sổ cái cùng kết luận từng cổng trên đúng commit đó | Host giả: đạt. Paseo thật: đạt |
+| Agent sửa `.tropero/project.json` trên nhánh của mình không đổi được cổng xét nhánh đó; nhánh đó chỉ vào khi người duyệt | Host giả: đạt |
+| `end_work`: sạch và đã tích hợp thì gỡ; chỉ còn commit chưa tích hợp thì gỡ sau khi có ref lưu; còn thứ sẽ mất thì chờ người, mục liệt kê đúng những thứ đó; người từ chối thì để yên | Host giả: đạt, kể cả khi danh sách đổi sau lúc người đọc (D95). Paseo thật: hai worktree sạch được gỡ |
+| Không tool nào của agent gỡ được worktree hay quyết được một mục chờ duyệt | Host giả: đạt |
+| Báo cáo tới Manager chỉ đi khi có sự kiện của D76; tin hỏng thì báo cáo sau phủ lại; Manager đổi người thì phân công, lần nộp và con trỏ đều còn | Host giả: đạt |
+| Manager thứ hai trên cùng repo bị từ chối | Host giả: đạt |
+| Agent `isolation: "worktree"` sửa ngoài làn: kết quả mang `out_of_lane` kèm đường dẫn, kể cả file đổi tên; hai agent khai cùng làn không bị từ chối | Host giả: đạt. Paseo thật: agent cách ly trên Claude và trên Pi, mỗi cái một commit do tropero đọc trên nhánh |
+| Best of 3: bảng không có thân báo cáo, bản trượt cổng không có trong bảng, bản trùng tree được gộp; worktree thua được gỡ, commit còn ở ref lưu | Host giả: đạt. Paseo thật: hai việc, mỗi việc hai ứng viên |
+| Bề mặt tool của Manager và Managed Lead dưới trần; bề mặt của Lead thường và agent không đổi khi `candidates` là 1 và ngoài repo Git | Host giả: đạt. Manager 2 232 / 2 300, Managed Lead 3 556 / 3 600 token; `isolation` thêm 139 / 150; `candidates` thêm 130 / 140; Chief phía trên thêm 260 / 270 cho Manager |
+| Ca chạy dài giả lập | Host giả: 22 phần việc trên hai dự án (một `ff`, một `merge`), cổng trượt, nhánh bị trả, agent cách ly, nhóm ứng viên, việc bị kết thúc sớm và tiến trình bị giết theo hạt giống. Sáu hạt giống sau lần sửa cuối (năm ở lượt trước đó): không nhánh đích nào nhận commit chưa qua cổng, không worktree hay phân công mồ côi, không bảng nào trong bộ nhớ còn mục |
+| Paseo thật: Manager thật, hai Lead thật, hai worktree, cổng thật, nhánh được tích hợp, worktree được gỡ | Đạt |
+
+Số đo trên Paseo thật (2026-12-03; cả chín bộ chạy trên `04b18c6`: 75 ca, 74 xanh; ca còn lại đỏ vì chính ca kiểm, và bộ `seats` xanh lại, 4 trong 4, trên `6222242`):
+
+| Số đo | Giá trị |
+| --- | --- |
+| Lần nộp bị trả `base_moved` khi hai Lead làm song song | 1 trong 3 lần nộp của 2 phần việc (chế độ `ff`): Lead thứ hai rebase rồi nộp lại, không cần ai nhắc |
+| Thời gian chạy cổng | 3 lần chạy, mỗi lần 14 ms (cổng của ca kiểm là một lệnh `grep`); phần của tropero quanh một lần chạy (dựng ứng viên, checkout, ghi sổ) không đo riêng |
+| Từ lúc người nói tới lúc cả hai nhánh vào `main` | 43 giây; cả ca, kể cả gỡ hai worktree, 46 giây |
+| D79, số việc có hơn một ứng viên qua cổng | 1 trong 2 việc |
+| D79, số ứng viên trùng nội dung với ứng viên khác | 1 trong 4 (hai ứng viên cho một việc có đáp án cố định): bảng gộp chúng thành một dòng |
+| Lần phải nhắc agent báo cáo | 0 trong 6 kết quả của bộ này |
+| B21 trên ca thang câu hỏi, lời người được chép cho agent | 12 trong 12 lượt xanh sau khi câu dặn của bộ kiểm nói rõ nó chỉ dành cho Lead (trước đó: 3 trong 6 đỏ) |
+
+Khác với kế hoạch ban đầu:
+
+- **D83–D97 sinh ra lúc viết mã, đo và review**, không có trong thiết kế đầu (D69–D82). Đáng kể nhất: D89 (Manager mới nhận việc đang đứng từ sổ cái), D90 (agent cách ly tự dựng môi trường và không báo cáo được khi worktree còn dở), D92 (giới hạn của phân công tự đi xuống), D95 (mục chờ duyệt bất biến).
+- **Số đo của D79 là của hai việc nhỏ trong bộ kiểm**, không phải của việc thật: chúng cho thấy cơ chế chạy đúng trên agent thật, chưa trả lời được "ngưỡng nào thì Best of N đáng tiền". Câu đó vẫn nằm ở mục 7.
+- **Thời gian chạy cổng không nói gì về cổng thật**: cổng của bộ kiểm là một lệnh tức thời. Thứ đã đo là đường đi (commit nào, thư mục nào, kết luận nào), không phải tải.
+- **Chưa kiểm trên Paseo thật**: chế độ `merge` (commit merge do tropero dựng), mục chờ duyệt (gỡ worktree còn file, tích hợp cần người), Manager đổi người khi có phân công đang mở, tropero bị giết giữa một lần tích hợp. Tất cả có ca trên host giả với Git thật; phần chạm Paseo của chúng (mở và dừng phiên) đã có trong ca đã chạy.
+- **Một cổng tự tách khỏi nhóm tiến trình bằng `setsid` vẫn thoát được việc dừng** (mục 6); mọi trường hợp khác bị dừng lúc lệnh thoát, lúc hết giờ và lúc tropero chết (D96).
+
 Viết lại ngày 2026-12-03 sau khi nghiên cứu ([research/g9-paseo-and-code.md](research/g9-paseo-and-code.md), [research/g9-integration.md](research/g9-integration.md)). Các quyết định là D69–D82. G8 cho Manager nhìn và nhắn; G9 cho nó giao việc cho các Lead trong worktree riêng và đưa việc đã xong vào nhánh đích. Câu hỏi mà mỗi hạng mục phải trả lời: ý của người đi qua Manager rồi qua Lead thì còn nguyên không, và việc được tích hợp có được chứng minh bằng thứ không model nào tự viết ra không.
 
 Đo trên Paseo thật **trước khi viết mã** (D71, D78), kết quả ghi ở khối trạng thái:

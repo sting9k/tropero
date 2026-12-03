@@ -8,9 +8,9 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 
 ## Đang đứng ở đâu
 
-- **Đang làm:** G9. G8 đã đóng: khối trạng thái kèm số đo nằm ở mục G8 của ROADMAP.
-- **Bước kế tiếp:** phần đóng G9, theo thứ tự: (1) `packages/cli/contract/work.contract.ts` xanh trên Paseo thật rồi commit; (2) đo lại B21: bỏ `intentMaxChars: 0` ở ca thang câu hỏi của `control.contract.ts`, chạy bốn lần với câu dặn mới của `PASSIVE_LEAD`, cả bốn xanh thì bỏ hẳn, có một lần đỏ vì B21 thì giữ; (3) chạy cả chín bộ kiểm thật trên một commit; (4) review logic độc lập (Fable, mức high), xét từng phát hiện; (5) khối trạng thái G9 trong ROADMAP, rà khi đóng G9 ở đây, push. Mười ba hạng mục đã xong trên host giả (HEAD d1dbbe8, 469 ca).
-- **G6, G7 và G8 đã đóng**: khối trạng thái kèm số đo nằm ở mục tương ứng của ROADMAP.
+- **Đang làm:** G10. G9 đã đóng: khối trạng thái kèm số đo nằm ở mục G9 của ROADMAP.
+- **Bước kế tiếp:** G10 theo thứ tự ở mục G10 bên dưới. Hai bản nghiên cứu đã có (`research/g10-paseo-and-code.md`, `research/g10-chief.md`); việc đầu là đo trên Paseo thật (`scratchpad/g10/probe.ts`), rồi chốt D98 trở đi và viết lại mục G10 của ROADMAP. Hai phần không phụ thuộc phép đo đã viết trước trong cây làm việc, chưa commit: bảng tool × vai (`packages/orchestrator/src/roles.ts`) và sổ đăng ký duyệt cùng nhịp gọi người (`approvals.ts`, `calls.ts`, sổ cái bản 20); chúng được commit ngay sau khi mục G10 của ROADMAP được viết lại.
+- **G6, G7, G8 và G9 đã đóng**: khối trạng thái kèm số đo nằm ở mục tương ứng của ROADMAP.
 - **Daemon Paseo thử** (`.g0/home`, cổng 6790): bật khi chạy các bộ kiểm thật (`scratchpad/real/run-at2.sh` trong phiên làm việc, hoặc lệnh ở mục 5 của ROADMAP); tắt khi không dùng. Mỗi lần chỉ chạy một bộ.
 - **Chạy bộ kiểm thật trên đúng một commit**: dùng một `git worktree` riêng trỏ vào commit đó, để cây làm việc chính vẫn sửa được trong lúc bộ kiểm chạy.
 
@@ -22,7 +22,7 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 | G6 | Uỷ quyền lồng nhau và sức khoẻ | Xong | 235 ca host giả, 49 ca Paseo thật (chạy lại sau khi sửa lỗi review). Thiết kế: D22–D29, D42, D43. Hai lượt review độc lập: 17 phát hiện về logic, 25 về câu chữ |
 | G7 | Chế độ Lead và giao diện người dùng | Xong | 300 ca host giả, 68 ca Paseo thật (chạy lại toàn bộ sau lần sửa cuối). Thiết kế: D30–D41, D44–D55. Hai lượt review độc lập: 9 phát hiện về logic (sửa 8), 23 về câu chữ (nhận 20). `orchestrator.ts` được tách thành lớp chính và chín module |
 | G8 | Sổ đăng ký, giám sát, peer cục bộ | Xong | 417 ca host giả tại điểm mã G8, 72 ca Paseo thật (cả tám bộ chạy lại trên một commit sau lần sửa cuối). Thiết kế: D56–D68. Hai lượt review độc lập: 7 phát hiện về logic (xử lý cả 7), 26 về câu chữ (nhận 26, một cái một phần) |
-| G9 | Manager | Chờ kiểm | Mười ba hạng mục đã commit trên host giả (469 ca). Thiết kế: D69–D93. Còn: bộ kiểm Paseo thật, review logic, khối trạng thái |
+| G9 | Manager | Xong | 481 ca host giả, 75 ca Paseo thật (chín bộ trên `04b18c6`: 74 xanh; ca còn lại đỏ vì chính ca kiểm, sửa ở `b5243d4` và `6222242`, bộ `seats` xanh lại trên `6222242`). Thiết kế: D69–D97. Hai lượt review độc lập: 12 phát hiện về logic (sửa 10, một thành D94, hai chấp nhận có ghi), 25 về câu chữ (nhận 25) |
 | G10 | Chief | Chờ | |
 | G11 | Liên máy và trigger từ ngoài | Chờ | |
 | G12 | Plugin mỏng và chuẩn bị 1.0 | Chờ | Không phát hành: chỉ chuẩn bị, chủ bấm |
@@ -166,8 +166,26 @@ Số hạng mục khớp với mục G9 của ROADMAP (viết lại sau nghiên 
 | 10 | Best of N (D79, D91) | Xong trên host giả (`contests.ts`, `gates.ts`, `contests.test.ts` 6 ca, một ca ở tầng sổ cái; 19 đột biến đều bị bắt; sổ cái bản 19 thêm `contests`, `contest_entries`, `gate_runs.request_id`; khoá cấu hình `delegate.candidates`, mặc định 1 là tắt). Ca Paseo thật nằm ở phần đóng G9 |
 | 11 | Prompt của Manager, đoạn về phân công trong lời mở của Managed Lead, mô tả năm tool mới; review câu chữ độc lập. Kèm: thử câu dặn Lead thụ động khoá theo "phiên có ticket `report_result` thì bỏ qua" và đo lại B21 trên ca thang câu hỏi có chép lời. Mô tả `list_staff` và `inspect_staff` nói thêm rằng chúng cho thấy phân công và lần nộp (D88) | Xong trên host giả (commit c59ae9a): review câu chữ độc lập ra 25 phát hiện (nhận cả 25, hai cái một phần), 8 lỗ hổng (nhận 6), 5 chỗ xoá (làm cả 5); sinh ra D92 và D93. Đo lại B21 nằm ở phần đóng |
 | 12 | `tropero status` cho thấy phân công, nhánh, hàng đợi; README (bảng gói thêm `@tropero/git`, `@tropero/project`; `approve` / `deny`; nộp và tích hợp) | Xong (commit 6b3c353 và c59ae9a) |
-| 13 | Đo: bề mặt tool của Manager và Managed Lead so với trần; trên Paseo thật: `base_moved` khi hai Lead song song, thời gian chạy cổng, hai số của D79; ba phép đo S1–S3 của mục G9 | Xong phần host giả (trần `WORK_CAPS` trong `surface.test.ts`; S1–S3 ở `research/g9-paseo-and-code.md`); số trên Paseo thật lấy từ `work.contract.ts` ở phần đóng |
-| – | Chạy dài giả lập, bộ kiểm Paseo thật (ca "một Manager thật, hai Lead thật, một cổng thật, một nhánh được tích hợp"), review độc lập (logic: Fable; câu chữ), khối trạng thái, commit, push | Đang làm: chạy dài giả lập xong (commit 28c1d8d, năm hạt giống); `work.contract.ts` đang chạy lần đầu |
+| 13 | Đo: bề mặt tool của Manager và Managed Lead so với trần; trên Paseo thật: `base_moved` khi hai Lead song song, thời gian chạy cổng, hai số của D79; ba phép đo S1–S3 của mục G9 | Xong (Manager 2 232 / 2 300, Managed Lead 3 556 / 3 600, Chief phía trên thêm 260 / 270; số trên Paseo thật ở khối trạng thái G9) |
+| – | Chạy dài giả lập, bộ kiểm Paseo thật, review độc lập (logic: Fable; câu chữ), khối trạng thái, commit, push | Xong (chạy dài: 22 phần việc, sáu hạt giống sau lần sửa cuối; Paseo thật: 75 ca trên `04b18c6`, 74 xanh, bộ `seats` xanh lại trên `6222242` sau hai lần sửa ca kiểm; review logic 12 phát hiện, xét từng cái: D94–D97, B23, một món nợ) |
+
+Rà khi đóng G9:
+
+- **Nợ đã trả** (mục 8 của ROADMAP): "làn ghi là lời khai" trả một phần (agent cách ly và phân công được đo trên commit).
+- **Nợ mới** (mục 8): worktree của agent còn file dở cần người duyệt từng cái (chưa có số đo tần suất); cổng của một nhóm ứng viên chạy tiếp khi chủ nhóm bị đóng → G10, cùng dây huỷ của `stop_hierarchy`.
+- **Nợ chuyển đi**: bộ kiểm hành vi cho prompt → G12; chế độ `merge`, mục chờ duyệt và Manager đổi người khi có phân công chưa có ca trên Paseo thật → G12 (lượt chạy thử thật), vì phần chạm Paseo của chúng đã có ca.
+- **Lỗi chấp nhận mới** (mục 9): B23 (fast-forward trong checkout của người không phải phép so rồi đổi). B21 vẫn là hành vi đã biết, giảm bằng câu chữ: 12 trong 12 lượt xanh trên ca thang câu hỏi.
+- **Bài học mang sang G10:**
+  1. Không nối `npm run check` với `git commit` bằng `&&` qua một ống lọc: mã thoát của ống là của lệnh cuối, và một lần commit đã đi với bộ kiểm đỏ. Ghi kết quả ra file, đọc dòng `fail`, rồi mới commit ở bước riêng.
+  2. Trên host giả, `[[sleep:N]]` được đọc từ cả lời người mà tropero chép vào lời giao: một agent con "thừa hưởng" lượt dài của Lead. Ca nào cần Lead bận lâu thì phải tính điều đó.
+  3. Sau khi một việc chuyển sang chạy nền, mọi ca kiểm "thăm dò Git rồi khẳng định sổ cái" phải chờ `settled()` trước khi khẳng định.
+  4. Bốn lượt xanh không chứng minh một lỗi chập chờn 25% đã hết (xác suất xanh cả bốn là 32%); cần ít nhất mười hai.
+  5. Một mục cho người đọc phải bất biến: thứ người duyệt là thứ người đã đọc. Mọi loại mục mới ở G10 theo luật này từ đầu (D95).
+  6. Một lệnh của người chạy dưới tropero phải có ba đường dừng: hết giờ, bị huỷ, và tropero chết. Thiếu đường thứ ba thì lần khởi động lại chạy chồng lên lần trước.
+  7. Lượt review logic tìm được nhiều nhất ở các chỗ hai việc đúng riêng lẻ gặp nhau (tiếp tục agent × gỡ worktree; nhánh đích đổi × lời duyệt). Lời giao cho reviewer ở G10 nên liệt kê sẵn các cặp như thế: dừng × giao việc, duyệt × hết hạn, trần ngày × việc đang chạy.
+  8. Tên file trong Git là văn bản không tin cậy như lời của agent; mọi chỗ chép nó vào tin phải qua cùng phép trích (D97).
+  9. Không chạy `npm run check` trong lúc một bộ kiểm Paseo thật đang chạy: vài ca host giả nhạy thời gian (`contests.test.ts`, `work-long-run.test.ts`) đỏ dưới tải và xanh khi chạy riêng. Chạy bộ host giả khi máy rảnh.
+  10. Một ca kiểm trên Paseo thật hỏi "bạn có tool X không" phải cho phiên tìm trước khi trả lời: Pi không khai tool MCP cho model, model tìm bằng `searchTools()`. Và ca nào viết cho hành vi của G trước phải được rà lại khi G sau đổi hành vi đó (ca Manager chỉ giám sát của G8 đỏ ở G9 vì Manager nay giao được việc).
 
 ## G10. Chief
 
@@ -284,6 +302,16 @@ Các quyết định tôi đã tự chọn mà chủ có thể muốn đảo. Vi
 | 70 | **D91**: mọi ứng viên của một nhóm chạy cùng một model và cùng một lời giao; nhóm cần ít nhất một cổng bắt buộc, không có thì lời gọi bị từ chối; nhiều nhất 3 ứng viên, và `delegate.candidates` mặc định là 1 (tắt) | Khác model là một phép thử khác (so model, không so lời giải); không có cổng thì chỉ còn lời kể của agent để so | Cho mỗi ứng viên một model; cho chạy không cần cổng; nâng trần |
 | 71 | **D91**: Git hay đĩa hỏng làm tropero không xét được nhóm thì thử lại hai lần cách nhau một phút, rồi thôi: chủ nhận một cảnh báo nói lý do và từng kết quả như kết quả thường | Chủ không được chờ vô hạn một bảng không tới | Thử lại mãi; hoặc báo người |
 | 72 | **D91**: ứng viên đang trong một nhóm chưa có bảng thì không nhận được `interrupt_agent` (đổi việc); `steer_agent` và `stop_agent` vẫn dùng được, và ứng viên bị dừng nằm ở phần "Not listed" | Đổi việc của một ứng viên thì nhóm không còn so được gì | Cho đổi việc và loại nó khỏi nhóm |
+| 73 | **D92** (G9): agent của một Managed Lead mà không được cho `writes` thì giữ cả làn của Lead (trước đây: cả thư mục); giới hạn của phân công được tropero chép vào lời giao của mọi agent bên dưới | Lời mở của Managed Lead đã hứa thế mà mã không làm; giới hạn của người phải tới agent cuối mà không nhờ ai nhớ | Trở lại "cả thư mục": bỏ nhánh thừa hưởng trong `lanes.ts` |
+| 74 | **D93** (G9): chỉ Lead mở được nhóm ứng viên; agent tầng giữa không thấy tham số `candidates` | Thêm tham số làm bề mặt của agent tầng giữa vượt trần 3 600; mỗi ứng viên là một agent đầy đủ | Nâng trần `CAPS.delegating` lên 3 700 và bỏ điều kiện vai |
+| 75 | **D94** (G9): người duyệt một lần tích hợp là duyệt commit của Lead; nhánh đích đổi thì tropero chạy lại cổng trên cùng commit đó và tích hợp mà không hỏi lại. Mục duyệt nói rõ điều này | Hỏi lại mỗi lần nhánh đích đổi là gần như mọi lần duyệt thứ hai trong dự án có hai Lead; lần hỏi lặp được đọc kém hơn | Gắn lời duyệt với commit ứng viên: trong `Submissions.decide`, nhánh đích đổi thì mở mục mới |
+| 76 | **D95** (G9): mục chờ duyệt không đổi sau khi viết; thứ sẽ mất đổi thì mục cũ bị rút và có mục mới với số mới, người được báo lại; lúc duyệt tropero xét lại và không xoá gì nếu danh sách đã khác hoặc có agent được tiếp tục trong worktree đó | Người đọc mục liệt kê một file rồi mất mười một | Không nên đảo |
+| 77 | **D96** (G9): tiến trình của một cổng bị dừng lúc lệnh thoát, lúc hết giờ và lúc tropero chết; log của cổng bị xoá sau `retention.days`; ba lần liền không xét được một lần nộp vì Git hay đĩa thì Manager được báo | Cổng để lại tiến trình nền làm hàng đợi đứng; log không có trần | Giữ log mãi: `retention.days` bằng 0 |
+| 78 | **D97** (G9): một làn có ngắt dòng, ký tự điều khiển, backtick, `<`, `>` hay chuỗi `[tropero]` bị từ chối | Làn được chép vào lời giao và vào mục người duyệt; tên như thế giả được một dòng của tropero | Chỉ trích khi in: bỏ phép kiểm trong `normalizeLane` |
+| 79 | Việc gỡ worktree chạy ở nền, không nằm trong vòng xử lý chính | Một lần gỡ chậm (đĩa, Git) không được làm đứng việc giao tin | Chạy lại trong vòng chính: bỏ `inBackground` trong `Work.advance` |
+| 80 | **B23** (chấp nhận): `merge --ff-only` trong checkout của người không phải phép so rồi đổi; người lùi nhánh trong vài mili giây đó thì lần lùi bị phủ | Git không có lệnh so rồi đổi cho một nhánh đang mở | Khi Git có lệnh đó |
+| 81 | Ca thang câu hỏi của bộ kiểm thật chạy lại với lời người được chép cho agent (B21: 12 trong 12 lượt xanh); ca nén context vẫn tắt | Câu dặn của bộ kiểm nay nói rõ nó chỉ dành cho Lead | Tắt lại bằng `intentMaxChars: 0` trong `control.contract.ts` nếu ca đó đỏ vì B21 |
+| 82 | Prompt của Manager có hai dạng: chỉ giám sát (ngoài repo Git) và giao việc (trong repo Git); `tropero status` in bảng việc theo dự án | Manager ngoài Git không có tool giao việc, dặn nó cách giao là chữ thừa ở mọi lượt | Một dạng duy nhất trong `supervisorPrompt` |
 
 ## Nhật ký mốc
 
@@ -300,3 +328,4 @@ Các quyết định tôi đã tự chọn mà chủ có thể muốn đảo. Vi
 | 2026-12-03 | G8 đóng: ghế Manager và Chief, thư giữa các tầng, tool giám sát, peer (tắt), hết hạn lưu, `tropero audit`; hai lượt review độc lập (logic 7, câu chữ 26), D66–D68; sổ cái bản 16; 417 ca host giả, 72 ca Paseo thật trên một commit |
 | 2026-12-03 | G9, chín hạng mục đầu: gói `git` và `project`, tin cậy theo dự án, phân công trong worktree, hàng chờ duyệt, nộp và tích hợp qua cổng, báo cáo lên Manager, Manager đổi người, worktree cho agent; D69–D90; sổ cái bản 18; 457 ca host giả |
 | 2026-12-03 | G9 hạng mục 10: Best of N theo D91 (nhóm ứng viên trong sổ cái bản 19, một hàng chạy cổng chung với lần nộp, bảng `<candidates>` đi trong lô cập nhật, chọn bằng ghép nhánh); 464 ca host giả |
+| 2026-12-03 | G9 đóng: Manager giao việc trong worktree, nộp và tích hợp qua cổng của người, hàng chờ duyệt, agent cách ly, Best of N; hai lượt review độc lập (câu chữ 25, logic 12), D92–D97, B23; 481 ca host giả, 75 ca Paseo thật trên `04b18c6` (74 xanh; bộ `seats` xanh lại trên `6222242` sau hai lần sửa ca kiểm) |
