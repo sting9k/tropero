@@ -25,11 +25,20 @@ export class Evidence {
   private readonly ledger: Ledger;
   private readonly limits: OrchestratorLimits;
   private readonly modelChoices: readonly string[];
+  private readonly oversees: (callerId: SessionId, treeId: SessionId | null) => boolean;
 
-  constructor(deps: { ledger: Ledger; limits: OrchestratorLimits; modelChoices: readonly string[] }) {
+  /** `oversees`: phiên gọi có giám sát trực tiếp ghế gốc của cây này không; khi đó nó đọc được bằng chứng trong cây (D60). */
+  constructor(deps: { ledger: Ledger; limits: OrchestratorLimits; modelChoices: readonly string[]; oversees(callerId: SessionId, treeId: SessionId | null): boolean }) {
     this.ledger = deps.ledger;
     this.limits = deps.limits;
     this.modelChoices = deps.modelChoices;
+    this.oversees = deps.oversees;
+  }
+
+  /** Việc nên làm khi một tham chiếu không đọc được: ghế giám sát lấy tham chiếu từ `inspect_staff`, phiên khác từ thứ nó nhận. */
+  private whereRefsAre(callerId: SessionId, otherwise: string): string {
+    const role = this.ledger.getSession(callerId)?.role;
+    return role === "manager" || role === "chief" ? "Use a ref exactly as inspect_staff shows it, for a session you supervise." : otherwise;
   }
 
   /** Ví dụ `result:scout-1#4`: agent viết ra nó và số thứ tự toàn cục, không tái dùng. */
@@ -44,12 +53,13 @@ export class Evidence {
       throw new TroperoError({ category: "invalid_request", operation, message: `"${ref}" is not a result ref.`, nextAction: 'A result ref looks like "result:scout-1#4".' });
     }
     const result = this.ledger.findResultByIndex(Number(match[2]));
-    if (!result || this.refOf(result) !== ref.trim() || !this.ledger.canReadResult(callerId, result.id)) {
+    const readable = result && this.refOf(result) === ref.trim() && (this.ledger.canReadResult(callerId, result.id) || this.oversees(callerId, this.ledger.getSession(result.sessionId)?.treeId ?? null));
+    if (!result || !readable) {
       throw new TroperoError({
         category: "target_not_found",
         operation,
         message: `You have no result "${ref}".`,
-        nextAction: "Use a ref exactly as it appears on a result you received or on an attachment of your task.",
+        nextAction: this.whereRefsAre(callerId, "Use a ref exactly as it appears on a result you received or on an attachment of your task."),
       });
     }
     return { result, ref: ref.trim() };
@@ -95,12 +105,13 @@ export class Evidence {
     const intent = INTENT_REF.exec(input.ref.trim());
     if (intent) {
       const row = this.ledger.getIntent(Number(intent[1]));
-      if (!row || !this.ledger.canReadIntent(callerId, row.id)) {
+      // Bản ghi lời thuộc về ghế gốc mà người đã nói với: id của ghế đó cũng là id của cây.
+      if (!row || !(this.ledger.canReadIntent(callerId, row.id) || this.oversees(callerId, row.sessionId))) {
         throw new TroperoError({
           category: "target_not_found",
           operation,
           message: `You have no "${input.ref}".`,
-          nextAction: "Use the ref exactly as it appears in the message that assigned your task.",
+          nextAction: this.whereRefsAre(callerId, "Use the ref exactly as it appears in the message that assigned your task."),
         });
       }
       const { messages, dropped } = parseIntent(row);

@@ -92,7 +92,7 @@ describe("the tools for messages", () => {
     assert.equal(await w.ok(w.lead, "message_supervisor", { message: "First." }), `Sent to chief-1, the Chief. ${SENT}`);
 
     const manager = await open(w, "manager", HERE);
-    assert.deepEqual(names(w, manager), ["message_supervisor", "message_staff"]);
+    assert.deepEqual(names(w, manager), ["message_staff", "message_supervisor"]);
     assert.equal(await w.ok(w.lead, "message_supervisor", { message: "Second." }), `Sent to manager-1, the Manager of your project. ${SENT}`);
 
     const scout = await w.delegate("scout", "Look", busy("SEEN", 2_000));
@@ -231,7 +231,7 @@ describe("a message for a seat that cannot read it", () => {
     await w.ok(w.lead, "message_supervisor", { message: "The user wants the API frozen until Friday." });
     w.advance(3 * MINUTE);
     const report = await w.orchestrator.closeSeat({ session: "manager-1" });
-    assert.deepEqual(report.mail, [{ from: "lead-1", sentMs: 3 * MINUTE, body: "The user wants the API frozen until Friday." }]);
+    assert.deepEqual(report.mail.map((mail) => [mail.from, Math.round(mail.sentMs / MINUTE), mail.body]), [["lead-1", 3, "The user wants the API frozen until Friday."]]);
     await quiesce(w);
     assert.equal(w.ledger.unconfirmedMessages().length, 0, "nothing keeps being sent to the closed seat");
   });

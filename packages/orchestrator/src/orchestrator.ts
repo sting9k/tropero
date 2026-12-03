@@ -26,7 +26,6 @@ import {
   type CriterionClaim,
   type LeadMode,
   type Ledger,
-  type MailRow,
   type NoticeRow,
   type OutboxRow,
   type RequestRow,
@@ -66,10 +65,10 @@ import {
   steerMessage,
   supervisorPrompt,
   truncateMiddle,
-  type HandoffMail,
   type IntentView,
 } from "./messages.ts";
-import { staffOf, supervisorOf } from "./supervision.ts";
+import { Supervision, staffOf, supervisorOf } from "./supervision.ts";
+import { frameTranscript } from "./transcript.ts";
 import {
   AGENT_TOOLS,
   MESSAGE_STAFF,
@@ -121,10 +120,6 @@ const STOP_RECOVERY_WINDOW_MS = 10 * 60_000;
 const WORKER_TOOLS = new Set(["report_result", "await_owner", "notify_owner", "attach_handoff"]);
 /** Tool thư giữa các ghế (D59). Như tool của agent, đó là lời của chính phiên gọi: người không gọi thay được. */
 const MAIL_TOOLS = new Set([MESSAGE_SUPERVISOR.name, MESSAGE_STAFF.name]);
-/** Số thư gần nhất, theo cả hai chiều, đi vào bản bàn giao của một ghế đổi người; và số ký tự của mỗi thư ở đó. */
-const HANDOFF_MAIL = 10;
-const HANDOFF_MAIL_CHARS = 600;
-const HOUR_MS = 60 * 60_000;
 /**
  * Tool của chủ làm thay đổi cây, và phần lời mà người gõ khi gọi nó từ dòng lệnh: tham số nào, và lời đó là gì đối với agent được nhắc tới.
  * Tool không có ở đây chỉ đọc: gọi thay thì không ai cần được báo.
@@ -218,6 +213,7 @@ export class Orchestrator implements ToolSurface {
   private readonly ledger: Ledger;
   private readonly outbox: Outbox;
   private readonly intents: Intents;
+  private readonly supervision: Supervision;
   private readonly evidence: Evidence;
   private readonly budgets: TreeBudgets;
   private readonly roots: RootHealth;
@@ -313,8 +309,20 @@ export class Orchestrator implements ToolSurface {
       hasTools: (provider) => this.hasTools(provider),
       toolsFor: (id) => this.toolsFor(id),
     });
-    this.evidence = new Evidence({ ledger: this.ledger, limits: this.limits, modelChoices: this.modelChoices });
+    this.evidence = new Evidence({ ledger: this.ledger, limits: this.limits, modelChoices: this.modelChoices, oversees: (callerId, treeId) => this.supervision.oversees(callerId, treeId) });
     this.intents = new Intents({ host: this.host, ledger: this.ledger, limits: this.limits, transcriptLimit: this.transcriptLimit });
+    this.supervision = new Supervision({
+      host: this.host,
+      ledger: this.ledger,
+      clock: this.clock,
+      limits: this.limits,
+      views: this.views,
+      evidence: this.evidence,
+      intents: this.intents,
+      budgets: this.budgets,
+      touch: (id) => this.touch(id),
+      heldWhy: (recipient) => this.heldWhy(recipient),
+    });
   }
 
   // --- Vòng đời ---
@@ -379,7 +387,7 @@ export class Orchestrator implements ToolSurface {
   }
 
   /** Cấp trên và các cấp dưới trực tiếp của một ghế lúc này, theo tên (D58). */
-  supervision(seat: SessionRow): { supervisor: string | null; staff: string[] } {
+  supervisionOf(seat: SessionRow): { supervisor: string | null; staff: string[] } {
     const open = this.ledger.openSeats();
     return { supervisor: supervisorOf(seat, open)?.handle ?? null, staff: staffOf(seat, open).map((other) => other.handle ?? other.id) };
   }
@@ -477,7 +485,7 @@ export class Orchestrator implements ToolSurface {
                 }),
               }
             : null,
-        mail: this.handoffMail(root),
+        mail: this.supervision.handoffMail(root),
         note: note.text,
       });
       // Agent đang được tạo dưới phiên host cũ phải có mặt trên host trước khi phiên đó bị dừng, để được cắt ra kịp (D54).
@@ -533,7 +541,7 @@ export class Orchestrator implements ToolSurface {
       const { ref, handle: agent, title, status } = this.evidence.view(result);
       return { ref, agent, title, status };
     });
-    const mail = this.ledger.unreceivedMail(seat.id).map((entry) => ({ from: this.nameOf(entry.senderId), sentMs: this.clock.now() - entry.createdAt, body: entry.body }));
+    const mail = this.supervision.unread(seat);
     // Đặt `idle` trước, để bộ theo dõi không hiểu việc dừng phiên thành mất lượt.
     this.ledger.setTurnState(seat.id, "idle");
     try {
@@ -546,99 +554,6 @@ export class Orchestrator implements ToolSurface {
     // Tin còn chờ của ghế hỏng ở vòng sau, và agent đã xong của nó được dọn.
     this.schedule(0, true);
     return { handle, role: seat.role, hostSessionId: seat.hostSessionId, undelivered, mail };
-  }
-
-  // --- Thư giữa các ghế (D59) ---
-
-  private nameOf(id: SessionId): string {
-    return this.ledger.getSession(id)?.handle ?? id;
-  }
-
-  /** Ghế nhận đã đọc thư này chưa: tin mang nó đã có biên nhận. */
-  private mailRead(mail: MailRow): boolean {
-    return mail.messageId !== null && this.ledger.getMessage(mail.messageId)?.state === "confirmed";
-  }
-
-  /**
-   * Thư gần đây của một ghế cho bản bàn giao, cũ trước. Thư tới mà phiên trước chưa đọc không nằm ở đây: nó tới phiên mới
-   * bằng tin, như mọi thư.
-   */
-  private handoffMail(seat: SessionRow): HandoffMail[] {
-    return this.ledger
-      .recentMailOf(seat.id, HANDOFF_MAIL)
-      .filter((mail) => mail.senderId === seat.id || this.mailRead(mail))
-      .map((mail) => ({
-        from: this.nameOf(mail.senderId),
-        to: this.nameOf(mail.recipientId),
-        ageMs: this.clock.now() - mail.createdAt,
-        body: truncateMiddle(mail.body, HANDOFF_MAIL_CHARS),
-        unread: !this.mailRead(mail),
-      }));
-  }
-
-  /** Cấp dưới trực tiếp mang tên `name` của một ghế giám sát. Tên lạ, agent, ghế đã nghỉ và ghế của người khác bị từ chối kèm việc nên làm. */
-  private requireStaff(sender: SessionRow, name: string, open: SessionRow[], operation: string): SessionRow {
-    const staff = staffOf(sender, open);
-    const yours = staff.length > 0 ? `You supervise: ${staff.map((seat) => seat.handle ?? seat.id).join(", ")}.` : "You supervise no session right now.";
-    const refuse = (message: string, nextAction = yours) => new TroperoError({ category: "target_not_found", operation, message, nextAction });
-    const target = this.ledger.findSessionByHandle(name);
-    if (!target) throw refuse(`No session is called "${name}".`);
-    if (target.role === "agent") {
-      const root = this.ledger.getSession(this.rootOf(target.id));
-      const owner = root?.handle ?? "another session";
-      // Giám sát không phải sở hữu (D58): điều muốn nói về một agent đi qua ghế đang lái nó.
-      throw refuse(`${name} is an agent working for ${owner}. You supervise sessions, not their agents.`, root && staff.some((seat) => seat.id === root.id) ? `Write to ${owner} about it.` : yours);
-    }
-    if (target.closedAt !== null) throw refuse(`${name} is closed.`);
-    if (!staff.some((seat) => seat.id === target.id)) {
-      const above = supervisorOf(target, open);
-      throw refuse(`You do not supervise ${name}. ${above ? `It answers to ${above.handle ?? above.id}.` : "No session supervises it."}`);
-    }
-    return target;
-  }
-
-  /**
-   * Một ghế gửi thư cho ghế khác (D59). `to === null`: lên cấp trên hiện tại; có tên: xuống một cấp dưới trực tiếp.
-   * Thư không mở lượt riêng: nó đi trong lô cập nhật kế tiếp của ghế nhận. Trả về câu trả lời của tool.
-   */
-  private sendMail(sender: SessionRow, to: string | null, body: string): string {
-    const operation = `tool.${to === null ? MESSAGE_SUPERVISOR.name : MESSAGE_STAFF.name}`;
-    const open = this.ledger.openSeats();
-    const recipient = to === null ? supervisorOf(sender, open) : this.requireStaff(sender, to, open, operation);
-    if (!recipient) {
-      throw new TroperoError({
-        category: "target_not_found",
-        operation,
-        message:
-          sender.role === "chief"
-            ? "No session supervises the Chief: you answer to the user."
-            : `No session supervises you right now: there is no ${sender.role === "lead" ? "Manager for this project and no Chief" : "Chief"}.`,
-        nextAction: "What you wanted to write, say to the user in your reply.",
-      });
-    }
-    const name = recipient.handle ?? recipient.id;
-    const refuse = (message: string, nextAction: string) => new TroperoError({ category: "invalid_request", operation, message, nextAction });
-    const { mailMaxChars, mailMaxWaiting, mailPerHour } = this.limits;
-    if (body.length > mailMaxChars) {
-      throw refuse(`The message has ${body.length} characters, and the limit is ${mailMaxChars}.`, "Send the conclusion and what you ask for. Point to results by their ref instead of quoting them.");
-    }
-    const waiting = this.ledger.unreceivedMail(recipient.id).filter((mail) => mail.senderId === sender.id);
-    if (waiting.some((mail) => mail.body === body)) {
-      throw refuse(`${name} has not read that same message yet.`, "Do not send it again: it is delivered at the start of its next turn.");
-    }
-    if (waiting.length >= mailMaxWaiting) {
-      throw refuse(`${plural(waiting.length, "message", "messages")} from you are waiting for ${name}, and the limit is ${mailMaxWaiting}.`, `Send ${name} nothing more until it has read them.`);
-    }
-    const sent = this.ledger.countMailSentSince(sender.id, this.clock.now() - HOUR_MS);
-    if (sent >= mailPerHour) {
-      throw refuse(`You have sent ${plural(sent, "message", "messages")} in the last hour, and the limit is ${mailPerHour}.`, "Carry on without sending more for now. Keep messages for what the other session cannot see for itself.");
-    }
-    this.ledger.insertMail({ senderId: sender.id, senderGeneration: sender.generation, recipientId: recipient.id, relation: to === null ? "staff" : "supervisor", body });
-    this.touch(recipient.id);
-    const who = to !== null ? name : recipient.role === "chief" ? `${name}, the Chief` : `${name}, the Manager of your project`;
-    // Ghế nhận không có phiên đọc được thư lúc này: nói thật, để người gửi không ngồi chờ.
-    const kept = this.heldWhy(recipient) !== null || recipient.renewReason === "gone" ? ` ${name} has no session that can read it right now: the message is kept and is delivered once the user has renewed ${name}.` : "";
-    return `Sent to ${who}. It reads the message at the start of its next turn; a reply, if there is one, arrives later in a ${SYSTEM_PREFIX} message. Do not wait for it.${kept}`;
   }
 
   /** Hỏi phiên host sắp bị thay một ghi chú bàn giao. Không có ghi chú thì `text` là `null` kèm lý do, và việc đổi phiên vẫn đi tiếp. */
@@ -1561,7 +1476,7 @@ export class Orchestrator implements ToolSurface {
     return lines.join("\n");
   }
 
-  /** Các bước gần nhất của một agent, cũ trước. Mục dài bị cắt; quá dài thì bỏ bớt mục cũ. */
+  /** Các bước gần nhất của một agent, cũ trước, trong khung chống tiêm lệnh của mọi transcript (D60). */
   async readAgentTranscript(callerId: SessionId, handle: string, limit: number): Promise<string> {
     const operation = "orchestrator.readTranscript";
     const caller = this.requireCaller(callerId, operation);
@@ -1580,16 +1495,7 @@ export class Orchestrator implements ToolSurface {
       }
       throw error;
     }
-    // `user` trên host là tin gửi vào phiên của agent (lời giao, chỉ dẫn, câu trả lời), không phải lời của người.
-    const label = (role: string) => (role === "user" ? "to the agent" : role === "assistant" ? "agent" : role);
-    const lines = entries.map((entry) => (entry.role === "tool" ? `[tool] ${entry.text}` : `[${label(entry.role)}] ${quoteAgentText(truncateMiddle(entry.text.trim(), this.limits.entryMaxChars))}`));
-    let size = 0;
-    let from = lines.length;
-    while (from > 0 && size + (lines[from - 1] as string).length <= this.limits.transcriptMaxChars) size += (lines[--from] as string).length + 2;
-    const shown = lines.slice(from);
-    const omitted = from > 0 ? ` ${from} older ${from === 1 ? "entry was" : "entries were"} left out to keep this short.` : "";
-    const more = entries.length >= limit ? " Pass a larger limit to see further back." : "";
-    return [`The last ${shown.length} ${shown.length === 1 ? "entry" : "entries"} of ${handle}, oldest first.${omitted}${more}`, ...shown].join("\n\n");
+    return frameTranscript({ handle, seat: false, entries, limit, entryMaxChars: this.limits.entryMaxChars, maxChars: this.limits.transcriptMaxChars });
   }
 
   // --- Bề mặt tool ---
@@ -1716,9 +1622,15 @@ export class Orchestrator implements ToolSurface {
           return { text: `Note sent to ${owner}. There will be no reply; keep working.` };
         }
         case "message_supervisor":
-          return { text: this.sendMail(session, null, text("message")) };
+          return { text: this.supervision.send(session, null, text("message")) };
         case "message_staff":
-          return { text: this.sendMail(session, text("staff"), text("message")) };
+          return { text: this.supervision.send(session, text("staff"), text("message")) };
+        case "list_staff":
+          return { text: this.supervision.list(session) };
+        case "inspect_staff":
+          return { text: await this.supervision.inspect(session, text("staff"), optionalText(input, "agent") ?? null) };
+        case "read_staff_transcript":
+          return { text: await this.supervision.transcript(session, text("staff"), parseLimit(input, name, 30, 200)) };
         default:
           throw new TroperoError({ category: "invalid_request", operation: `tool.${name}`, message: `Unknown tool "${name}".`, nextAction: "Use only the tools listed for you." });
       }
@@ -2887,19 +2799,9 @@ export class Orchestrator implements ToolSurface {
     return definition;
   }
 
-  /**
-   * Tool thư của một ghế (D59): hướng lên khi ghế đang có cấp trên, hướng xuống cho ghế giám sát. Agent không có tool thư nào.
-   * Quyền được kiểm lại lúc gọi: danh sách này chỉ là thứ phiên thấy lúc nó hỏi.
-   */
-  private mailTools(identity: Identity): ToolDefinition[] {
-    if (!isSeat(identity.role)) return [];
-    const up = supervisorOf(identity, this.ledger.openSeats()) ? [MESSAGE_SUPERVISOR] : [];
-    return identity.role === "lead" ? up : [...up, MESSAGE_STAFF];
-  }
-
-  /** Tool của một phiên. Agent được giao việc tiếp thì có thêm đúng bộ tool của một chủ. Ghế giám sát ở G8 chỉ có tool thư (D56). */
+  /** Tool của một phiên. Agent được giao việc tiếp thì có thêm đúng bộ tool của một chủ. Ghế giám sát ở G8 chỉ có tool giám sát và thư (D56). */
   private toolsOf(identity: Identity, owns = false): ToolDefinition[] {
-    if (identity.role !== "agent" && identity.role !== "lead") return this.mailTools(identity);
+    if (identity.role !== "agent" && identity.role !== "lead") return this.supervision.tools(identity);
     const own = identity.role === "agent" ? AGENT_TOOLS : [];
     // Agent còn agent con mà không còn được giao tiếp (định nghĩa hay trần độ sâu vừa đổi): vẫn phải trả lời, xem và dừng được chúng.
     const keeping = owns ? [...own, ...OWNER_TOOLS.filter((tool) => !own.some((mine) => mine.name === tool.name))] : own;
@@ -2914,7 +2816,7 @@ export class Orchestrator implements ToolSurface {
       roster = `(agent definitions failed to load: ${error instanceof Error ? error.message : String(error)})`;
     }
     const names = new Set(own.map((tool) => tool.name));
-    return [...own, delegateTool(roster, this.limits.maxActiveAgents, this.modelChoices), ...OWNER_TOOLS.filter((tool) => !names.has(tool.name)), ...this.mailTools(identity)];
+    return [...own, delegateTool(roster, this.limits.maxActiveAgents, this.modelChoices), ...OWNER_TOOLS.filter((tool) => !names.has(tool.name)), ...this.supervision.tools(identity)];
   }
 
 }

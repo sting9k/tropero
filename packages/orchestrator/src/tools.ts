@@ -185,7 +185,7 @@ export const OWNER_TOOLS: ToolDefinition[] = [
   {
     name: "read_agent_transcript",
     description:
-      "Read the most recent steps of one of your agents: its messages and the names of the tools it called, oldest first. Also works after the agent has finished. Long entries are shortened.",
+      "Read the most recent steps of one of your agents: what was sent to it, what it wrote, and the names of the tools it called, oldest first. Also works after the agent has finished. Long entries are shortened.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -286,6 +286,54 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   },
 ];
 
+const STAFF_PARAM = { type: "string", description: "Name of a session you supervise, for example lead-2." } as const;
+const UNSEEN = "The session is not told that you looked.";
+
+/** Tool giám sát của Manager và Chief (D60): đọc sổ cái trước, transcript sau. */
+export const LIST_STAFF: ToolDefinition = {
+  name: "list_staff",
+  description:
+    "List the sessions you supervise, one line each: what it is, where it works, whether it is in a turn, how many agents it has open, and what is waiting around it. " +
+    `It reads tropero's records only. ${UNSEEN}`,
+  inputSchema: { type: "object", additionalProperties: false, properties: {} },
+};
+
+export const INSPECT_STAFF: ToolDefinition = {
+  name: "inspect_staff",
+  description:
+    "Show what tropero has on record for one session you supervise: what the user said to it, word for word; its agents with their tasks and states; its latest results, by ref; the tokens used; and what is waiting. " +
+    "With `agent`, show one task as it was written: the task text, the acceptance criteria, the constraints and the lane. " +
+    "Compare what the user asked for with what is being delegated: that is where a request gets lost. " +
+    `These are tropero's own records, not the session's account of itself. ${UNSEEN}`,
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["staff"],
+    properties: { staff: STAFF_PARAM, agent: { type: "string", description: "Name of one agent in that session's tree, for example scout-3. Leave out for the overview." } },
+  },
+};
+
+export const READ_STAFF_TRANSCRIPT: ToolDefinition = {
+  name: "read_staff_transcript",
+  description:
+    "Read the most recent steps of one session you supervise: what was said to it, what it wrote, and the names of the tools it called, oldest first. " +
+    "Start with inspect_staff: the records are shorter and nothing the session read can have shaped them. Read the transcript when the records do not explain what the session is doing. " +
+    `Long entries are shortened. ${UNSEEN}`,
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["staff"],
+    properties: { staff: STAFF_PARAM, limit: { type: "integer", minimum: 1, maximum: 200, description: "How many of the latest entries to return. Default 30." } },
+  },
+};
+
+/** `read_evidence` như ghế giám sát thấy nó: tham chiếu của nó tới từ `inspect_staff`, không từ kết quả nó nhận. */
+export const STAFF_EVIDENCE: ToolDefinition = {
+  ...READ_EVIDENCE,
+  description:
+    "Read the full text behind a ref that inspect_staff showed you, in pages of lines: an agent's report with its answers to the acceptance criteria, or the user's messages to a session you supervise. Works after the agent that wrote it is gone.",
+};
+
 const MAIL_TIMING =
   "a reply, if there is one, arrives later in a [tropero] message. Do not wait for one, and do not send a message only to acknowledge one.";
 
@@ -316,10 +364,7 @@ export const MESSAGE_STAFF: ToolDefinition = {
     type: "object",
     additionalProperties: false,
     required: ["staff", "message"],
-    properties: {
-      staff: { type: "string", description: "Name of a session you supervise, for example lead-2." },
-      message: { type: "string", description: "The message, self-contained: its reader has none of this conversation." },
-    },
+    properties: { staff: STAFF_PARAM, message: { type: "string", description: "The message, self-contained: its reader has none of this conversation." } },
   },
 };
 

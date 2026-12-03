@@ -1,4 +1,16 @@
-import type { SessionRow } from "@tropero/ledger";
+import { TroperoError, isTroperoError, type Clock, type SessionId, type ToolDefinition } from "@tropero/core";
+import type { HostAdapter } from "@tropero/host";
+import type { Ledger, MailRow, SeatRole, SessionRow } from "@tropero/ledger";
+import type { TreeBudgets } from "./budget.ts";
+import type { Evidence } from "./evidence.ts";
+import { formatTokens, spent } from "./format.ts";
+import type { Intents } from "./intent.ts";
+import { describeLane } from "./lanes.ts";
+import { SEAT_TITLE, SYSTEM_PREFIX, criterionId, describeAge, plural, quoteAgentText, truncateMiddle, type HandoffMail } from "./messages.ts";
+import { INSPECT_STAFF, LIST_STAFF, MESSAGE_STAFF, MESSAGE_SUPERVISOR, READ_STAFF_TRANSCRIPT, STAFF_EVIDENCE } from "./tools.ts";
+import { frameTranscript } from "./transcript.ts";
+import type { CloseReport, OrchestratorLimits, TreeNodeView } from "./types.ts";
+import type { Views } from "./views.ts";
 
 /**
  * Quan hệ giám sát (D58), suy ra từ các ghế đang mở chứ không lưu: không có gì để lệch khi một ghế mở hay nghỉ.
@@ -14,4 +26,345 @@ export function supervisorOf(seat: Pick<SessionRow, "role" | "project">, open: r
 /** Cấp dưới trực tiếp của một ghế, cũ trước: chiều ngược của `supervisorOf`. */
 export function staffOf(seat: SessionRow, open: readonly SessionRow[]): SessionRow[] {
   return seat.role === "lead" || seat.role === "agent" ? [] : open.filter((other) => supervisorOf(other, open)?.id === seat.id);
+}
+
+/** Số thư gần nhất, theo cả hai chiều, đi vào bản bàn giao của một ghế đổi người; và số ký tự của mỗi thư ở đó. */
+const HANDOFF_MAIL = 10;
+const HANDOFF_MAIL_CHARS = 600;
+const HOUR_MS = 60 * 60_000;
+/** Số kết quả gần nhất và số agent mà `inspect_staff` kể cho một cấp dưới. */
+const INSPECT_RESULTS = 10;
+const INSPECT_AGENTS = 40;
+
+const HEALTH: Record<string, string> = {
+  large: "its context has grown very large",
+  failing: "its turns keep failing on the agent host",
+  gone: "its session is gone from the agent host",
+  undeliverable: "it shows no sign of receiving messages",
+};
+/** Trạng thái của một agent trong cây của người khác: như `list_agents` nói, nhưng không phải với chủ của nó. */
+const AGENT_STATE: Record<string, string> = {
+  working: "working",
+  waiting: "waiting for the agents it started",
+  blocked: "paused, waiting for an answer from its owner",
+  settling: "finished; its result is about to be delivered",
+  lost: "lost",
+  unknown: "unknown; the agent host is unreachable",
+};
+
+export interface SupervisionDeps {
+  host: HostAdapter;
+  ledger: Ledger;
+  clock: Clock;
+  limits: OrchestratorLimits;
+  views: Views;
+  evidence: Evidence;
+  intents: Intents;
+  budgets: TreeBudgets;
+  touch(id: SessionId): void;
+  /** Vì sao tin của một người nhận phải nằm yên lúc này, hoặc `null` (D55). */
+  heldWhy(recipient: SessionRow): string | null;
+}
+
+/**
+ * Thư giữa các ghế (D59) và việc cấp trên nhìn xuống (D60). Cấp trên đọc sổ cái trước, transcript sau; không lời gọi nào ở đây
+ * tạo tin trong phiên bị giám sát hay đổi trạng thái của nó, trừ chính bức thư được gửi.
+ */
+export class Supervision {
+  private readonly deps: SupervisionDeps;
+  private readonly ledger: Ledger;
+  private readonly clock: Clock;
+  private readonly limits: OrchestratorLimits;
+
+  constructor(deps: SupervisionDeps) {
+    this.deps = deps;
+    this.ledger = deps.ledger;
+    this.clock = deps.clock;
+    this.limits = deps.limits;
+  }
+
+  /**
+   * Tool thư và tool giám sát của một ghế. Thư hướng lên chỉ có khi ghế đang có cấp trên; agent không có tool nào ở đây.
+   * Quyền được kiểm lại lúc gọi: danh sách này chỉ là thứ phiên thấy lúc nó hỏi.
+   */
+  tools(seat: Pick<SessionRow, "role" | "project">): ToolDefinition[] {
+    if (seat.role === "agent") return [];
+    const up = supervisorOf(seat, this.ledger.openSeats()) ? [MESSAGE_SUPERVISOR] : [];
+    return seat.role === "lead" ? up : [LIST_STAFF, INSPECT_STAFF, READ_STAFF_TRANSCRIPT, STAFF_EVIDENCE, MESSAGE_STAFF, ...up];
+  }
+
+  /** `callerId` có giám sát trực tiếp ghế gốc của cây `treeId` không: khi đó nó đọc được bằng chứng trong cây ấy (D60). */
+  oversees(callerId: SessionId, treeId: SessionId | null): boolean {
+    const caller = this.ledger.getSession(callerId);
+    if (!caller || caller.closedAt !== null || treeId === null) return false;
+    return staffOf(caller, this.ledger.openSeats()).some((seat) => seat.id === treeId);
+  }
+
+  private nameOf(id: SessionId): string {
+    return this.ledger.getSession(id)?.handle ?? id;
+  }
+
+  /** Cấp dưới trực tiếp mang tên `name` của một ghế giám sát. Tên lạ, agent, ghế đã nghỉ và ghế của người khác bị từ chối kèm việc nên làm. */
+  private requireStaff(caller: SessionRow, name: string, operation: string): SessionRow {
+    const open = this.ledger.openSeats();
+    const staff = staffOf(caller, open);
+    const yours = staff.length > 0 ? `You supervise: ${staff.map((seat) => seat.handle ?? seat.id).join(", ")}.` : "You supervise no session right now.";
+    const refuse = (message: string, nextAction = yours) => new TroperoError({ category: "target_not_found", operation, message, nextAction });
+    const target = this.ledger.findSessionByHandle(name);
+    if (!target) throw refuse(`No session is called "${name}".`);
+    if (target.role === "agent") {
+      const root = this.ledger.getSession(target.treeId);
+      const owner = root?.handle ?? "another session";
+      // Giám sát không phải sở hữu (D58): điều muốn nói về một agent đi qua ghế đang lái nó.
+      const mine = root !== null && staff.some((seat) => seat.id === root.id);
+      const how = operation.endsWith(MESSAGE_STAFF.name) ? `Write to ${owner} about it.` : `Name ${owner} as "staff", and ${name} as "agent" of inspect_staff.`;
+      throw refuse(`${name} is an agent working for ${owner}. You supervise sessions, not their agents.`, mine ? how : yours);
+    }
+    if (target.closedAt !== null) throw refuse(`${name} is closed.`);
+    if (!staff.some((seat) => seat.id === target.id)) {
+      const above = supervisorOf(target, open);
+      throw refuse(`You do not supervise ${name}. ${above ? `It answers to ${above.handle ?? above.id}.` : "No session supervises it."}`);
+    }
+    return target;
+  }
+
+  // --- Thư (D59) ---
+
+  /** Ghế nhận đã đọc thư này chưa: tin mang nó đã có biên nhận. */
+  private read(mail: MailRow): boolean {
+    return mail.messageId !== null && this.ledger.getMessage(mail.messageId)?.state === "confirmed";
+  }
+
+  /**
+   * Một ghế gửi thư cho ghế khác. `to === null`: lên cấp trên hiện tại; có tên: xuống một cấp dưới trực tiếp.
+   * Thư không mở lượt riêng: nó đi trong lô cập nhật kế tiếp của ghế nhận. Trả về câu trả lời của tool.
+   */
+  send(sender: SessionRow, to: string | null, body: string): string {
+    const operation = `tool.${to === null ? MESSAGE_SUPERVISOR.name : MESSAGE_STAFF.name}`;
+    const recipient = to === null ? supervisorOf(sender, this.ledger.openSeats()) : this.requireStaff(sender, to, operation);
+    if (!recipient) {
+      throw new TroperoError({
+        category: "target_not_found",
+        operation,
+        message:
+          sender.role === "chief"
+            ? "No session supervises the Chief: you answer to the user."
+            : `No session supervises you right now: there is no ${sender.role === "lead" ? "Manager for this project and no Chief" : "Chief"}.`,
+        nextAction: "What you wanted to write, say to the user in your reply.",
+      });
+    }
+    const name = recipient.handle ?? recipient.id;
+    const refuse = (message: string, nextAction: string) => new TroperoError({ category: "invalid_request", operation, message, nextAction });
+    const { mailMaxChars, mailMaxWaiting, mailPerHour } = this.limits;
+    if (body.length > mailMaxChars) {
+      throw refuse(`The message has ${body.length} characters, and the limit is ${mailMaxChars}.`, "Send the conclusion and what you ask for. Point to results by their ref instead of quoting them.");
+    }
+    const waiting = this.ledger.unreceivedMail(recipient.id).filter((mail) => mail.senderId === sender.id);
+    if (waiting.some((mail) => mail.body === body)) {
+      throw refuse(`${name} has not read that same message yet.`, "Do not send it again: it is delivered at the start of its next turn.");
+    }
+    if (waiting.length >= mailMaxWaiting) {
+      throw refuse(`${plural(waiting.length, "message", "messages")} from you are waiting for ${name}, and the limit is ${mailMaxWaiting}.`, `Send ${name} nothing more until it has read them.`);
+    }
+    const sent = this.ledger.countMailSentSince(sender.id, this.clock.now() - HOUR_MS);
+    if (sent >= mailPerHour) {
+      throw refuse(`You have sent ${plural(sent, "message", "messages")} in the last hour, and the limit is ${mailPerHour}.`, "Carry on without sending more for now. Keep messages for what the other session cannot see for itself.");
+    }
+    this.ledger.insertMail({ senderId: sender.id, senderGeneration: sender.generation, recipientId: recipient.id, relation: to === null ? "staff" : "supervisor", body });
+    this.deps.touch(recipient.id);
+    const who = to !== null ? name : recipient.role === "chief" ? `${name}, the Chief` : `${name}, the Manager of your project`;
+    // Ghế nhận không có phiên đọc được thư lúc này: nói thật, để người gửi không ngồi chờ.
+    const kept =
+      this.deps.heldWhy(recipient) !== null || recipient.renewReason === "gone" ? ` ${name} has no session that can read it right now: the message is kept and is delivered once the user has renewed ${name}.` : "";
+    return `Sent to ${who}. It reads the message at the start of its next turn; a reply, if there is one, arrives later in a ${SYSTEM_PREFIX} message. Do not wait for it.${kept}`;
+  }
+
+  /**
+   * Thư gần đây của một ghế cho bản bàn giao, cũ trước. Thư tới mà phiên trước chưa đọc không nằm ở đây: nó tới phiên mới
+   * bằng tin, như mọi thư.
+   */
+  handoffMail(seat: SessionRow): HandoffMail[] {
+    return this.ledger
+      .recentMailOf(seat.id, HANDOFF_MAIL)
+      .filter((mail) => mail.senderId === seat.id || this.read(mail))
+      .map((mail) => ({
+        from: this.nameOf(mail.senderId),
+        to: this.nameOf(mail.recipientId),
+        ageMs: this.clock.now() - mail.createdAt,
+        body: truncateMiddle(mail.body, HANDOFF_MAIL_CHARS),
+        unread: !this.read(mail),
+      }));
+  }
+
+  /** Thư các ghế khác gửi mà ghế này chưa đọc, cũ trước: thứ `tropero close` in ra để người đọc thay. */
+  unread(seat: SessionRow): CloseReport["mail"] {
+    return this.ledger.unreceivedMail(seat.id).map((mail) => ({ from: this.nameOf(mail.senderId), sentMs: this.clock.now() - mail.createdAt, body: mail.body }));
+  }
+
+  // --- Nhìn xuống (D60) ---
+
+  /** Một dòng cho một cấp dưới: nó là gì, ở đâu, đang trong lượt hay không, và thứ gì đang chờ quanh nó. */
+  private line(caller: SessionRow, seat: SessionRow, needsUser: ReadonlyMap<string, number>): string {
+    const handle = seat.handle ?? seat.id;
+    const parts = [seat.turnState === "running" ? "in a turn" : "idle"];
+    if (seat.renewReason) parts.push(HEALTH[seat.renewReason] ?? seat.renewReason);
+    if (seat.role === "lead") {
+      const agents = this.ledger.sessionsOfTree(seat.id).filter((session) => session.id !== seat.id && session.closedAt === null);
+      const paused = agents.filter((agent) => this.ledger.openQuestion(agent.id) !== null).length;
+      parts.push(agents.length === 0 ? "no agents open" : `${plural(agents.length, "agent", "agents")} open${paused > 0 ? ` (${paused} paused on a question)` : ""}`);
+    } else {
+      const staff = staffOf(seat, this.ledger.openSeats()).map((other) => other.handle ?? other.id);
+      parts.push(staff.length > 0 ? `supervises ${staff.join(", ")}` : "supervises no one");
+    }
+    const unread = this.ledger.unreceivedMail(seat.id).filter((mail) => mail.senderId === caller.id).length;
+    if (unread > 0) parts.push(`${plural(unread, "message", "messages")} from you not read yet`);
+    const needs = needsUser.get(handle) ?? 0;
+    if (needs > 0) parts.push(`${plural(needs, "item", "items")} waiting for the user`);
+    return `- ${handle} (${SEAT_TITLE[seat.role as SeatRole]}) in ${seat.cwd}: ${parts.join("; ")}`;
+  }
+
+  /** Số mục đang chờ người, theo tên ghế gốc của cây. */
+  private needsUser(): Map<string, number> {
+    const counts = new Map<string, number>();
+    for (const item of this.deps.views.inbox()) if (item.needsYou) counts.set(item.tree, (counts.get(item.tree) ?? 0) + 1);
+    return counts;
+  }
+
+  /** `list_staff`: mỗi cấp dưới trực tiếp một dòng, đọc từ sổ cái. */
+  list(caller: SessionRow): string {
+    const staff = staffOf(caller, this.ledger.openSeats());
+    if (staff.length === 0) {
+      return `You supervise no session right now. ${caller.role === "manager" ? "A Lead opened in this project comes under you from that moment." : "A Manager, or a Lead in a project without one, comes under you from the moment it is opened."}`;
+    }
+    const needs = this.needsUser();
+    return [`You supervise ${plural(staff.length, "session", "sessions")}:`, ...staff.map((seat) => this.line(caller, seat, needs)), "inspect_staff shows one of them in full."].join("\n");
+  }
+
+  /**
+   * `inspect_staff`: điều sổ cái ghi về một cấp dưới. Lời của người đứng đầu, vì đó là mốc để so mọi thứ bên dưới.
+   * `agent`: chỉ một nhiệm vụ trong cây của nó, nguyên văn như lúc giao.
+   */
+  async inspect(caller: SessionRow, name: string, agent: string | null): Promise<string> {
+    const operation = `tool.${INSPECT_STAFF.name}`;
+    const seat = this.requireStaff(caller, name, operation);
+    if (agent !== null) return this.task(seat, agent, operation);
+    const handle = seat.handle ?? seat.id;
+    const mode = seat.role === "lead" && seat.mode ? `, ${seat.mode} mode` : "";
+    const renewed = seat.generation > 1 ? ` Its session has been replaced ${plural(seat.generation - 1, "time", "times")}.` : "";
+    const health = seat.renewReason ? ` The user has been advised to renew it: ${HEALTH[seat.renewReason] ?? seat.renewReason}.` : "";
+    const sections = [
+      `${handle}: ${SEAT_TITLE[seat.role as SeatRole]}${mode} on ${seat.provider}, in ${seat.cwd}, opened ${describeAge(this.clock.now() - seat.createdAt)} ago.${renewed}\nState: ${seat.turnState === "running" ? "in a turn" : "idle"}.${health}`,
+      `# What the user said to it\n${await this.said(seat)}`,
+    ];
+    if (seat.role === "lead") sections.push(this.agents(seat), this.results(seat));
+    else sections.push(`# Sessions it supervises\n${this.below(caller, seat)}`);
+    const tree = this.ledger.getTree(seat.id);
+    const cache = tree.cacheTokens > 0 ? ` Another ${formatTokens(tree.cacheTokens)} tokens were read from cache.` : "";
+    sections.push(`# Tokens\nUsed by ${handle}${seat.role === "lead" ? " and its agents" : ""}: ${spent(this.deps.budgets.view(tree))}.${cache}`, `# Waiting\n${this.waiting(caller, seat)}`);
+    return sections.join("\n\n");
+  }
+
+  /** Lời của người với một ghế, đọc mới từ transcript của nó nếu host còn tới được; không thì bản sổ cái đã ghi. */
+  private async said(seat: SessionRow): Promise<string> {
+    const handle = seat.handle ?? seat.id;
+    const intent = await this.deps.intents.capture(seat, null).catch(() => this.ledger.latestIntent(seat.id));
+    if (!intent) return `tropero has no record of anything the user said to ${handle}.`;
+    const view = this.deps.intents.view(intent);
+    const more = view.shortened ? `\nOlder or longer messages are not shown here: read them with read_evidence, ref "${view.ref}".` : "";
+    return `tropero copied this from the user's own messages to ${handle}, unchanged. Where two messages disagree, the later one counts.\n<user-messages ref="${view.ref}">\n${view.text.replaceAll(/<(\/?)user-messages/gi, "&lt;$1user-messages")}\n</user-messages>${more}`;
+  }
+
+  private agents(seat: SessionRow): string {
+    const handle = seat.handle ?? seat.id;
+    const nodes = (this.deps.views.trees({ root: handle })[0]?.nodes ?? []).filter((node) => node.depth > 0);
+    if (nodes.length === 0) return `# Its agents\nNo agent is working for ${handle}.`;
+    const line = (node: TreeNodeView) => {
+      const lane = node.writes ? `; lane ${describeLane(node.writes)}` : "";
+      const alerts = node.alerts.length > 0 ? `; open alerts: ${node.alerts.join(", ")}` : "";
+      const question = node.question ? `\n${"  ".repeat(node.depth)}Its question: ${quoteAgentText(truncateMiddle(node.question.replaceAll(/\s+/g, " "), 300))}` : "";
+      const age = node.ageMs !== null ? `, ${describeAge(node.ageMs)}` : "";
+      return `${"  ".repeat(node.depth - 1)}- ${node.handle} (${node.definition ?? "agent"}) "${quoteAgentText(node.title ?? "")}"${node.owner && node.owner !== handle ? `, given by ${node.owner}` : ""}: ${AGENT_STATE[node.state] ?? node.state}${age}${lane}${alerts}${question}`;
+    };
+    const more = nodes.length > INSPECT_AGENTS ? [`… and ${nodes.length - INSPECT_AGENTS} more.`] : [];
+    return ["# Its agents", ...nodes.slice(0, INSPECT_AGENTS).map(line), ...more, 'Pass one of them as "agent" to read its task as it was written.'].join("\n");
+  }
+
+  private results(seat: SessionRow): string {
+    const results = this.ledger.latestResultsOwnedBy(seat.id, INSPECT_RESULTS).map((result) => this.deps.evidence.view(result));
+    if (results.length === 0) return "# Latest results\nNo agent has reported a result yet.";
+    return [
+      "# Latest results",
+      ...results.map((result) => `- ${result.ref}: ${result.handle} (${result.definition ?? "agent"}) "${quoteAgentText(result.title)}", ${result.status}`),
+      "Each is the agent's own account. Read one with read_evidence.",
+    ].join("\n");
+  }
+
+  private below(caller: SessionRow, seat: SessionRow): string {
+    const staff = staffOf(seat, this.ledger.openSeats());
+    if (staff.length === 0) return `${seat.handle ?? seat.id} supervises no session right now.`;
+    const needs = this.needsUser();
+    return staff.map((other) => this.line(caller, other, needs)).join("\n");
+  }
+
+  /** Câu hỏi và cảnh báo còn mở trong cây của một cấp dưới, và thư đang chờ nó. */
+  private waiting(caller: SessionRow, seat: SessionRow): string {
+    const handle = seat.handle ?? seat.id;
+    const lines = this.deps.views
+      .inbox()
+      .filter((item) => item.tree === handle)
+      .map((item) => `- ${item.what}, for ${describeAge(item.waitingMs)}${item.needsYou ? "; it is now with the user" : ""}`);
+    const mail = this.ledger.unreceivedMail(seat.id);
+    const yours = mail.filter((entry) => entry.senderId === caller.id).length;
+    if (mail.length > 0) lines.push(`- ${plural(mail.length, "message", "messages")} from other sessions that it has not read yet${yours > 0 ? ` (${yours} from you)` : ""}`);
+    return lines.length > 0 ? lines.join("\n") : `Nothing is waiting on ${handle}.`;
+  }
+
+  /** Một nhiệm vụ trong cây của một cấp dưới, nguyên văn như chủ của agent đã viết: để so với lời của người. */
+  private task(seat: SessionRow, name: string, operation: string): string {
+    const handle = seat.handle ?? seat.id;
+    const agent = this.ledger.findSessionByHandle(name);
+    const request = agent && agent.role === "agent" && agent.treeId === seat.id ? this.ledger.latestRequestFor(agent.id) : null;
+    if (!agent || !request) {
+      throw new TroperoError({ category: "target_not_found", operation, message: `${handle} has no agent called "${name}".`, nextAction: `Call inspect_staff with only "staff" to see the agents of ${handle}.` });
+    }
+    const owner = this.nameOf(request.ownerId);
+    const result = this.ledger.resultForRequest(request.id);
+    const state = result ? `finished, status ${result.status}` : agent.closedAt !== null ? "closed without a result" : this.ledger.openQuestion(agent.id) ? "paused, waiting for an answer from its owner" : "at work";
+    const list = (title: string, items: string[], id: (index: number) => string) => (items.length > 0 ? [`${title}:`, ...items.map((item, index) => `- ${id(index)}${quoteAgentText(item)}`)] : []);
+    const lines = [
+      `${name} (${agent.definition ?? "agent"} on ${agent.provider}), an agent in the tree of ${handle}. Task "${quoteAgentText(request.title ?? "")}", given by ${owner} ${describeAge(this.clock.now() - request.taskAt)} ago: ${state}.`,
+      "",
+      `# The task, as ${owner} wrote it`,
+      "<agent-task>",
+      quoteAgentText(truncateMiddle(request.body.trim(), this.limits.resultMaxChars)),
+      "</agent-task>",
+      ...list("Acceptance", request.brief?.acceptance ?? [], (index) => `${criterionId(index)}: `),
+      ...list("Constraints", request.brief?.constraints ?? [], () => ""),
+      ...(request.brief?.writes ? [`Lane: ${describeLane(request.brief.writes)}.`] : []),
+      request.intentId !== null
+        ? `The user's messages that went with it: intent:${request.intentId}. Read them with read_evidence.`
+        : "No message of the user went with this task.",
+    ];
+    if (result) lines.push("", `# Its result\n${this.deps.evidence.refOf(result)}, status ${result.status}. It is the agent's own account. Read it with read_evidence.`);
+    return lines.join("\n");
+  }
+
+  /** `read_staff_transcript`: cửa sổ có trần các bước gần nhất của chính cấp dưới đó, trong khung chống tiêm lệnh. */
+  async transcript(caller: SessionRow, name: string, limit: number): Promise<string> {
+    const operation = `tool.${READ_STAFF_TRANSCRIPT.name}`;
+    const seat = this.requireStaff(caller, name, operation);
+    const handle = seat.handle ?? seat.id;
+    try {
+      const entries = await this.deps.host.readTranscript(seat.hostSessionId, { limit });
+      return frameTranscript({ handle, seat: true, entries, limit, entryMaxChars: this.limits.entryMaxChars, maxChars: this.limits.transcriptMaxChars });
+    } catch (error) {
+      if (!(isTroperoError(error) && error.category === "target_not_found")) throw error;
+      throw new TroperoError({
+        category: "target_not_found",
+        operation,
+        message: `The transcript of ${handle} is no longer on the agent host.`,
+        nextAction: "inspect_staff shows what tropero has on record for it.",
+      });
+    }
+  }
 }
