@@ -1,7 +1,8 @@
 import { isTroperoError, type ToolResult } from "@tropero/core";
 import { describeLane } from "./lanes.ts";
-import { describeAge, quoteAgentText, truncateMiddle } from "./messages.ts";
-import type { AgentState, AgentView, Delegation, StopReport } from "./types.ts";
+import { describeAge, plural, quoteAgentText, truncateMiddle } from "./messages.ts";
+import type { AgentState, AgentView, Delegation, StopReport, WorkEnd } from "./types.ts";
+import type { Delegated } from "./work.ts";
 
 // Câu trả lời của tool, viết cho agent đọc: chuyện gì vừa xảy ra và nên làm gì tiếp.
 
@@ -77,4 +78,43 @@ export function describeError(error: unknown): string {
     return error.nextAction ? `${error.message}\n${error.nextAction}` : error.message;
   }
   return `tropero failed internally: ${error instanceof Error ? error.message : String(error)}`;
+}
+
+/** Câu trả lời của `delegate_work`: việc đã được ghi, và điều gì xảy ra tiếp mà không cần Manager làm gì. */
+export function describeDelegatedWork(done: Delegated): string {
+  return [
+    `Accepted: ${done.handle} will carry out "${done.title}" on branch ${done.branch}, which starts from ${done.target} at ${done.base.slice(0, 10)}.`,
+    `tropero is setting up its worktree${done.setup ? " and running the project's setup command in it" : ""}; ${done.handle} opens when that is done, with what the user said to you attached word for word. If the setup fails, a [tropero] message tells you.`,
+    `Nothing arrives while ${done.handle} works. tropero writes to you when there is something for you to decide; until then there is nothing to do about it. list_staff shows it once it has opened.`,
+  ].join("\n");
+}
+
+/** Câu trả lời của `stop_lead`. */
+export function describeWorkStop(done: { handle: string; stopped: string[]; failed: string[] }): ToolResult {
+  const lines = [
+    `Stopped the work of ${done.handle}: the turn it was in is cancelled${done.stopped.length > 0 ? `, and ${plural(done.stopped.length, "agent", "agents")} in its tree ${done.stopped.length === 1 ? "was" : "were"} stopped (${done.stopped.join(", ")})` : "; it had no agents at work"}.`,
+    ...(done.failed.length > 0 ? [`Still running, because the agent host would not stop them: ${done.failed.join(", ")}. Call stop_lead again in a moment.`] : []),
+    `${done.handle} has been told, and does nothing more until you write to it with message_staff or the user speaks to it. Its assignment, its worktree and its branch are unchanged; to end the work for good, call end_work.`,
+  ];
+  return done.failed.length > 0 ? { isError: true, text: lines.join("\n") } : { text: lines.join("\n") };
+}
+
+/** Câu trả lời của `end_work`: ghế đã đóng, và worktree của nó ra sao. */
+export function describeWorkEnd(end: WorkEnd): string {
+  const closed = `Ended the work "${end.title}": ${end.handle} is closed.`;
+  const outcome = end.outcome;
+  switch (outcome.state) {
+    case "removed":
+      return outcome.keptRef
+        ? `${closed} Its worktree is removed. Branch ${end.branch} had commits that are not in ${end.target ?? "any other branch"}: they are kept under ${outcome.keptRef}, and the branch itself is deleted.`
+        : `${closed} Its worktree is removed and branch ${end.branch} is deleted: every commit of it is in ${end.target ?? "the target branch"}.`;
+    case "approval":
+      return `${closed} Its worktree holds ${plural(outcome.losing.length, "thing", "things")} that would be lost with it (files that are not committed), so tropero has not removed it and has asked the user (item ${outcome.approval} of "tropero inbox"). There is nothing more for you to do about it; until the user decides, it still counts as open work in this project.`;
+    case "kept":
+      return `${closed} The user chose to keep its worktree and branch ${end.branch}; tropero does not touch them again.`;
+    case "busy":
+      return `${closed} tropero removes its worktree as soon as the sessions of its finished agents have closed (${outcome.sessions.join(", ")}); there is nothing more for you to do about it.`;
+    case "failed":
+      return `${closed} Its worktree could not be removed yet (${outcome.reason}). tropero tries again on its own; there is nothing more for you to do about it.`;
+  }
 }

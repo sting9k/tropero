@@ -46,6 +46,8 @@ export const MCP_SERVER_NAME = "tropero";
 export interface OrchestratorLimits {
   /** Số agent một chủ được cho chạy cùng lúc. */
   maxActiveAgents: number;
+  /** Số phân công đang mở nhiều nhất của một dự án (D82): mỗi cái là một Lead, một worktree và một trần cây. */
+  maxOpenAssignments: number;
   /** Số ký tự tối đa của một kết quả trong tin gửi chủ. Bản đầy đủ vẫn nằm trong sổ cái. */
   resultMaxChars: number;
   /** Số kết quả tối đa trong một tin. */
@@ -134,8 +136,9 @@ export interface InboxItem {
   /**
    * `budget`: cây gần chạm trần token (`subject` là `warned`) hoặc đã chạm và bị dừng (`stopped`).
    * `renew`: context của phiên gốc đã lớn tới mức nên đổi phiên (D50).
+   * `approval`: một việc chỉ người quyết được (D73); `subject` là loại việc, ví dụ `remove_worktree`.
    */
-  kind: "question" | "alert" | "budget" | "renew";
+  kind: "question" | "alert" | "budget" | "renew" | "approval";
   /** Cảnh báo: mã của điều được báo, ví dụ `stalled`. */
   subject: string | null;
   /** Phiên mà mục này nói về: agent đã hỏi hoặc bị cảnh báo; với `budget` là phiên gốc của cây. */
@@ -194,6 +197,44 @@ export interface CloseReport {
   /** Các ghế mà ghế này giám sát lúc nghỉ, và ghế chúng thuộc về từ giờ; `null`: không ai giám sát chúng nữa. */
   staff: string[];
   staffNow: string | null;
+  /** Ghế là Lead của một phân công (D69): phân công kết thúc cùng nó, và đây là việc gỡ worktree đã đi tới đâu. */
+  work?: WorkEnd;
+}
+
+/**
+ * Việc gỡ một worktree đã đi tới đâu (D72).
+ * - `removed`: thư mục và nhánh đã gỡ; `keptRef` là ref giữ các commit chưa nằm trong nhánh đích, nếu có.
+ * - `approval`: còn thứ sẽ mất (`losing`), nên chờ người quyết mục số `approval`.
+ * - `kept`: người đã từ chối, worktree ở lại.
+ * - `busy`: còn phiên mở trong thư mục; tropero tự thử lại.
+ * - `failed`: Git báo lỗi; tropero tự thử lại.
+ */
+export type Retirement =
+  | { state: "removed"; keptRef: string | null }
+  | { state: "approval"; approval: number; losing: string[] }
+  | { state: "kept" }
+  | { state: "busy"; sessions: string[] }
+  | { state: "failed"; reason: string };
+
+/** Kết quả của `end_work`, và phần về phân công trong báo cáo của `tropero close` trên một Managed Lead. */
+export interface WorkEnd {
+  handle: string;
+  title: string;
+  /** Nhánh của phân công và nhánh đích, tên ngắn. */
+  branch: string;
+  target: string | null;
+  path: string;
+  outcome: Retirement;
+}
+
+/** Thứ tầng Manager cần ngoài sổ cái và host (G9). Bỏ trống thì không Manager nào có tool giao việc. */
+export interface WorkOptions {
+  /** Thư mục của tropero trên máy này, ví dụ `~/.tropero`: worktree nằm dưới `worktrees/`, log của lệnh `setup` dưới `logs/`. */
+  dir: string;
+  /** Dự án đã được người tin chưa (D80). Chưa thì `.tropero/project.json` của nó không được đọc và không lệnh nào trong đó chạy. */
+  trusted: (project: string) => boolean;
+  /** Provider và chế độ của các Lead được giao việc. Bỏ trống: provider của Manager, chế độ `flexible`. */
+  lead?: { provider?: string | null; mode?: LeadMode };
 }
 
 /** Trần token của một cây và mức đã dùng. */
@@ -230,6 +271,8 @@ export interface OrchestratorOptions {
    * `drop` (mặc định) vẫn chạy và báo rõ cho chủ; `fail` từ chối giao việc.
    */
   onUnsupported?: "fail" | "drop";
+  /** Tầng Manager (G9): giao việc cho Lead trong worktree riêng. Bỏ trống: tắt, ví dụ khi Git trên máy quá cũ (D81). */
+  work?: WorkOptions;
   /** Kênh peer giữa các ghế cùng vai (D61). Mặc định tắt: khi đó không phiên nào thấy `list_peers` và `message_peer`. */
   peers?: boolean;
   /** Model mà Lead và agent được chọn cho từng lần giao, dạng `provider/model` (D52). Rỗng (mặc định): không có lựa chọn nào. */
@@ -342,14 +385,14 @@ export interface AuditSeat {
   holders: Array<{ generation: number; hostSessionId: string; endedAt: number | null }>;
 }
 
-/** Một bản ghi lời của người. `via`: lời gõ ở dòng lệnh, kèm việc nó được gõ để làm. */
+/** Một bản ghi lời của người. `via`: lời gõ ở dòng lệnh, kèm việc nó được gõ để làm. `to`: lời nói với một ghế giám sát, đi cùng việc ghế đó giao (D70). */
 export interface AuditSaid {
   ref: string;
   to: string;
   recordedAt: number;
   expiredAt: number | null;
   dropped: number;
-  messages: Array<{ text: string; via: string | null }>;
+  messages: Array<{ text: string; via: string | null; to: string | null }>;
 }
 
 /** Một mục tới người nhận bằng cách nào và tới đâu rồi. `waiting`: chưa xếp vào tin nào. `dropped`: sẽ không bao giờ được gửi (người nhận đã đóng, hoặc mục đã bị huỷ trước). */
@@ -479,6 +522,7 @@ export interface Delegation {
 
 export const DEFAULT_LIMITS: OrchestratorLimits = {
   maxActiveAgents: 5,
+  maxOpenAssignments: 4,
   resultMaxChars: 30_000,
   batchMaxResults: 8,
   maxQuestionsPerTask: 3,

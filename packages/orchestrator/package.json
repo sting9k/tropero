@@ -10,8 +10,10 @@
   "dependencies": {
     "@tropero/core": "*",
     "@tropero/definitions": "*",
+    "@tropero/git": "*",
     "@tropero/host": "*",
     "@tropero/ledger": "*",
+    "@tropero/project": "*",
     "@tropero/runtime": "*"
   }
 }

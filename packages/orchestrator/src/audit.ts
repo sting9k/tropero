@@ -2,7 +2,7 @@ import { TroperoError, type MessageId, type SessionId } from "@tropero/core";
 import { isSeat, type Ledger, type NoticeRow, type RequestRow, type ResultRow, type SeatRole, type SessionRow } from "@tropero/ledger";
 import { RESULT_REF, type Evidence } from "./evidence.ts";
 import { formatTokens } from "./format.ts";
-import { parseIntent } from "./intent.ts";
+import { parseIntent, saidHow } from "./intent.ts";
 import { describeLane } from "./lanes.ts";
 import { SEAT_TITLE, describeAge, expiredOn, plural, truncateMiddle } from "./messages.ts";
 import type { AuditDelivery, AuditLine, AuditNotice, AuditReport, AuditSaid, AuditSeat, AuditTask } from "./types.ts";
@@ -164,7 +164,7 @@ export class Audit {
       recordedAt: row.createdAt,
       expiredAt: row.expiredAt,
       dropped,
-      messages: messages.map((entry) => (typeof entry === "string" ? { text: entry, via: null } : { text: entry.text, via: entry.via })),
+      messages: messages.map((entry) => (typeof entry === "string" ? { text: entry, via: null, to: null } : { text: entry.text, via: entry.via ?? null, to: entry.to ?? null })),
     };
   }
 
@@ -271,7 +271,7 @@ function renderSaid(said: AuditSaid): string[] {
   const older = said.dropped > 0 ? ` ${plural(said.dropped, "older message was", "older messages were")} not kept.` : "";
   return [
     `${said.ref}: the user's own messages to ${said.to}, copied unchanged, as tropero had them at ${stamp(said.recordedAt)}.${older}`,
-    ...said.messages.map((entry, index) => `[message ${index + 1} of ${said.messages.length}${entry.via === null ? "" : `, typed at the command line as ${entry.via}`}]\n${quoted(entry.text)}`),
+    ...said.messages.map((entry, index) => `[message ${index + 1} of ${said.messages.length}${saidHow(entry)}]\n${quoted(entry.text)}`),
   ];
 }
 

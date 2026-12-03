@@ -15,6 +15,8 @@ export interface ViewDeps {
   roots: RootHealth;
   hasTools(provider: string): boolean;
   toolsFor(id: SessionId): ToolDefinition[];
+  /** Các mục đang chờ người duyệt (D73). */
+  approvals(): InboxItem[];
 }
 
 /**
@@ -172,7 +174,7 @@ export class Views {
   }
 
   /**
-   * Hàng chờ của người (D39): mọi câu hỏi và cảnh báo đang mở, và các cây gần chạm hoặc đã chạm trần token.
+   * Hàng chờ của người (D39): mọi câu hỏi và cảnh báo đang mở, các cây gần chạm hoặc đã chạm trần token, và các mục chờ duyệt (D73).
    * Mục cần người (`needsYou`) đứng trước, cũ trước; mục còn nằm ở chủ của agent đứng sau.
    */
   inbox(): InboxItem[] {
@@ -184,6 +186,7 @@ export class Views {
     }
     for (const root of this.ledger.renewAdvised()) items.push(this.deps.roots.item(root));
     for (const item of this.ledger.openLadder()) items.push(this.ladderItem(item));
+    items.push(...this.deps.approvals());
     return items.sort((a, b) => Number(b.needsYou) - Number(a.needsYou) || a.since - b.since);
   }
 

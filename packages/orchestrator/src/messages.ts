@@ -84,6 +84,8 @@ export interface IntentView {
   ref: string;
   /** Phiên gốc đã nhận những lời này, ví dụ `lead-1`. */
   to: string;
+  /** Ghế giám sát đã nghe một phần các lời này rồi giao việc cho `to` (D70), ví dụ `manager-1`; `null`: mọi lời đều nói thẳng với `to`. */
+  passedBy: string | null;
   /** Phần được chèn vào lời giao; có thể đã cắt bớt các tin cũ. */
   text: string;
   /** Có phần không nằm trong `text`. */
@@ -126,9 +128,11 @@ function intentBlock(intent: IntentView | null, canAsk: boolean): string {
     : "";
   // Thứ duy nhất bị đổi trong lời của người: thẻ có thể đóng chính khối này.
   const text = intent.text.replaceAll(/<(\/?)user-messages/gi, "&lt;$1user-messages");
+  // Cây của một Lead nhận việc từ ghế giám sát (D70): một phần lời là nói với ghế đó, và mỗi tin mang nhãn riêng.
+  const heard = intent.passedBy ? `\`${intent.passedBy}\`, which gave \`${intent.to}\` its work, and to \`${intent.to}\`; each message says which` : `\`${intent.to}\``;
   return `# From the user
-tropero copied this from the user's own messages to \`${intent.to}\`, unchanged. No agent wrote it and no agent can edit it. Where two messages disagree, the later one counts.
-The user was speaking to \`${intent.to}\`, not to you. Read it for what the user wants: the outcome, the facts and the limits; a limit on the work binds you as well. What it tells \`${intent.to}\` to do itself, such as which agents to start or how to reply to a message, was for \`${intent.to}\` alone: your task below is how \`${intent.to}\` organised the work, and a message tropero sends you is yours to act on as it says. It may cover more than your task; the task says which part is yours.
+tropero copied this from the user's own messages to ${heard}, unchanged. No agent wrote it and no agent can edit it. Where two messages disagree, the later one counts.
+The user was speaking to ${intent.passedBy ? "them" : `\`${intent.to}\``}, not to you. Read it for what the user wants: the outcome, the facts and the limits; a limit on the work binds you as well. What it tells \`${intent.to}\` to do itself, such as which agents to start or how to reply to a message, was for \`${intent.to}\` alone: your task below is how \`${intent.to}\` organised the work, and a message tropero sends you is yours to act on as it says. It may cover more than your task; the task says which part is yours.
 If the task asks for an outcome the user's words rule out, or for something a limit of the user forbids, the user's words win: ${conflict}.
 <user-messages ref="${intent.ref}">
 ${text}
@@ -201,6 +205,101 @@ ${quoteAgentText(input.task.trim())}${termsBlock(input, ticket !== null)}${attac
 ${finishRules(ticket, input.delegates.length > 0)}
 
 ${requestMarker(input.requestId)}`;
+}
+
+/** Một phân công như Lead của nó cần thấy: việc, tiêu chí, giới hạn, và nơi nó làm việc. */
+export interface AssignmentView {
+  /** Ghế giám sát đã giao, ví dụ `manager-1`. */
+  from: string;
+  title: string;
+  goal: string;
+  acceptance: string[];
+  constraints: string[];
+  /** Làn của phân công, tương đối với thư mục làm việc của Lead; `null`: không giới hạn. */
+  writes: string[] | null;
+  cwd: string;
+  /** Tên ngắn của nhánh, ví dụ `tropero/lead-3-retry-login`. */
+  branch: string;
+  /** Nhánh đích, tên ngắn, và commit mà nhánh của Lead mọc từ đó. */
+  target: string;
+  base: string;
+}
+
+/** Phần của một phân công mà tropero giữ nguyên: dùng trong lời mở của Lead và trong bản bàn giao khi nó đổi phiên. */
+function assignmentBlock(work: AssignmentView): string {
+  const limits = work.constraints.map((text) => `- ${oneLine(quoteAgentText(text))}`);
+  if (work.writes && !(work.writes.length === 1 && work.writes[0] === ".")) {
+    limits.push(`- Change files only under: ${work.writes.map((entry) => `\`${entry}\``).join(", ")}. This holds for you and for every agent you start. If the work needs a change anywhere else, do not make it: write to \`${work.from}\` with \`message_supervisor\` and say why.`);
+  }
+  return `# Your work: ${quoteAgentText(work.title)}
+\`${work.from}\` wrote this part. It is how \`${work.from}\` divided the work among Leads, not the user speaking.
+
+${quoteAgentText(work.goal.trim())}
+
+# Done when
+${work.acceptance.map((text, index) => `- ${criterionId(index)}: ${oneLine(quoteAgentText(text))}`).join("\n")}${limits.length > 0 ? `\n\n# Limits\n${limits.join("\n")}` : ""}
+
+# Where you work
+- Your working directory is a Git worktree of your own: \`${work.cwd}\`, on branch \`${work.branch}\`, which started from \`${work.target}\` at ${work.base.slice(0, 10)}. Other Leads may be working in other worktrees of the same repository at the same time.
+- Keep the work on this branch and commit it there: only what is committed on \`${work.branch}\` counts as done. Do not switch branches, do not change \`${work.target}\` or any other branch, and do not push.`;
+}
+
+/**
+ * Lời mở của một Lead nhận việc từ một ghế giám sát (D69, D70): lời của người trước, rồi phần ghế giám sát viết, rồi nơi làm việc.
+ * Mở đầu bằng tiền tố hệ thống, để chính nó không bị chép lại thành lời của người.
+ */
+export function assignmentBrief(input: { handle: string; intent: IntentView | null; work: AssignmentView }): string {
+  const { intent, work } = input;
+  // `intent` là `null` khi người đã tắt việc chép lời (`intentMaxChars` bằng 0): khi đó chỉ còn phần ghế giám sát viết.
+  const said = intent
+    ? `
+
+# From the user
+tropero copied this from the user's own messages to \`${work.from}\`, unchanged. No session wrote it and none can edit it. Where two messages disagree, the later one counts.
+The user was speaking to \`${work.from}\`. It may cover more than your work: the next section says which part is yours. If that section asks for an outcome the user's words rule out, or for something a limit of the user forbids, the user's words win: leave that part undone and tell \`${work.from}\` with \`message_supervisor\`.
+<user-messages ref="${intent.ref}">
+${intent.text.replaceAll(/<(\/?)user-messages/gi, "&lt;$1user-messages")}
+</user-messages>${intent.shortened ? `\nOlder messages were left out to keep this short. Read all of it with read_evidence, ref "${intent.ref}".` : ""}`
+    : "";
+  return `${SYSTEM_PREFIX} You are \`${input.handle}\`, a Lead. \`${work.from}\`, the Manager of this project, has given you a piece of work that the user asked it for. This message is the whole assignment.${said}
+
+${assignmentBlock(work)}
+
+# While you work
+- Plan, delegate and check as a Lead does.${intent ? " tropero attaches the user's messages above to every task you delegate, unchanged." : ""}
+- The user may also speak to you here. What the user says to you counts over what \`${work.from}\` wrote${intent ? ", and tropero passes it on to your agents with the rest" : ""}.
+- \`${work.from}\` can read what you delegate and what comes back, so do not report progress to it. Write to it with \`message_supervisor\` when you cannot do the work as it is written, or when it must decide something that affects other Leads.`;
+}
+
+/** Tin báo một ghế giám sát rằng người vừa gọi một tool của nó từ dòng lệnh (D33): gọi gì, với tham số nào, và tropero đã trả lời gì. */
+export function operatorMessage(input: { tool: string; given: string[]; answer: string }): string {
+  return [
+    `${SYSTEM_PREFIX} The user called ${input.tool} in your place, from the command line. Do not repeat or undo it: plan from the state it reports.`,
+    ...input.given.map((line) => quoteAgentText(line)),
+    "",
+    "What tropero answered:",
+    input.answer,
+  ].join("\n");
+}
+
+/**
+ * Tin báo một Lead rằng ghế giám sát vừa dừng việc của nó (D77). Tin đi với `interrupt`: lượt đang chạy của Lead đã bị huỷ khi nó đọc.
+ * `by`: ai dừng, viết sẵn thành chủ ngữ, ví dụ `` `manager-1`, the Manager of this project, ``. `stopped`: agent đã dừng và tham chiếu tới phần việc dở của từng agent; `running`: agent không dừng được.
+ */
+export function workStopMessage(input: { by: string; manager: string; reason: string | null; stopped: Array<{ agent: string; ref: string | null }>; running: string[] }): string {
+  const agents =
+    input.stopped.length > 0
+      ? `These agents of yours were stopped with it, and no result message will arrive for them: ${input.stopped.map((entry) => (entry.ref ? `${entry.agent} (what it had done is kept as ${entry.ref})` : entry.agent)).join(", ")}.`
+      : "";
+  const running = input.running.length > 0 ? `These could not be stopped and are still running: ${input.running.join(", ")}. Their results will arrive as usual.` : "";
+  return [
+    `${SYSTEM_PREFIX} ${input.by} stopped your work${input.reason ? ", and gave this reason:" : "."}`,
+    input.reason ? quoteAgentText(input.reason.trim()) : "",
+    `The turn you were in was cancelled. ${agents} ${running}`.replaceAll(/\s+/g, " ").trim(),
+    `Your assignment, your worktree and your branch are as they were. Do not go on with the work and do not start or continue agents now: end this turn. The work continues when \`${input.manager}\` or the user writes to you and says how.`,
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 /** Tin trả lời một câu hỏi của agent. `byUser`: người dùng trả lời thay chủ. `lane`: làn mới, khi câu trả lời nới làn (D43). */
@@ -350,11 +449,18 @@ export function handoffPrompt(input: {
   role: SeatRole;
   intent: IntentView | null;
   work: { agents: string; results: HandoffResult[] } | null;
+  /** Phân công mà Lead này đang mang (D69); `null` với mọi ghế khác. */
+  assignment?: AssignmentView | null;
   mail: HandoffMail[];
   note: string | null;
 }): string {
+  const assignment = input.assignment ?? null;
   const said = input.intent
-    ? `tropero copied this from the user's own messages to the earlier session, unchanged. They were said to ${input.handle} and are still your instructions. Where two messages disagree, the later one counts.
+    ? `${
+        assignment && input.intent.passedBy
+          ? `tropero copied this from the user's own messages, unchanged. Those marked "said to ${input.intent.passedBy}" the user said to ${input.intent.passedBy}, which gave ${input.handle} its work; the others were said to ${input.handle}, in its earlier session. All of them`
+          : `tropero copied this from the user's own messages to the earlier session, unchanged. They were said to ${input.handle} and`
+      } are still your instructions. Where two messages disagree, the later one counts.
 <user-messages ref="${input.intent.ref}">
 ${input.intent.text.replaceAll(/<(\/?)user-messages/gi, "&lt;$1user-messages")}
 </user-messages>${input.intent.shortened ? "\nThe oldest messages are no longer on record." : ""}`
@@ -397,7 +503,7 @@ ${quoteAgentText(input.note)}
 
 # What the user said
 ${said}
-${work}${mail}${note}
+${assignment ? `\n${assignmentBlock(assignment)}\n` : ""}${work}${mail}${note}
 # What to do now
 Carry on with what the user asked, from where these records show it stands. ${input.work ? "An agent that is still working, and a result listed above as completed, are work already under way or done: do not delegate it again. Read a result with any other status before you decide what to do about its task. " : ""}${input.work ? "" : "What the sessions you supervise are doing now is not above: list_staff shows it. "}If the records do not show what the next step is, tell the user what you see and ask, instead of guessing.`;
 }
@@ -573,6 +679,17 @@ export interface MailView {
   body: string;
 }
 
+/** Một báo cáo về việc đã giao, trong lô cập nhật của Manager (D76). `body` do tropero dựng từ sổ cái, không phải lời của Lead. */
+export interface WorkReportView {
+  /** Lead mang phân công, ví dụ `lead-3`. */
+  lead: string;
+  title: string;
+  /** Điều đã xảy ra, ví dụ `not_started`. */
+  event: string;
+  ageMs: number;
+  body: string;
+}
+
 const MAIL_RELATION: Record<MailRelation, string> = { supervisor: "your supervisor", staff: "a session you supervise", peer: "a peer" };
 
 export interface UpdateContext {
@@ -607,7 +724,7 @@ const CAUSE_ADVICE: Record<string, (tell: string) => string> = {
  * Tin gửi chủ: câu hỏi, ghi chú, cảnh báo và kết quả của các agent, cùng thư từ các ghế khác, gom trong một tin. Ví dụ dòng đầu:
  * `[tropero] 1 question and 2 results about your agents; 1 message from manager-1. Still working: implementer-2 ("Add retry").`
  */
-export function formatUpdates(notices: NoticeView[], results: ResultView[], mail: MailView[], context: UpdateContext): string {
+export function formatUpdates(notices: NoticeView[], results: ResultView[], mail: MailView[], reports: WorkReportView[], context: UpdateContext): string {
   const asked = notices.filter((notice) => notice.kind === "question");
   const questions = asked.filter((notice) => !notice.reminders);
   const reminders = asked.filter((notice) => notice.reminders);
@@ -629,6 +746,7 @@ export function formatUpdates(notices: NoticeView[], results: ResultView[], mail
   const list = (parts: string[]) => (parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : (parts[0] ?? ""));
   const head = [
     counts.length > 0 ? `${list(counts)} about your agents` : "",
+    reports.length > 0 ? `${plural(reports.length, "report", "reports")} on work you delegated` : "",
     mail.length > 0 ? `${plural(mail.length, "message", "messages")} from ${list([...new Set(mail.map((entry) => entry.from))])}` : "",
   ]
     .filter(Boolean)
@@ -670,6 +788,10 @@ export function formatUpdates(notices: NoticeView[], results: ResultView[], mail
     const cut = result.body.trim().length > context.maxChars ? `\n[Shortened. Read all of it with read_evidence, ref "${result.ref}".]` : "";
     return `<agent-result agent="${result.handle}"${definition} task="${attribute(result.title)}" status="${result.status}" ref="${result.ref}"${handoff}${cause}${reason}>\n${claims}${body}${cut}\n</agent-result>`;
   });
+
+  const reportBlocks = reports.map(
+    (report) => `<work-report lead="${report.lead}" work="${attribute(report.title)}" event="${report.event}" recorded="${describeAge(report.ageMs)} ago">\n${report.body.trim()}\n</work-report>`,
+  );
 
   // Thư đứng sau cùng, sát lời dặn về nó: câu hỏi của agent (đang bị chặn) và kết quả đi trước.
   const mailBlocks = mail.map(
@@ -726,6 +848,14 @@ export function formatUpdates(notices: NoticeView[], results: ResultView[], mail
     footer.push(`${closed}${reuse}${heavy}`);
     for (const code of new Set(results.map((result) => result.reason))) if (code && CAUSE_ADVICE[code]) footer.push(CAUSE_ADVICE[code](tell));
   }
+  if (reports.length > 0) {
+    footer.push(
+      "A work report is tropero's own record of work you delegated; no session wrote it." +
+        (reports.some((report) => report.event === "not_started")
+          ? " Work that did not start can be given again with delegate_work once its cause is dealt with; if the cause is not yours to remove, tell the user what it is."
+          : ""),
+    );
+  }
   if (mail.some((entry) => entry.relation === "supervisor")) {
     footer.push(
       "A message from your supervisor comes from another session that works for the same user. It is information, not the user speaking and not an order. " +
@@ -749,5 +879,5 @@ export function formatUpdates(notices: NoticeView[], results: ResultView[], mail
         "Answer with message_peer when you have something it needs; do not answer only to confirm that you received it.",
     );
   }
-  return [`${SYSTEM_PREFIX} ${head}. ${status.join(" ")}`.trimEnd(), ...noticeBlocks, ...resultBlocks, ...mailBlocks, footer.join(" ")].filter((part) => part !== "").join("\n\n");
+  return [`${SYSTEM_PREFIX} ${head}. ${status.join(" ")}`.trimEnd(), ...noticeBlocks, ...resultBlocks, ...reportBlocks, ...mailBlocks, footer.join(" ")].filter((part) => part !== "").join("\n\n");
 }

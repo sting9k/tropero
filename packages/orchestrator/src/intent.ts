@@ -26,14 +26,22 @@ function newFrom(kept: string[], said: string[]): number {
 }
 
 /**
- * Một lời của người trong bản ghi của cây: tin nhắn cho phiên gốc (chuỗi trần), hoặc lời gõ ở dòng lệnh kèm việc nó được gõ để làm,
- * ví dụ `{ text: "Use spaces.", via: "an answer to a question from scout-1" }`. `via` do tropero viết, không chứa chữ nào của agent.
+ * Một lời của người trong bản ghi của cây: tin nhắn cho phiên gốc (chuỗi trần), hoặc một lời tới bằng đường khác, kèm đường đó.
+ * - `via`: lời gõ ở dòng lệnh, và việc nó được gõ để làm, ví dụ `{ text: "Use spaces.", via: "an answer to a question from scout-1" }`.
+ * - `to`: lời người nói với một ghế giám sát, đi cùng việc ghế đó giao (D70), ví dụ `{ text: "Fix the login bug.", to: "manager-1" }`.
+ * Cả hai nhãn do tropero viết, không chứa chữ nào của agent.
  */
-export type Said = string | { text: string; via: string };
+export type Said = string | { text: string; via?: string; to?: string };
 const saidText = (entry: Said) => (typeof entry === "string" ? entry : entry.text);
 const withText = (entry: Said, text: string): Said => (typeof entry === "string" ? text : { ...entry, text });
+/** Ví dụ `, said to manager-1` hoặc `, typed at the command line as an answer to a question from scout-1`; rỗng với tin nhắn thường. */
+export const saidHow = (entry: { via?: string | null; to?: string | null }): string =>
+  `${entry.to ? `, said to ${entry.to}` : ""}${entry.via ? `, typed at the command line as ${entry.via}` : ""}`;
 /** `sealed`: số tin đứng đầu `messages` thuộc về các phiên host trước của phiên gốc (D50); chúng không còn so được với transcript. */
 export const parseIntent = (row: IntentRow) => JSON.parse(row.body) as { messages: Said[]; dropped: number; sealed?: number };
+
+/** Ghế giám sát đã nghe một phần các lời này rồi giao việc cho phiên gốc (D70); `null`: mọi lời đều nói thẳng với phiên gốc. */
+const passedBy = (messages: Said[]): string | null => messages.map((entry) => (typeof entry === "string" ? undefined : entry.to)).find((to) => to !== undefined) ?? null;
 
 /** In các tin từ vị trí `from`. Nhiều tin thì mỗi tin mang số thứ tự trong cả chuỗi, ví dụ `[message 2 of 3]`. */
 export function renderIntent(messages: Said[], from = 0): string {
@@ -41,7 +49,7 @@ export function renderIntent(messages: Said[], from = 0): string {
   if (messages.length === 1 && typeof only === "string") return only;
   return messages
     .slice(from)
-    .map((entry, index) => `[message ${from + index + 1} of ${messages.length}${typeof entry === "string" ? "" : `, typed at the command line as ${entry.via}`}]\n${saidText(entry)}`)
+    .map((entry, index) => `[message ${from + index + 1} of ${messages.length}${typeof entry === "string" ? "" : saidHow(entry)}]\n${saidText(entry)}`)
     .join("\n\n");
 }
 
@@ -101,6 +109,17 @@ export class Intents {
     return this.ledger.recordIntent(caller.id, JSON.stringify({ messages: kept, dropped: before.dropped + cut, ...(stillSealed > 0 ? { sealed: stillSealed } : {}) }));
   }
 
+  /**
+   * Bản ghi lời đầu tiên của một Lead nhận việc từ một ghế giám sát (D70): nguyên văn lời người đã nói với ghế đó, mỗi tin mang tên
+   * ghế đã nghe nó. Các tin này được niêm ngay: chúng không nằm trong transcript của Lead. Gọi trong giao dịch ghi phiên của Lead.
+   */
+  seed(leadId: SessionId, from: IntentRow): IntentRow {
+    const { messages, dropped } = parseIntent(from);
+    const heard = this.ledger.getSession(from.sessionId)?.handle ?? "its supervisor";
+    const passed = messages.map((entry): Said => (typeof entry === "string" ? { text: entry, to: heard } : { ...entry, to: entry.to ?? heard }));
+    return this.ledger.recordIntent(leadId, JSON.stringify({ messages: passed, dropped, sealed: passed.length }));
+  }
+
   /** Niêm bản ghi lời của một phiên gốc lúc nó đổi phiên host: các tin đã ghi không còn được so với transcript. Gọi trong giao dịch chuyển phiên. */
   seal(rootId: SessionId): void {
     const latest = this.ledger.latestIntent(rootId);
@@ -112,7 +131,7 @@ export class Intents {
   /** Toàn bộ bản ghi lời của một phiên gốc, cho bản bàn giao của chính nó: không cắt theo `intentMaxChars`. */
   whole(row: IntentRow): IntentView {
     const { messages, dropped } = parseIntent(row);
-    return { ref: `intent:${row.id}`, to: this.ledger.getSession(row.sessionId)?.handle ?? "the lead", text: renderIntent(messages), shortened: dropped > 0 };
+    return { ref: `intent:${row.id}`, to: this.ledger.getSession(row.sessionId)?.handle ?? "the lead", passedBy: passedBy(messages), text: renderIntent(messages), shortened: dropped > 0 };
   }
 
   /**
@@ -139,6 +158,6 @@ export class Intents {
     const fits = from < messages.length;
     const last = messages.at(-1) ?? "";
     const text = fits ? renderIntent(messages, from) : renderIntent([...messages.slice(0, -1), withText(last, truncateMiddle(saidText(last), this.limits.intentMaxChars))], messages.length - 1);
-    return { ref: `intent:${row.id}`, to: this.ledger.getSession(row.sessionId)?.handle ?? "the lead", text, shortened: dropped > 0 || from > 0 || !fits };
+    return { ref: `intent:${row.id}`, to: this.ledger.getSession(row.sessionId)?.handle ?? "the lead", passedBy: passedBy(messages), text, shortened: dropped > 0 || from > 0 || !fits };
   }
 }

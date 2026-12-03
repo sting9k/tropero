@@ -20,7 +20,7 @@ function imports(file: string): string[] {
   return [...source.matchAll(/(?:from|import)\s+["']([^"']+)["']/g)].map((match) => match[1] as string);
 }
 
-/** Gói nào được import gói nào (ROADMAP.md: D1, D2, D8). */
+/** Gói nào được import gói nào (ROADMAP.md: D1, D2, D8, D74, D81). */
 const ALLOWED: Record<string, string[]> = {
   core: [],
   host: ["@tropero/core"],
@@ -28,10 +28,13 @@ const ALLOWED: Record<string, string[]> = {
   runtime: ["@tropero/core", "@tropero/host", "@tropero/ledger"],
   "host-paseo": ["@tropero/core", "@tropero/host", "@getpaseo/client", "@modelcontextprotocol/sdk"],
   definitions: ["@tropero/core", "@tropero/host", "yaml"],
-  orchestrator: ["@tropero/core", "@tropero/host", "@tropero/ledger", "@tropero/runtime", "@tropero/definitions"],
+  // Git và điều người khai cho dự án là hai phụ thuộc ngoài, mỗi thứ một gói không biết gì về tropero.
+  git: [],
+  project: ["@tropero/git"],
+  orchestrator: ["@tropero/core", "@tropero/host", "@tropero/ledger", "@tropero/runtime", "@tropero/definitions", "@tropero/git", "@tropero/project"],
   mcp: ["@tropero/core", "@modelcontextprotocol/sdk"],
   rooms: ["@tropero/core"],
-  cli: ["@tropero/core", "@tropero/host", "@tropero/ledger", "@tropero/runtime", "@tropero/definitions", "@tropero/orchestrator", "@tropero/mcp", "@tropero/host-paseo", "@tropero/rooms"],
+  cli: ["@tropero/core", "@tropero/host", "@tropero/ledger", "@tropero/runtime", "@tropero/definitions", "@tropero/orchestrator", "@tropero/mcp", "@tropero/host-paseo", "@tropero/rooms", "@tropero/git"],
 };
 
 describe("package boundaries", () => {

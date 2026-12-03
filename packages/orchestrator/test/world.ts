@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, afterEach } from "node:test";
@@ -24,6 +25,27 @@ after(() => {
 export function project(): string {
   const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "tropero-project-")));
   made.push(dir);
+  return dir;
+}
+
+/** Chạy Git trong một thư mục và trả đầu ra đã bỏ khoảng trắng hai đầu. */
+export const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+/**
+ * Một repo Git thật với một commit trên `main`: `README.md`, và `.gitignore` bỏ qua `node_modules/` cùng `.env`.
+ * `declare`: nội dung `.tropero/project.json`, được commit cùng.
+ */
+export function repo(declare?: unknown): string {
+  const dir = path.join(project(), "repo");
+  mkdirSync(path.join(dir, ".tropero"), { recursive: true });
+  sh(dir, "init", "-q", "-b", "main");
+  sh(dir, "config", "user.name", "Test");
+  sh(dir, "config", "user.email", "test@example.invalid");
+  writeFileSync(path.join(dir, "README.md"), "# A project\n");
+  writeFileSync(path.join(dir, ".gitignore"), "node_modules/\n.env\n");
+  if (declare !== undefined) writeFileSync(path.join(dir, ".tropero", "project.json"), JSON.stringify(declare));
+  sh(dir, "add", "-A");
+  sh(dir, "commit", "-q", "-m", "first commit");
   return dir;
 }
 
@@ -58,7 +80,7 @@ export const ROSTER = rosterOf(
 );
 
 export type Tuning = Partial<
-  Pick<OrchestratorOptions, "limits" | "coalesceMs" | "onUnsupported" | "mcpUrl" | "neverStartedGraceMs" | "debounceMs" | "sessionDefaults" | "onNeedsHuman" | "retentionMs" | "expireAfterMs" | "transcriptLimit" | "healthEveryMs" | "modelChoices" | "rosterFor" | "peers">
+  Pick<OrchestratorOptions, "limits" | "coalesceMs" | "onUnsupported" | "mcpUrl" | "neverStartedGraceMs" | "debounceMs" | "sessionDefaults" | "onNeedsHuman" | "retentionMs" | "expireAfterMs" | "transcriptLimit" | "healthEveryMs" | "modelChoices" | "rosterFor" | "peers" | "work">
 >;
 
 /** Có URL MCP thì agent có tool của tropero, và phải kết thúc bằng `report_result`. */
@@ -127,11 +149,11 @@ export async function world(hostOptions: ConstructorParameters<typeof FakeHost>[
   const leadInbox = async () =>
     (await host.readTranscript(lead.hostSessionId, { limit: 500 })).filter((entry) => entry.role === "user" && entry.text.startsWith("[tropero]"));
 
-  /** Người nói với Lead: một tin user thường, không qua tropero. Trả về khi lượt của Lead đã kết thúc. */
+  /** Người nói với một ghế (mặc định là Lead): một tin user thường, không qua tropero. Trả về khi lượt của ghế đó đã kết thúc. */
   let spoken = 0;
-  const say = async (text: string) => {
-    await host.deliver(lead.hostSessionId, { messageId: `user-${++spoken}`, text, behavior: "queue" });
-    await host.waitForTurn(lead.hostSessionId, 2_000);
+  const say = async (text: string, to: SessionRow = lead) => {
+    await host.deliver(to.hostSessionId, { messageId: `user-${++spoken}`, text, behavior: "queue" });
+    await host.waitForTurn(to.hostSessionId, 2_000);
   };
 
   /** Gọi một tool và trả về văn bản; `ok` khẳng định lời gọi không lỗi. */

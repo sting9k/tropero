@@ -340,6 +340,68 @@ export const STAFF_EVIDENCE: ToolDefinition = {
   },
 };
 
+/** Tool giao việc của Manager (D77). `maxOpen`: số phân công một dự án được mở cùng lúc (D82). */
+export function delegateWorkTool(maxOpen: number): ToolDefinition {
+  return {
+    name: "delegate_work",
+    description:
+      "Give one piece of the work the user asked you for to a new Lead. The Lead gets a Git worktree and a branch of its own in this project, plans the work and runs its own agents. " +
+      "Returns at once; the Lead opens when its worktree is ready. tropero attaches what the user said to you, word for word, so the Lead reads the request as the user wrote it: in `goal`, write only what those words do not say. " +
+      "Use it only for work the user asked for: it is refused when the user has said nothing to you. " +
+      "Nothing arrives while the Lead works. tropero writes to you when there is something for you to decide; until then, end your turn. " +
+      `At most ${maxOpen} pieces of work can be open in this project at once.`,
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["title", "goal", "acceptance"],
+      properties: {
+        title: { type: "string", description: "Short label for this piece of work, 3 to 8 words. It also names the branch." },
+        goal: {
+          type: "string",
+          description:
+            "Which part of the user's request is this Lead's, and what it needs to know that the user's words do not say: where the code is, decisions already made, how its part meets the parts of other Leads. Do not retype the user's request; do put the user's limits in `constraints`.",
+        },
+        acceptance: {
+          ...TERMS_PARAMS.acceptance,
+          description:
+            'What must be true for this piece of work to count as done: 1 to 8 statements that can each be checked, for example "npm test passes" or "The retry count is read from config". Take them from what the user asked for. The Lead must answer each one with evidence, and can never change them.',
+        },
+        constraints: {
+          ...TERMS_PARAMS.constraints,
+          description: 'What the Lead and its agents must not do or change, for example "Do not change the public API". Include every limit the user set, in the user\'s words, and anything the user wants to approve first.',
+        },
+        writes: {
+          ...TERMS_PARAMS.writes,
+          description:
+            'The files or directories this Lead may change, relative to the project directory, for example ["src/auth", "test/auth"]. Give it when two Leads work at the same time, so that their branches do not collide. Leave it out to let the Lead change anything.',
+        },
+      },
+    },
+  };
+}
+
+export const STOP_LEAD: ToolDefinition = {
+  name: "stop_lead",
+  description:
+    "Stop the work of one Lead you gave work to: every agent in its tree is stopped, and the turn the Lead is in is cancelled. Its assignment, its worktree and its branch stay as they are. " +
+    "The Lead goes on only when someone speaks to it: you with message_staff, or the user. Use it when the work must not go on as it is going, for example because the user changed the request. To end the work for good, use end_work.",
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["staff"],
+    properties: { staff: STAFF_PARAM, reason: { type: "string", description: "Why, in one sentence. The Lead and its agents are told." } },
+  },
+};
+
+export const END_WORK: ToolDefinition = {
+  name: "end_work",
+  description:
+    "End a piece of work you delegated: its Lead is closed for good and tropero removes its worktree. " +
+    "Commits on its branch that were not integrated are kept under a Git ref, which the result names. Files in the worktree that are not committed would be lost, so when there are any tropero asks the user before removing it. " +
+    "It is refused while agents of that Lead are still working: stop them with stop_lead first. Use it when the branch has been integrated, or when the user no longer wants the work.",
+  inputSchema: { type: "object", additionalProperties: false, required: ["staff"], properties: { staff: STAFF_PARAM } },
+};
+
 const MAIL_TIMING =
   "a reply, if any, arrives later in a [tropero] message and starts a turn of yours. If you cannot go on without it, end your turn and say what you are waiting for; do not check for it in a loop, and do not send a message only to acknowledge one.";
 
