@@ -518,3 +518,200 @@ describe("mail between seats", () => {
     assert.deepEqual(ledger.check(), []);
   });
 });
+
+describe("text past its retention", () => {
+  const DAY = 24 * 60 * 60_000;
+  const KEEP = 90 * DAY;
+
+  /** Một sổ cái với một Lead, và cách tạo một nhiệm vụ đã xong của một agent mới. */
+  function office() {
+    const time = { now: 1_000 };
+    const ledger = Ledger.open(":memory:", { clock: { now: () => time.now } });
+    const owner = ledger.insertSession(lead(1));
+    let hosts = 1;
+    const start = (title: string, ownerId = owner.id) => {
+      const agent = ledger.insertSession({ ...lead(++hosts), role: "agent" });
+      return ledger.insertRequest({ kind: "task", ownerId, targetId: agent.id, title, body: `Do ${title}.`, brief: { acceptance: ["It builds."], constraints: ["Do not push."], writes: ["src"] } });
+    };
+    const report = (requestId: ReturnType<typeof start>["id"]) => {
+      const result = ledger.recordResult({ requestId, status: "completed", body: "It builds now.", claims: { criteria: [{ id: "A1", status: "met", evidence: "npm run build: ok" }], gaps: "" } });
+      assert.ok(result);
+      return result;
+    };
+    const receive = (recipientId: typeof owner.id, items: { results?: string[]; notices?: string[]; mail?: number[] }) => {
+      const message = ledger.enqueueMessage({ recipientId, kind: "updates", body: "updates", behavior: "queue" });
+      ledger.assignResults(items.results ?? [], message.id);
+      ledger.assignNotices(items.notices ?? [], message.id);
+      ledger.assignMail(items.mail ?? [], message.id);
+      ledger.recordAttempt(message.id);
+      ledger.confirmDelivery(message.id, "transcript");
+    };
+    const expired = (requestId: ReturnType<typeof start>["id"]) => ledger.getRequest(requestId)?.expiredAt ?? null;
+    return { time, ledger, owner, start, report, receive, expired };
+  }
+
+  it("a finished task loses its text and keeps its record: title, criteria, status, claims and counters", () => {
+    const { time, ledger, owner, start, report, receive, expired } = office();
+    const done = start("the build");
+    const question = ledger.insertNotice({ kind: "question", sessionId: done.targetId, ownerId: owner.id, requestId: done.id, body: "Tabs or spaces?" });
+    receive(owner.id, { notices: [question.id] });
+    ledger.answerQuestion(question.id, "Spaces.");
+    const note = ledger.insertNotice({ kind: "note", sessionId: done.targetId, ownerId: owner.id, requestId: done.id, body: "The schema changed." });
+    ledger.addUsage(done.targetId, done.id, { turns: 3, tokens: 1_200 });
+    ledger.setReport(done.id, { status: "completed", body: "It builds now.", criteria: [], gaps: "" });
+    const result = report(done.id);
+    receive(owner.id, { results: [result.id], notices: [note.id] });
+    const young = start("the docs");
+    time.now += KEEP;
+    receive(owner.id, { results: [report(young.id).id] });
+    const open = start("the release");
+
+    assert.deepEqual(ledger.expire(KEEP), { tasks: 0, mail: 0, intents: 0, more: false }, "exactly at the limit is not past it");
+    time.now += 1;
+    assert.deepEqual(ledger.expire(KEEP), { tasks: 1, mail: 0, intents: 0, more: false });
+
+    const kept = ledger.getRequest(done.id);
+    assert.deepEqual(
+      [kept?.body, kept?.report, kept?.expiredAt, kept?.title, kept?.state, kept?.brief, kept?.turns, kept?.tokens],
+      ["", null, time.now, "the build", "settled", { acceptance: ["It builds."], constraints: ["Do not push."], writes: ["src"] }, 3, 1_200],
+    );
+    const after = ledger.getResult(result.id);
+    assert.deepEqual([after?.body, after?.status, after?.index, after?.claims], ["", "completed", result.index, { criteria: [{ id: "A1", status: "met", evidence: "npm run build: ok" }], gaps: "" }]);
+    assert.deepEqual(
+      [question.id, note.id].map((id) => ledger.getNotice(id)).map((row) => [row?.body, row?.answer, row?.state]),
+      [["", "", "answered"], ["", null, "posted"]],
+    );
+    assert.deepEqual([expired(young.id), ledger.getRequest(young.id)?.body, expired(open.id), ledger.getRequest(open.id)?.body], [null, "Do the docs.", null, "Do the release."]);
+
+    // Một nhiệm vụ còn mở không hết hạn dù đã rất cũ; xong rồi thì quãng giữ tính từ lúc xong.
+    time.now += 10 * KEEP;
+    assert.equal(ledger.expire(KEEP).tasks, 1, "the docs task");
+    assert.equal(expired(open.id), null);
+    receive(owner.id, { results: [report(open.id).id] });
+    assert.equal(ledger.expire(KEEP).tasks, 0);
+    assert.deepEqual(ledger.check(), []);
+  });
+
+  it("the text stays while its owner has yet to receive it, and while unexpired work still points to it", () => {
+    const { time, ledger, owner, start, report, receive, expired } = office();
+    // Kết quả chưa tới được chủ còn mở (ghế chờ được đổi phiên): còn nguyên cho tới khi có biên nhận.
+    const held = start("held for the owner");
+    const heldResult = report(held.id);
+    // Ghi chú chưa tới chủ cũng giữ cả nhiệm vụ lại.
+    const noted = start("with a note on its way");
+    const note = ledger.insertNotice({ kind: "note", sessionId: noted.targetId, ownerId: owner.id, requestId: noted.id, body: "Heads up." });
+    receive(owner.id, { results: [report(noted.id).id] });
+    // Kết quả đã báo thẳng trong một lời gọi tool: không có tin nào để chờ.
+    const inline = start("answered in the tool call");
+    assert.ok(ledger.recordResult({ requestId: inline.id, status: "canceled", body: "stopped", inline: true, reason: "stopped" }));
+    // Chủ đã đóng: không còn ai để nhận.
+    const parent = start("a parent that is gone");
+    const orphan = start("for a closed owner", parent.targetId);
+    report(orphan.id);
+    receive(owner.id, { results: [report(parent.id).id] });
+    ledger.closeSession(parent.targetId);
+
+    time.now += KEEP + 1;
+    assert.equal(ledger.expire(KEEP).tasks, 3);
+    assert.deepEqual([held, noted, inline, parent, orphan].map((row) => expired(row.id) !== null), [false, false, true, true, true]);
+    assert.equal(ledger.getResult(heldResult.id)?.body, "It builds now.");
+    receive(owner.id, { results: [heldResult.id], notices: [note.id] });
+    assert.equal(ledger.expire(KEEP).tasks, 2);
+
+    // Bằng chứng sống lâu bằng thứ dẫn chiếu tới nó: đính kèm vào một lời giao, hoặc gửi kèm một báo cáo.
+    const source = start("the survey");
+    const sourceResult = report(source.id);
+    const inner = start("the inner check");
+    const innerResult = report(inner.id);
+    receive(owner.id, { results: [sourceResult.id, innerResult.id] });
+    time.now += KEEP + 1;
+    const user = start("the work that reads the survey");
+    ledger.setAttachments(user.id, [{ kind: "file", target: "/tmp/notes.md" }, { kind: "result", target: sourceResult.id }]);
+    ledger.setHandoff(user.id, [innerResult.id]);
+    assert.equal(ledger.expire(KEEP).tasks, 0, "an open task still points to both");
+    receive(owner.id, { results: [report(user.id).id] });
+    time.now += KEEP;
+    assert.equal(ledger.expire(KEEP).tasks, 0, "the task that points to them has ended but is not past the limit");
+    assert.equal(ledger.getResult(sourceResult.id)?.body, "It builds now.");
+    time.now += 1;
+    assert.equal(ledger.expire(KEEP).tasks, 1, "first the task that points to them");
+    assert.deepEqual([expired(user.id) !== null, expired(source.id), expired(inner.id)], [true, null, null]);
+    assert.equal(ledger.expire(KEEP).tasks, 2, "then what it pointed to");
+    assert.deepEqual(ledger.check(), []);
+  });
+
+  it("a message between seats loses its text once it was read, or once the seat it was for is closed", () => {
+    const { time, ledger, owner, receive } = office();
+    const manager = ledger.insertSession({ ...lead(50), role: "manager" });
+    const write = (body: string, recipientId = manager.id) =>
+      ledger.insertMail({ senderId: recipientId === manager.id ? owner.id : manager.id, senderGeneration: 1, recipientId, relation: recipientId === manager.id ? "staff" : "supervisor", body });
+    const read = write("The user moved the deadline.");
+    receive(manager.id, { mail: [read.id] });
+    const waiting = write("And the scope.");
+    const down = write("Noted.", owner.id);
+    time.now += KEEP + 1;
+    const recent = write("Anything new?", owner.id);
+
+    assert.deepEqual(ledger.expire(KEEP), { tasks: 0, mail: 1, intents: 0, more: false });
+    const rows = () => ledger.unreceivedMail(manager.id).concat(ledger.unreceivedMail(owner.id)).map((row) => [row.id, row.body, row.expiredAt]);
+    assert.deepEqual(rows(), [[waiting.id, "And the scope.", null], [down.id, "Noted.", null], [recent.id, "Anything new?", null]], "unread mail for an open seat is kept, however old");
+    // Bản bàn giao chỉ kể thư còn chữ.
+    assert.deepEqual(ledger.recentMailOf(manager.id, 10).map((row) => row.id), [waiting.id, down.id, recent.id]);
+
+    ledger.closeSession(manager.id);
+    assert.deepEqual(ledger.expire(KEEP), { tasks: 0, mail: 1, intents: 0, more: false }, "nobody is left to read what waited for the closed seat");
+    assert.deepEqual(ledger.recentMailOf(owner.id, 10).map((row) => [row.id, row.expiredAt]), [[down.id, null], [recent.id, null]]);
+    assert.equal(ledger.counts().mail, 4, "no row is deleted");
+    assert.deepEqual(ledger.check(), []);
+  });
+
+  it("the user's words: an earlier record goes once no unexpired task points to it, the latest record of an open session never does", () => {
+    const { time, ledger, owner, start, report, receive } = office();
+    const said = (messages: string[]) => ledger.recordIntent(owner.id, JSON.stringify({ messages, dropped: 0 }));
+    const first = said(["Fix the build."]);
+    const task = start("the build");
+    assert.ok(ledger.retaskRequest(task.id, { title: "the build", body: "Do the build.", intentId: first.id }));
+    const unused = said(["Fix the build.", "Use spaces."]);
+    const latest = said(["Fix the build.", "Use spaces.", "And write tests."]);
+    time.now += KEEP + 1;
+
+    assert.deepEqual(ledger.expire(KEEP), { tasks: 0, mail: 0, intents: 1, more: false });
+    const bodies = () => [first, unused, latest].map((row) => ledger.getIntent(row.id)).map((row) => [row?.body, row?.expiredAt === null]);
+    assert.deepEqual(bodies(), [
+      ['{"messages":["Fix the build."],"dropped":0}', true],
+      ['{"messages":[],"dropped":0}', false],
+      ['{"messages":["Fix the build.","Use spaces.","And write tests."],"dropped":0}', true],
+    ]);
+
+    receive(owner.id, { results: [report(task.id).id] });
+    time.now += KEEP + 1;
+    assert.deepEqual(ledger.expire(KEEP), { tasks: 1, mail: 0, intents: 1, more: false }, "the record goes together with the last task that pointed to it");
+    assert.equal(ledger.getIntent(latest.id)?.expiredAt, null);
+    assert.equal(ledger.latestIntent(owner.id)?.id, latest.id);
+
+    // Phiên gốc đã đóng: bản mới nhất của nó cũng hết hạn, tính từ lúc đóng.
+    ledger.closeSession(owner.id);
+    time.now += KEEP;
+    assert.equal(ledger.expire(KEEP).intents, 0);
+    time.now += 1;
+    assert.equal(ledger.expire(KEEP).intents, 1);
+    assert.equal(ledger.getIntent(latest.id)?.body, '{"messages":[],"dropped":0}');
+    assert.equal(ledger.counts().intents, 3);
+    assert.deepEqual(ledger.check(), []);
+  });
+
+  it("a backlog is worked off a bounded number at a time, oldest first, and says when more is left", () => {
+    const { time, ledger, owner, start, report, receive, expired } = office();
+    const tasks = [1, 2, 3, 4, 5].map((n) => {
+      time.now += 1_000;
+      const request = start(`task ${n}`);
+      receive(owner.id, { results: [report(request.id).id] });
+      return request;
+    });
+    time.now += KEEP + 1;
+    assert.deepEqual(ledger.expire(KEEP, 2), { tasks: 2, mail: 0, intents: 0, more: true });
+    assert.deepEqual(tasks.map((row) => expired(row.id) !== null), [true, true, false, false, false]);
+    assert.deepEqual(ledger.expire(KEEP, 2), { tasks: 2, mail: 0, intents: 0, more: true });
+    assert.deepEqual(ledger.expire(KEEP, 2), { tasks: 1, mail: 0, intents: 0, more: false });
+  });
+});

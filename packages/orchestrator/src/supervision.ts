@@ -6,7 +6,7 @@ import type { Evidence } from "./evidence.ts";
 import { formatTokens, spent } from "./format.ts";
 import type { Intents } from "./intent.ts";
 import { describeLane } from "./lanes.ts";
-import { SEAT_TITLE, SYSTEM_PREFIX, criterionId, describeAge, plural, quoteAgentText, truncateMiddle, type HandoffMail } from "./messages.ts";
+import { SEAT_TITLE, SYSTEM_PREFIX, criterionId, describeAge, expiredOn, plural, quoteAgentText, truncateMiddle, type HandoffMail } from "./messages.ts";
 import { INSPECT_STAFF, LIST_PEERS, LIST_STAFF, MESSAGE_PEER, MESSAGE_STAFF, MESSAGE_SUPERVISOR, READ_STAFF_TRANSCRIPT, STAFF_EVIDENCE } from "./tools.ts";
 import { frameTranscript } from "./transcript.ts";
 import type { CloseReport, OrchestratorLimits, TreeNodeView } from "./types.ts";
@@ -372,7 +372,7 @@ export class Supervision {
       "",
       `# The task, as ${owner} wrote it`,
       "<agent-task>",
-      quoteAgentText(truncateMiddle(request.body.trim(), this.limits.resultMaxChars)),
+      request.expiredAt === null ? quoteAgentText(truncateMiddle(request.body.trim(), this.limits.resultMaxChars)) : `[The text of this task ${expiredOn(request.expiredAt)}.]`,
       "</agent-task>",
       ...list("Acceptance", request.brief?.acceptance ?? [], (index) => `${criterionId(index)}: `),
       ...list("Constraints", request.brief?.constraints ?? [], () => ""),

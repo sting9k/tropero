@@ -79,6 +79,8 @@ export interface IntentRow {
   body: string;
   hash: string;
   createdAt: number;
+  /** Lúc lời trong bản ghi này bị bỏ vì hết hạn lưu (D64). `null`: còn nguyên. */
+  expiredAt: number | null;
 }
 /** `message`: kết quả là tin cuối của lượt. `tool`: agent phải gọi `report_result` kèm ticket. */
 export type ReportMode = "message" | "tool";
@@ -215,6 +217,11 @@ export interface RequestRow {
   /** Thời gian agent đã làm nhiệm vụ này, và lần cộng gần nhất. Xem `addActive`. */
   activeMs: number;
   activeAt: number | null;
+  /**
+   * Lúc phần thân của nhiệm vụ này bị bỏ vì hết hạn lưu (D64): lời giao, thân báo cáo, thân của các câu hỏi và ghi chú.
+   * Tiêu đề, tiêu chí, lời khai và các bộ đếm ở lại. `null`: còn nguyên.
+   */
+  expiredAt: number | null;
 }
 
 export interface NewRequest {
@@ -278,6 +285,8 @@ export interface MailRow {
   body: string;
   messageId: MessageId | null;
   createdAt: number;
+  /** Lúc thân thư bị bỏ vì hết hạn lưu (D64). `null`: còn nguyên. */
+  expiredAt: number | null;
 }
 
 /** Tin từ một agent gửi lên chủ của nó. */
@@ -329,6 +338,19 @@ export interface PruneReport {
   operations: number;
 }
 
+/** Số mục vừa bị bỏ phần thân vì hết hạn lưu (D64). */
+export interface ExpireReport {
+  /** Nhiệm vụ: lời giao, thân báo cáo, thân của các câu hỏi và ghi chú của nó. */
+  tasks: number;
+  mail: number;
+  intents: number;
+  /** Lượt này đã chạm trần mỗi lượt: còn mục đủ điều kiện, nên gọi lại sớm. */
+  more: boolean;
+}
+
+/** Thân của một bản ghi lời đã hết hạn: vẫn là JSON đúng dạng, không còn lời nào. */
+const EXPIRED_INTENT = '{"messages":[],"dropped":0}';
+
 export interface OperationRow {
   id: OperationId;
   kind: string;
@@ -343,7 +365,7 @@ type Row = Record<string, unknown>;
 
 const SESSION_COLUMNS =
   "id, host, host_session_id, provider, role, kind, definition, cwd, created_at, closed_at, observed_status, observed_at, turn_state, attention, attention_note, attention_at, handle, generation, usage_mark, cache_mark, tree_id, turns, tokens, cache_tokens, mode, renew_advised_at, definition_hash, renew_reason, project";
-const REQUEST_COLUMNS = "id, kind, owner_id, target_id, title, body, state, created_at, settled_at, report_mode, ticket, report, report_at, nudges, brief, intent_id, turns, tokens, cache_tokens, task_at, active_ms, active_at";
+const REQUEST_COLUMNS = "id, kind, owner_id, target_id, title, body, state, created_at, settled_at, report_mode, ticket, report, report_at, nudges, brief, intent_id, turns, tokens, cache_tokens, task_at, active_ms, active_at, expired_at";
 const TREE_COLUMNS = "id, turns, tokens, cache_tokens, tokens_added, warned_at, stopped_at, nudges, rejections, alerts, budget_stops, reanchors";
 const TREE_COUNTER_COLUMNS: Record<TreeCounter, string> = { nudges: "nudges", rejections: "rejections", alerts: "alerts", budgetStops: "budget_stops", reanchors: "reanchors" };
 const RESULT_COLUMNS = "id, request_id, session_id, result_index, status, body, detail, message_id, inline, created_at, context_tokens, reason, claims";
@@ -426,6 +448,7 @@ function toRequest(row: Row): RequestRow {
     taskAt: row.task_at as number,
     activeMs: row.active_ms as number,
     activeAt: (row.active_at as number | null) ?? null,
+    expiredAt: (row.expired_at as number | null) ?? null,
   };
 }
 
@@ -447,7 +470,8 @@ function toResult(row: Row): ResultRow {
   };
 }
 
-const MAIL_COLUMNS = "id, sender_id, sender_generation, recipient_id, relation, body, message_id, created_at";
+const MAIL_COLUMNS = "id, sender_id, sender_generation, recipient_id, relation, body, message_id, created_at, expired_at";
+const INTENT_COLUMNS = "id, session_id, body, hash, created_at, expired_at";
 
 function toMail(row: Row): MailRow {
   return {
@@ -459,6 +483,7 @@ function toMail(row: Row): MailRow {
     body: row.body as string,
     messageId: (row.message_id as MessageId | null) ?? null,
     createdAt: row.created_at as number,
+    expiredAt: (row.expired_at as number | null) ?? null,
   };
 }
 
@@ -487,7 +512,14 @@ function toNotice(row: Row): NoticeRow {
 }
 
 function toIntent(row: Row): IntentRow {
-  return { id: row.id as number, sessionId: asSessionId(row.session_id as string), body: row.body as string, hash: row.hash as string, createdAt: row.created_at as number };
+  return {
+    id: row.id as number,
+    sessionId: asSessionId(row.session_id as string),
+    body: row.body as string,
+    hash: row.hash as string,
+    createdAt: row.created_at as number,
+    expiredAt: (row.expired_at as number | null) ?? null,
+  };
 }
 
 function toOutbox(row: Row): OutboxRow {
@@ -1097,12 +1129,12 @@ export class Ledger {
 
   /** Bản ghi lời của người gần nhất của một phiên gốc. */
   latestIntent(sessionId: SessionId): IntentRow | null {
-    const row = this.get("SELECT id, session_id, body, hash, created_at FROM intents WHERE session_id = ? ORDER BY id DESC LIMIT 1", sessionId);
+    const row = this.get(`SELECT ${INTENT_COLUMNS} FROM intents WHERE session_id = ? ORDER BY id DESC LIMIT 1`, sessionId);
     return row ? toIntent(row) : null;
   }
 
   getIntent(id: number): IntentRow | null {
-    const row = this.get("SELECT id, session_id, body, hash, created_at FROM intents WHERE id = ?", id);
+    const row = this.get(`SELECT ${INTENT_COLUMNS} FROM intents WHERE id = ?`, id);
     return row ? toIntent(row) : null;
   }
 
@@ -1463,9 +1495,11 @@ export class Ledger {
     return (this.get("SELECT COUNT(*) AS n FROM mail WHERE sender_id = ? AND created_at >= ?", senderId, since)?.n as number | undefined) ?? 0;
   }
 
-  /** `limit` thư gần nhất mà một ghế đã gửi hoặc được gửi, cũ trước. */
+  /** `limit` thư gần nhất còn thân mà một ghế đã gửi hoặc được gửi, cũ trước. */
   recentMailOf(seatId: SessionId, limit: number): MailRow[] {
-    return this.all(`SELECT ${MAIL_COLUMNS} FROM mail WHERE sender_id = ? OR recipient_id = ? ORDER BY id DESC LIMIT ?`, seatId, seatId, limit).map(toMail).reverse();
+    return this.all(`SELECT ${MAIL_COLUMNS} FROM mail WHERE (sender_id = ? OR recipient_id = ?) AND expired_at IS NULL ORDER BY id DESC LIMIT ?`, seatId, seatId, limit)
+      .map(toMail)
+      .reverse();
   }
 
   /** Mọi kết quả của một phiên, cũ trước. */
@@ -1596,6 +1630,57 @@ export class Ledger {
       messageBodies: this.run("UPDATE outbox SET body = '' WHERE state IN ('confirmed', 'failed') AND body <> '' AND created_at < ?", before),
       operations: this.run("DELETE FROM operations WHERE state <> 'started' AND settled_at < ?", before),
     }));
+  }
+
+  /**
+   * Bỏ phần thân của thứ đã cũ hơn `olderThanMs` (D64). Dòng, khoá, trạng thái, tiêu đề, tiêu chí, lời khai và các mốc thời gian ở lại,
+   * kèm mốc `expired_at`: mọi tham chiếu vẫn trỏ đúng, chỉ không còn chữ để đọc. Không đụng tới:
+   * - nhiệm vụ còn mở;
+   * - nhiệm vụ có kết quả, câu hỏi hay ghi chú chưa có biên nhận trong khi chủ của nó còn mở;
+   * - nhiệm vụ có kết quả đang được một nhiệm vụ chưa hết hạn đính kèm hoặc gửi kèm báo cáo;
+   * - thư chưa có biên nhận khi ghế nhận còn mở;
+   * - bản ghi lời mà một nhiệm vụ chưa hết hạn còn trỏ tới, và bản mới nhất của một phiên gốc còn mở.
+   * Mỗi lần gọi làm nhiều nhất `limit` mục mỗi loại, trong một giao dịch: một sổ cái tồn đọng lớn không chặn vòng điều phối.
+   */
+  expire(olderThanMs: number, limit = 500): ExpireReport {
+    const now = this.clock.now();
+    const before = now - olderThanMs;
+    const waiting = (item: string) =>
+      `(${item}.message_id IS NULL OR EXISTS (SELECT 1 FROM outbox o WHERE o.id = ${item}.message_id AND o.state IN ('pending', 'sent')))`;
+    return this.transaction(() => {
+      const tasks = this.all(
+        "SELECT q.id FROM requests q WHERE q.expired_at IS NULL AND q.state <> 'accepted' AND q.settled_at < ?1 " +
+          `AND NOT EXISTS (SELECT 1 FROM results r JOIN sessions w ON w.id = q.owner_id WHERE r.request_id = q.id AND r.inline = 0 AND w.closed_at IS NULL AND ${waiting("r")}) ` +
+          `AND NOT EXISTS (SELECT 1 FROM notices n JOIN sessions w ON w.id = n.owner_id WHERE n.request_id = q.id AND n.state IN ('open', 'posted') AND w.closed_at IS NULL AND ${waiting("n")}) ` +
+          "AND NOT EXISTS (SELECT 1 FROM results r JOIN attachments a ON a.kind = 'result' AND a.target = r.id JOIN requests t ON t.id = a.request_id WHERE r.request_id = q.id AND t.expired_at IS NULL) " +
+          "AND NOT EXISTS (SELECT 1 FROM results r JOIN handoffs h ON h.result_id = r.id JOIN requests t ON t.id = h.request_id WHERE r.request_id = q.id AND t.expired_at IS NULL) " +
+          "ORDER BY q.settled_at LIMIT ?2",
+        before,
+        limit,
+      ).map((row) => row.id as string);
+      for (const id of tasks) {
+        this.run("UPDATE requests SET body = '', report = NULL, expired_at = ? WHERE id = ?", now, id);
+        this.run("UPDATE results SET body = '' WHERE request_id = ?", id);
+        this.run("UPDATE notices SET body = '', answer = CASE WHEN answer IS NULL THEN NULL ELSE '' END WHERE request_id = ?", id);
+      }
+      const mail = this.run(
+        "UPDATE mail SET body = '', expired_at = ?1 WHERE id IN (SELECT m.id FROM mail m JOIN sessions s ON s.id = m.recipient_id " +
+          `WHERE m.expired_at IS NULL AND m.created_at < ?2 AND (s.closed_at IS NOT NULL OR NOT ${waiting("m")}) ORDER BY m.created_at LIMIT ?3)`,
+        now,
+        before,
+        limit,
+      );
+      const intents = this.run(
+        "UPDATE intents SET body = ?1, expired_at = ?2 WHERE id IN (SELECT i.id FROM intents i JOIN sessions s ON s.id = i.session_id " +
+          "WHERE i.expired_at IS NULL AND i.created_at < ?3 AND NOT EXISTS (SELECT 1 FROM requests q WHERE q.intent_id = i.id AND q.expired_at IS NULL) " +
+          "AND (s.closed_at < ?3 OR i.id <> (SELECT MAX(id) FROM intents WHERE session_id = i.session_id)) ORDER BY i.created_at LIMIT ?4)",
+        EXPIRED_INTENT,
+        now,
+        before,
+        limit,
+      );
+      return { tasks: tasks.length, mail, intents, more: tasks.length === limit || mail === limit || intents === limit };
+    });
   }
 
   /** Cập nhật thống kê cho bộ lập kế hoạch truy vấn và thu gọn file WAL. Rẻ; gọi định kỳ. */

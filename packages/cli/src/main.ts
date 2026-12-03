@@ -205,6 +205,7 @@ async function serve(args: Parsed, io: CliIo, argv: string[]): Promise<number> {
         healthEveryMs: config.get<number>("limits.healthEverySeconds") * 1000,
         modelChoices: config.get<string[]>("delegate.models"),
         peers: config.get<boolean>("peers.enabled"),
+        expireAfterMs: config.get<number>("retention.days") * 24 * 60 * 60_000,
       },
       onFatal: fatal,
       maxRssMb: config.get<number>("maxRssMb"),
@@ -465,7 +466,9 @@ function age(ms: number): string {
   const seconds = Math.max(0, Math.round(ms / 1000));
   if (seconds < 90) return `${seconds}s`;
   const minutes = Math.round(seconds / 60);
-  return minutes < 90 ? `${minutes}m` : `${Math.round(minutes / 60)}h`;
+  if (minutes < 90) return `${minutes}m`;
+  const hours = Math.round(minutes / 60);
+  return hours < 48 ? `${hours}h` : `${Math.round(hours / 24)}d`;
 }
 
 /** `tropero inbox`: mọi thứ đang chờ người, mỗi mục kèm việc tropero đã làm và lệnh kế tiếp. `--all`: thêm mục còn nằm ở chủ của agent. */

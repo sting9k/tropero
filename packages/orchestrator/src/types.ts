@@ -213,8 +213,10 @@ export interface OrchestratorOptions {
   sessionDefaults?: (provider: string) => SessionDefaults | null | Promise<SessionDefaults | null>;
   /** Một câu hỏi vừa leo tới người, hoặc vẫn chưa ai trả lời sau một quãng nữa. */
   onNeedsHuman?: (item: InboxItem) => void;
-  /** Giữ dữ liệu đã xong trong sổ cái chừng này rồi dọn. */
+  /** Giữ nội dung của tin đã giao và các thao tác đã xong chừng này rồi dọn. Mặc định bảy ngày. */
   retentionMs?: number;
+  /** Giữ phần thân của nhiệm vụ đã xong, thư và bản ghi lời chừng này rồi bỏ, để lại dòng (D64). Mặc định 90 ngày; 0: giữ mãi. */
+  expireAfterMs?: number;
   clock?: Clock;
   limits?: Partial<OrchestratorLimits>;
   /**

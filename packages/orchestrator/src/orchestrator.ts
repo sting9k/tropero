@@ -49,6 +49,7 @@ import {
   childBrief,
   criterionId,
   describeAge,
+  expiredOn,
   formatUpdates,
   handoffNoteRequest,
   handoffPrompt,
@@ -117,6 +118,8 @@ const ADVISORY_KINDS = ["steer", "reanchor"];
 export const STOP_AGENT = "stop_agent";
 /** Quá chừng này mà vẫn không dừng xong một cây sau khi khởi động lại thì thôi thử. */
 const STOP_RECOVERY_WINDOW_MS = 10 * 60_000;
+/** D64: phần thân của việc đã xong được giữ chừng này khi không ai đặt `expireAfterMs`. */
+const DEFAULT_EXPIRE_AFTER_MS = 90 * 24 * 60 * 60_000;
 /** Các tool agent dùng để nói về nhiệm vụ đang làm của chính nó. */
 const WORKER_TOOLS = new Set(["report_result", "await_owner", "notify_owner", "attach_handoff"]);
 /** Tool thư giữa các ghế (D59). Như tool của agent, đó là lời của chính phiên gọi: người không gọi thay được. */
@@ -253,6 +256,7 @@ export class Orchestrator implements ToolSurface {
     escalations: 0,
     recoveredStops: 0,
     pruned: 0,
+    expired: 0,
     orphansStopped: 0,
   };
   private lastPrunedAt = 0;
@@ -868,6 +872,16 @@ export class Orchestrator implements ToolSurface {
       });
     }
     const results = [...new Set(refs)].map((ref) => this.evidence.resolve(caller.id, ref, operation));
+    for (const { result, ref } of results) {
+      const expiredAt = this.evidence.expiredAt(result);
+      if (expiredAt === null) continue;
+      throw new TroperoError({
+        category: "invalid_request",
+        operation,
+        message: `Nothing was attached: the text of ${ref} ${expiredOn(expiredAt)}, so it would hand your owner nothing to read.`,
+        nextAction: "Attach only results that still have their text, and say in your own report what the old one found.",
+      });
+    }
     this.ledger.setHandoff(request.id, results.map((entry) => entry.result.id));
     return { refs: results.map((entry) => entry.ref) };
   }
@@ -1335,6 +1349,14 @@ export class Orchestrator implements ToolSurface {
         operation,
         message: `${ref} is not a result of one of your own agents, so you cannot continue that agent.`,
         nextAction: 'You can still hand the result to a new agent: pass the ref in "files" of delegate_agent.',
+      });
+    }
+    if (previous.expiredAt !== null) {
+      throw new TroperoError({
+        category: "invalid_request",
+        operation,
+        message: `The text of ${ref} ${expiredOn(previous.expiredAt)}. tropero no longer has what ${handle} was asked or what it reported, so its session cannot be continued.`,
+        nextAction: "Delegate a new agent and give it the whole task afresh.",
       });
     }
     if (!endedCleanly(result)) {
@@ -1811,6 +1833,13 @@ export class Orchestrator implements ToolSurface {
     this.lastPrunedAt = now;
     const pruned = this.ledger.prune(this.options.retentionMs ?? 7 * 24 * 60 * 60_000);
     this.counters.pruned += pruned.messageBodies + pruned.operations;
+    const expireAfterMs = this.options.expireAfterMs ?? DEFAULT_EXPIRE_AFTER_MS;
+    if (expireAfterMs > 0) {
+      const expired = this.ledger.expire(expireAfterMs);
+      this.counters.expired += expired.tasks + expired.mail + expired.intents;
+      // Còn tồn đọng (lần đầu bật trên một sổ cái cũ): làm tiếp sau một phút, không chờ hết giờ.
+      if (expired.more) this.lastPrunedAt = now - 59 * 60_000;
+    }
     this.ledger.maintain();
   }
 

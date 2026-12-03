@@ -4,7 +4,7 @@ import { TroperoError, type SessionId } from "@tropero/core";
 import { AGENT_OUTCOMES, type AgentOutcome, type Attachment, type Ledger, type RequestRow, type ResultRow, type SessionRow } from "@tropero/ledger";
 import { chunksOf, formatBytes } from "./format.ts";
 import { parseIntent, renderIntent } from "./intent.ts";
-import { criterionId, quoteAgentText, renderClaims, truncateMiddle, type CriterionView, type ResultView } from "./messages.ts";
+import { criterionId, expiredOn, quoteAgentText, renderClaims, truncateMiddle, type CriterionView, type ResultView } from "./messages.ts";
 import type { OrchestratorLimits } from "./types.ts";
 
 /** Độ dài tối đa của một dòng khi đọc báo cáo theo trang. */
@@ -65,6 +65,11 @@ export class Evidence {
     return { result, ref: ref.trim() };
   }
 
+  /** Lúc phần thân của một kết quả bị bỏ vì hết hạn lưu (D64): nó hết hạn cùng nhiệm vụ đã sinh ra nó. `null`: còn nguyên. */
+  expiredAt(result: ResultRow): number | null {
+    return this.ledger.getRequest(result.requestId)?.expiredAt ?? null;
+  }
+
   /** Lời khai theo tiêu chí của một kết quả, ghép với nguyên văn tiêu chí trong lời giao. `null`: agent không khai theo tiêu chí. */
   criteriaOf(result: ResultRow, request: RequestRow | null): CriterionView[] | null {
     if (!result.claims) return null;
@@ -114,9 +119,15 @@ export class Evidence {
           nextAction: this.whereRefsAre(callerId, "Use the ref exactly as it appears in the message that assigned your task."),
         });
       }
+      const to = this.ledger.getSession(row.sessionId)?.handle ?? "the lead";
+      if (row.expiredAt !== null) {
+        const latest = this.ledger.latestIntent(row.sessionId);
+        const current = latest && latest.id !== row.id && latest.expiredAt === null ? ` The current record of what the user said to ${to} is intent:${latest.id}.` : "";
+        return `intent:${row.id}: the user's own messages to ${to}. Their text ${expiredOn(row.expiredAt)}.${current}`;
+      }
       const { messages, dropped } = parseIntent(row);
       const older = dropped > 0 ? ` ${dropped} older ${dropped === 1 ? "message was" : "messages were"} not kept.` : "";
-      const head = `intent:${row.id}: the user's own messages to ${this.ledger.getSession(row.sessionId)?.handle ?? "the lead"}, copied unchanged by tropero.${older}`;
+      const head = `intent:${row.id}: the user's own messages to ${to}, copied unchanged by tropero.${older}`;
       return this.page(head, renderIntent(messages), input, operation, "End of the user's messages.");
     }
     const { result, ref } = this.resolve(callerId, input.ref, operation);
@@ -128,6 +139,11 @@ export class Evidence {
     const attached = handoff.length > 0 ? `\nResults attached to it: ${handoff.join(", ")}.` : "";
     // Bằng chứng ở đây không cắt: đây là nơi đọc bản đầy đủ.
     const claims = renderClaims(this.criteriaOf(result, request), result.claims?.gaps ?? null, Number.MAX_SAFE_INTEGER);
+    if (request && request.expiredAt !== null) {
+      const expired = `${head} Its text ${expiredOn(request.expiredAt)}.`;
+      if (claims === "") return `${expired} Only this record of it is kept.${attached}`;
+      return this.page(`${expired} What the agent claimed for each criterion is kept, below.${attached}`, claims, input, operation, "End of what is kept.");
+    }
     const body = result.body.trim() === "" ? "" : quoteAgentText(result.body);
     if (claims === "" && body === "") return `${head} The agent left no report.${attached}`;
     return this.page(`${head}${attached}`, `${claims}${body}`, input, operation, "End of the report.");
@@ -173,6 +189,11 @@ export class Evidence {
       if (entry.startsWith("result:")) {
         try {
           const { result, ref } = this.resolve(caller.id, entry, operation);
+          const expiredAt = this.expiredAt(result);
+          if (expiredAt !== null) {
+            problems.push(`${entry}: its text ${expiredOn(expiredAt)}, so there is nothing left to attach`);
+            continue;
+          }
           items.push({ kind: "result", target: result.id });
           lines.push(this.renderAttachedResult(result, ref, canRead));
         } catch (error) {

@@ -513,13 +513,21 @@ export function truncateMiddle(text: string, maxChars: number): string {
   return `${text.slice(0, head)}\n\n[… ${text.length - maxChars} characters omitted by tropero …]\n\n${text.slice(text.length - tail)}`;
 }
 
-/** Ví dụ `45_000` → `45s`, `360_000` → `6m`, `7_200_000` → `2h`. */
+/** Ví dụ `45_000` → `45s`, `360_000` → `6m`, `7_200_000` → `2h`, ba ngày → `3d`. */
 export function describeAge(ms: number): string {
   const seconds = Math.max(0, Math.round(ms / 1000));
   if (seconds < 90) return `${seconds}s`;
   const minutes = Math.round(seconds / 60);
-  return minutes < 90 ? `${minutes}m` : `${Math.round(minutes / 60)}h`;
+  if (minutes < 90) return `${minutes}m`;
+  const hours = Math.round(minutes / 60);
+  return hours < 48 ? `${hours}h` : `${Math.round(hours / 24)}d`;
 }
+
+/**
+ * Vế câu nói rằng phần thân của một thứ đã bị bỏ vì hết hạn lưu (D64), kèm ngày theo giờ UTC.
+ * Ví dụ `Its text ${expiredOn(at)}.` → `Its text expired on 2026-09-01: tropero keeps the text of old work for a limited time.`
+ */
+export const expiredOn = (at: number) => `expired on ${new Date(at).toISOString().slice(0, 10)}: tropero keeps the text of old work for a limited time`;
 
 const attribute = (value: string) => quoteAgentText(value.replaceAll('"', "'").replaceAll("\n", " ")).replaceAll(">", "&gt;");
 const oneLine = (value: string) => value.replaceAll(/\s+/g, " ").trim();

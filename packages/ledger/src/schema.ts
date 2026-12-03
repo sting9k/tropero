@@ -479,4 +479,17 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX mail_by_recipient ON mail(recipient_id, created_at);
   CREATE INDEX mail_by_sender ON mail(sender_id, created_at);
   `,
+  // 14: phần thân hết hạn lưu (D64).
+  `
+  -- Lúc phần thân bị bỏ. Trên requests, mốc này tính cho cả kết quả và các ghi chú của nhiệm vụ: chúng hết hạn cùng nhau.
+  ALTER TABLE requests ADD COLUMN expired_at INTEGER;
+  ALTER TABLE mail ADD COLUMN expired_at INTEGER;
+  ALTER TABLE intents ADD COLUMN expired_at INTEGER;
+  -- Ba chỉ mục cho lượt quét hằng giờ: chỉ chứa thứ còn phần thân, nên nhỏ dần theo việc đã hết hạn.
+  CREATE INDEX requests_unexpired ON requests(settled_at) WHERE expired_at IS NULL AND state <> 'accepted';
+  CREATE INDEX mail_unexpired ON mail(created_at) WHERE expired_at IS NULL;
+  CREATE INDEX intents_unexpired ON intents(created_at) WHERE expired_at IS NULL;
+  -- Bản ghi lời còn được nhiệm vụ nào chưa hết hạn trỏ tới không.
+  CREATE INDEX requests_by_intent ON requests(intent_id) WHERE expired_at IS NULL;
+  `,
 ];
