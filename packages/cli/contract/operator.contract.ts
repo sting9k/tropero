@@ -329,7 +329,9 @@ describe("the turn limit of a task, on a real Paseo daemon", { skip, timeout: 1_
 
 describe("an agent whose context is compacted, on a real Paseo daemon", { skip: skip || (claude ? false : "needs a Claude provider"), timeout: 1_200_000 }, () => {
   // Claude Code tự nén khi context gần đầy cửa sổ này: 60 000 token thì vài lần đọc file là tới.
-  const h = createHarness("compaction", {}, { claudeSettings: { env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "60000" } } });
+  // Lời của người không được chép cho agent ở ca này (B21), như ở ca thang câu hỏi: lời dặn Lead "thấy tin [tropero] thì chỉ trả lời NOTED"
+  // tới agent theo D24, và agent Claude Haiku đã trả lời NOTED cho chính lời giao của nó. Ca này đo việc nén context, không đo D24.
+  const h = createHarness("compaction", {}, { config: { limits: { intentMaxChars: 0 } }, claudeSettings: { env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "60000" } } });
   before(() => h.start());
   after(() => h.stop({ measure: true }));
 
