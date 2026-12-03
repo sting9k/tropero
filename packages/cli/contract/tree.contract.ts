@@ -8,7 +8,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, describe, it } from "node:test";
 import { asHostSessionId, sleep } from "@tropero/core";
-import { ACCEPTANCE, createHarness, daemonHome, delegateInstruction, family, nonce, paseoBin, providers, relayFor, skip, until, workerFor } from "./harness.ts";
+import { ACCEPTANCE, NOTED_LATER, createHarness, daemonHome, delegateInstruction, family, nonce, paseoBin, providers, relayFor, skip, until, workerFor } from "./harness.ts";
 
 describe("a three-level tree on a real Paseo daemon", { skip, timeout: 3_000_000 }, () => {
   const h = createHarness("tree");
@@ -30,7 +30,7 @@ describe("a three-level tree on a real Paseo daemon", { skip, timeout: 3_000_000
         `Use the delegate_agent tool exactly once, with these arguments, copied exactly: agent_type: "${relayFor(mid)}", title: "Relay", ` +
         `task: "Start one agent of type ${workerFor(leaf)} with delegate_agent. Its task: report the release codename that the user gave, exactly, as its result. Do not write the codename in that task yourself: the agent has the user's words. Give it one acceptance criterion: the result is the codename. Then end your turn and wait. When its result arrives, report that codename as your own result.", ` +
         'acceptance: ["The result is the release codename the user gave"]\n' +
-        "Do nothing else. After the tool call returns, reply with exactly DELEGATED and end your turn. Later, whenever a message starting with [tropero] arrives, reply with exactly NOTED and nothing else.";
+        `Do nothing else. After the tool call returns, reply with exactly DELEGATED and end your turn. ${NOTED_LATER}`;
       const lead = await h.openLead(prompt);
       const relay = await until(async () => (await h.agentsOf(lead.handle))[0], "the relay is started", 180_000);
       const worker = await until(async () => (await h.agentsOf(relay.handle as string))[0], "the relay starts an agent of its own", 300_000);

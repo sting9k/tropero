@@ -357,7 +357,9 @@ export const MIGRATIONS: readonly string[] = [
   `
   -- Cây của một phiên là phiên gốc mà nó phục vụ. Chỉ agent thừa kế cây của chủ; mọi vai khác là gốc của cây riêng.
   ALTER TABLE sessions ADD COLUMN tree_id TEXT;
-  -- Qua một bảng tạm có khoá chính, và nối theo thứ tự đi xuống cây: sổ cái vài chục nghìn phiên vẫn mở trong vài giây.
+  -- Qua một bảng tạm có khoá chính, và nối theo thứ tự đi xuống cây. Chỉ mục theo chủ đang có chỉ gồm cạnh còn mở,
+  -- nên bước này dựng một chỉ mục đủ rồi bỏ: sổ cái hơn trăm nghìn phiên vẫn mở trong vài giây.
+  CREATE INDEX ownership_all_owners ON ownership_edges(owner_id);
   CREATE TEMP TABLE tree_of (id TEXT PRIMARY KEY, root TEXT NOT NULL);
   INSERT OR IGNORE INTO tree_of
   WITH RECURSIVE up(id, root) AS (
@@ -368,6 +370,7 @@ export const MIGRATIONS: readonly string[] = [
   SELECT id, root FROM up;
   UPDATE sessions SET tree_id = (SELECT root FROM tree_of WHERE tree_of.id = sessions.id);
   DROP TABLE tree_of;
+  DROP INDEX ownership_all_owners;
   UPDATE sessions SET tree_id = id WHERE tree_id IS NULL;
   CREATE INDEX sessions_by_tree ON sessions(tree_id, created_at);
   -- Lượt và token của cả đời một phiên, kể cả phiên gốc. Bộ đếm trên requests là của một nhiệm vụ và về 0 khi đổi việc.

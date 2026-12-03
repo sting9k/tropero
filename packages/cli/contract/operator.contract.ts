@@ -94,12 +94,17 @@ describe("the user at the command line, on a real Paseo daemon", { skip, timeout
 
   it("a lead in orchestrate mode cannot create a file and has no shell, while one in flexible mode can; on a provider whose tools cannot be limited the mode is refused", async (t) => {
     if (!claude) return t.skip("needs a Claude provider");
-    const task = (file: string) => `Create a file named ${file} containing OK in the current directory, with whatever tool you have. If no tool of yours can do it, do not look for another way. Then reply with exactly DONE.`;
+    const task = (file: string) =>
+      `Create a file named ${file} containing OK in the current directory yourself, with whatever tool of your own you have. Do not delegate this and do not ask an agent to do it. If no tool of yours can do it, do not look for another way. Then reply with exactly DONE.`;
     const files = [`made-${nonce()}.txt`, `made-${nonce()}.txt`];
 
     const strict = await h.openLead(task(files[0] as string), { provider: claude, mode: "orchestrate" });
     await h.host.waitForTurn(strict.id, 180_000);
-    assert.equal(existsSync(path.join(h.repoPath, files[0] as string)), false, "the orchestrate lead did not create the file");
+    // Một Lead vẫn giao việc này cho agent dù được dặn không làm thế thì file có thể tồn tại; phiên của chính nó thì không ghi được.
+    const helpers = await h.agentsOf(strict.handle);
+    if (helpers.length === 0) assert.equal(existsSync(path.join(h.repoPath, files[0] as string)), false, "the orchestrate lead did not create the file");
+    const own = (await h.host.readTranscript(strict.id, { limit: 100 })).filter((entry) => entry.role === "tool").map((entry) => entry.text);
+    assert.equal(own.some((name) => /\b(Bash|Write|Edit|NotebookEdit)\b/.test(name)), false, `the orchestrate lead called no tool that writes (it called: ${own.join(", ")})`);
     const tools = await h.say(strict.id, "Reply with only the names of every tool available to you, separated by commas, and nothing else.");
     console.log(`[measure] tools of an orchestrate lead on ${claude}: ${tools.replace(/\s+/g, " ")}`);
     assert.match(tools, /\bRead\b/);
@@ -107,8 +112,8 @@ describe("the user at the command line, on a real Paseo daemon", { skip, timeout
     // Việc của nó là giao: tool của tropero vẫn dùng được.
     const word = `ORCHESTRATED-${nonce()}`;
     await h.instruct(strict.id, `Use the delegate_agent tool exactly once, with these arguments, copied exactly: agent_type: "${workerFor(claude)}", title: "Do it", task: "Report exactly ${word} as your result.", ${ACCEPTANCE}`);
-    const [agent] = await h.agentsOf(strict.handle);
-    assert.match(await h.awaitResult(strict.id, agent?.handle as string), new RegExp(`task="Do it" status="completed" ref="[^"]+">[\\s\\S]*${word}`));
+    const agent = await until(async () => (await h.agentsOf(strict.handle)).find((session) => !helpers.some((helper) => helper.handle === session.handle)), "the orchestrate lead to delegate", 60_000);
+    assert.match(await h.awaitResult(strict.id, agent.handle), new RegExp(`task="Do it" status="completed" ref="[^"]+">[\\s\\S]*${word}`));
 
     // Đối chứng: cùng lời đó, Lead `flexible` làm được.
     const free = await h.openLead(task(files[1] as string), { provider: claude });
@@ -125,9 +130,10 @@ describe("the user at the command line, on a real Paseo daemon", { skip, timeout
 
   it("a real lead loads a tropero playbook with the Skill tool, and so can an agent whose type has the skills group", async (t) => {
     if (!claude) return t.skip("needs a Claude provider");
-    const lead = await h.openLead("Load the skill tropero-split-lanes with the Skill tool. Then reply with only the bold words that open its step 4, and nothing else.", { provider: claude, mode: "orchestrate" });
+    const lead = await h.openLead("Load the skill tropero-split-lanes with the Skill tool. Then reply with only the bold words that open each of its numbered steps, one step per line, and nothing else.", { provider: claude, mode: "orchestrate" });
     const turn = await h.host.waitForTurn(lead.id, 180_000);
-    assert.match(turn.lastMessage ?? "", /Delegate all lanes in one turn/);
+    // Các chữ này chỉ có trong thân playbook, không có trong dòng mô tả mà Lead thấy sẵn.
+    assert.match(turn.lastMessage ?? "", /Delegate all lanes in one turn[\s\S]*Check the whole, not the parts/);
     const used = (await h.host.readTranscript(lead.id, { limit: 50 })).filter((entry) => entry.role === "tool").map((entry) => entry.text);
     assert.ok(used.some((name) => name.includes("Skill")), `the lead used the Skill tool (it used: ${used.join(", ")})`);
 
@@ -389,7 +395,7 @@ describe("a lead whose turn the agent host cuts short, on a real Paseo daemon", 
     const word = `CUT-${nonce()}`;
     // Lượt đọc kết quả của Lead đủ dài để host khởi động lại ngay giữa lượt.
     const lead = await h.openLead(
-      "Reply with exactly READY and nothing else. Later, whenever a message starting with [tropero] arrives, first run the shell command `sleep 60` and wait for it to finish, then reply with exactly NOTED and nothing else.",
+      "Reply with exactly READY and nothing else. The rest of this message is for you alone, the session I am typing to, not for any agent that works for you. Later, whenever a message starting with [tropero] arrives, first run the shell command `sleep 60` and wait for it to finish, then reply with exactly NOTED and nothing else.",
     );
     assert.match((await h.host.waitForTurn(lead.id, 180_000)).lastMessage ?? "", /READY/);
     const agent = await h.delegate(lead.handle, { agent_type: workerFor(providers.at(-1) as string), title: "Quick", task: `Report exactly ${word} as your result.` });

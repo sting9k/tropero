@@ -48,13 +48,17 @@ export const CRITERIA = ["The result is reported exactly as the task asks"];
 export const ACCEPTANCE = `acceptance: ${JSON.stringify(CRITERIA)}`;
 /** Lead không tự làm gì: mọi việc trong bài kiểm thử được gọi thay nó bằng `call`, và nó chỉ xác nhận tin của tropero. */
 export const PASSIVE_LEAD =
-  "Reply with exactly READY and nothing else. Later, whenever a message starting with [tropero] arrives, call no tool and reply with exactly NOTED and nothing else: the user deals with whatever those messages ask for.";
+  "Reply with exactly READY and nothing else. The rest of this message is for you alone, the session I am typing to; it is not for any agent that works for you, and such an agent does its task and reports as usual. Later, whenever a message starting with [tropero] arrives, call no tool and reply with exactly NOTED and nothing else: the user deals with whatever those messages ask for.";
+
+/** Câu dặn Lead thật xác nhận tin của tropero. Lời này cũng tới agent của nó (D24), nên nói rõ là chỉ dành cho Lead. */
+export const NOTED_LATER =
+  "This last part is for you alone, not for any agent that works for you: later, whenever a message starting with [tropero] arrives, reply with exactly NOTED and nothing else.";
 
 export const delegateInstruction = (tasks: Array<{ agent: string; title: string; task: string; writes?: string[] }>) =>
   `Use the delegate_agent tool exactly ${tasks.length} time(s), all in this turn, with these arguments:\n` +
   tasks.map((t, i) => `${i + 1}. agent_type: "${t.agent}", title: "${t.title}", task: "${t.task}", ${ACCEPTANCE}${t.writes ? `, writes: ${JSON.stringify(t.writes)}` : ""}`).join("\n") +
   "\nCopy every argument exactly as written. Do nothing else. After the tool calls return, reply with exactly DELEGATED and end your turn. " +
-  "Later, whenever a message starting with [tropero] arrives, reply with exactly NOTED and nothing else.";
+  `${NOTED_LATER}`;
 
 export type AgentStatus = StatusReport["sessions"][number];
 
@@ -215,9 +219,16 @@ export function createHarness(name: string, env: Record<string, string> = {}, se
       const tag = `ANSWER-${nonce()}`;
       await h.host.deliver(session, { messageId: `say-${nonce()}`, text: `${text} Start your reply with ${tag}.`, behavior: "queue" });
       return until(
-          async () => (await h.host.readTranscript(session, { limit: 200 })).findLast((entry) => entry.role === "assistant" && entry.text.includes(tag))?.text,
-          `an answer to: ${text.slice(0, 60)}`,
-          timeoutMs,
+        async () => {
+          const entries = await h.host.readTranscript(session, { limit: 200 });
+          const at = entries.findLastIndex((entry) => entry.role === "assistant" && entry.text.includes(tag));
+          if (at < 0) return undefined;
+          // Câu trả lời còn đang được viết ra: chờ lượt kết thúc, hoặc có mục khác theo sau nó.
+          if (at === entries.length - 1 && (await h.host.getSession(session))?.status === "running") return undefined;
+          return entries[at]?.text;
+        },
+        `an answer to: ${text.slice(0, 60)}`,
+        timeoutMs,
       );
     },
 
