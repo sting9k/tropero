@@ -31,8 +31,9 @@ async function arrivesOnce(h: Harness, seat: HostSessionId, from: string, code: 
   await sleep(10_000);
   assert.equal((await h.mailFrom(seat, from)).filter((body) => body.includes(code)).length, 1, `${code} is read exactly once`);
 }
+// Pi phơi tool MCP qua tìm kiếm (codemode): model không thấy tên tool trong danh sách khai sẵn, nên lời dặn phải cho nó tìm.
 const sendUp = (code: string) =>
-  `If you have a tool named message_supervisor (its full name may carry a prefix, such as mcp__tropero__message_supervisor), call it once with message "${code}" and then reply WROTE-IT. If you have no such tool, call no tool and reply NO-SUCH-TOOL.`;
+  `Look for a tool named message_supervisor. It may be listed under a longer name, such as mcp__tropero__message_supervisor, or you may have to search for it or load it before you can call it. If you find it, call it once with message "${code}" and then reply WROTE-IT. If you looked and there is no such tool, reply NO-SUCH-TOOL.`;
 
 describe("supervising sessions, on a real Paseo daemon", { skip: skip || (supervisorProvider ? false : "needs a Claude provider for the supervising seats") || (daemonHome ? false : "set TROPERO_PASEO_HOME: one case deletes a session on the daemon"), timeout: 2_400_000 }, () => {
   const h = createHarness("seats");
