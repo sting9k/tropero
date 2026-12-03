@@ -258,6 +258,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           return send(200, { trees: orchestrator.trees({ closed: query.has("closed"), ...(root ? { root } : {}) }) });
         }
         if (req.method === "GET" && route === "intent") return send(200, { intent: await orchestrator.intentOf(query.get("session") ?? "") });
+        if (req.method === "GET" && route === "audit") return send(200, { audit: orchestrator.auditOf(query.get("subject") ?? "") });
         if (req.method === "GET" && route === "inbox") return send(200, { inbox: orchestrator.inbox() });
         if (req.method === "POST" && route === "renew") {
           const body = (await readBody(req)) as { session?: unknown; mode?: unknown; note?: unknown };

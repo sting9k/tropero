@@ -492,4 +492,15 @@ export const MIGRATIONS: readonly string[] = [
   -- Bản ghi lời còn được nhiệm vụ nào chưa hết hạn trỏ tới không.
   CREATE INDEX requests_by_intent ON requests(intent_id) WHERE expired_at IS NULL;
   `,
+  // 15: người giữ cũ của một ghế, cho chuỗi truy vết (D65).
+  `
+  -- Mỗi lần ghế đổi phiên host: phiên vừa thôi giữ ghế, là người giữ thứ mấy, và thôi lúc nào. Người đang giữ nằm ở sessions.
+  CREATE TABLE past_holders (
+    session_id      TEXT NOT NULL REFERENCES sessions(id),
+    generation      INTEGER NOT NULL,
+    host_session_id TEXT NOT NULL,
+    ended_at        INTEGER NOT NULL,
+    PRIMARY KEY (session_id, generation)
+  ) STRICT;
+  `,
 ];

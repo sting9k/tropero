@@ -338,6 +338,19 @@ export interface PruneReport {
   operations: number;
 }
 
+/** Một phiên host đã từng giữ một ghế (D65). `generation`: nó là người giữ thứ mấy. */
+export interface PastHolder {
+  generation: number;
+  hostSessionId: HostSessionId;
+  endedAt: number;
+}
+
+/** Biên nhận của một tin: lúc tropero thấy nó trong phiên nhận, và thấy bằng gì. */
+export interface Receipt {
+  confirmedAt: number;
+  evidence: string;
+}
+
 /** Số mục vừa bị bỏ phần thân vì hết hạn lưu (D64). */
 export interface ExpireReport {
   /** Nhiệm vụ: lời giao, thân báo cáo, thân của các câu hỏi và ghi chú của nó. */
@@ -733,9 +746,20 @@ export class Ledger {
           id,
           input.from,
         ) === 1;
-      if (renewed) this.run("DELETE FROM tokens WHERE session_id = ? AND hash IS NOT ?", id, input.keepTokenHash);
-      return renewed;
+      if (!renewed) return false;
+      this.run("DELETE FROM tokens WHERE session_id = ? AND hash IS NOT ?", id, input.keepTokenHash);
+      this.run("INSERT INTO past_holders (session_id, generation, host_session_id, ended_at) SELECT id, generation - 1, ?, ? FROM sessions WHERE id = ?", input.from, this.clock.now(), id);
+      return true;
     });
+  }
+
+  /** Các phiên host đã từng giữ một ghế, cũ trước. Lần đổi phiên trước bản 15 của sổ cái không có ở đây. */
+  pastHolders(id: SessionId): PastHolder[] {
+    return this.all("SELECT generation, host_session_id, ended_at FROM past_holders WHERE session_id = ? ORDER BY generation", id).map((row) => ({
+      generation: row.generation as number,
+      hostSessionId: row.host_session_id as HostSessionId,
+      endedAt: row.ended_at as number,
+    }));
   }
 
   /** Đặt lý do của lời khuyên đổi phiên cho một phiên gốc, hoặc gỡ lời khuyên (`null`). `false`: không có gì đổi. */
@@ -878,6 +902,11 @@ export class Ledger {
   /** Mọi tin gắn với một tham chiếu (ví dụ id của yêu cầu), cũ trước. */
   messagesByRef(refId: string): OutboxRow[] {
     return this.all(`SELECT ${OUTBOX_COLUMNS} FROM outbox WHERE ref_id = ? ORDER BY created_at, rowid`, refId).map(toOutbox);
+  }
+
+  receiptOf(id: MessageId): Receipt | null {
+    const row = this.get("SELECT confirmed_at, evidence FROM receipts WHERE message_id = ?", id);
+    return row ? { confirmedAt: row.confirmed_at as number, evidence: row.evidence as string } : null;
   }
 
   /** Tin chưa có biên nhận, cũ trước. */
@@ -1147,6 +1176,36 @@ export class Ledger {
         sessionId,
       ) !== undefined
     );
+  }
+
+  /** Mọi nhiệm vụ từng giao cho một phiên, cũ trước. */
+  requestsFor(targetId: SessionId): RequestRow[] {
+    return this.all(`SELECT ${REQUEST_COLUMNS} FROM requests WHERE target_id = ? ORDER BY created_at, rowid`, targetId).map(toRequest);
+  }
+
+  /** Nhiệm vụ mà một phiên đang mang tại thời điểm `at`: lần giao gần nhất không muộn hơn lúc đó. */
+  requestCurrentAt(targetId: SessionId, at: number): RequestRow | null {
+    const row = this.get(`SELECT ${REQUEST_COLUMNS} FROM requests WHERE target_id = ? AND created_at <= ? ORDER BY created_at DESC, rowid DESC LIMIT 1`, targetId, at);
+    return row ? toRequest(row) : null;
+  }
+
+  /** `limit` nhiệm vụ gần nhất một phiên đã giao, cũ trước. */
+  requestsOwnedBy(ownerId: SessionId, limit: number): RequestRow[] {
+    return this.all(`SELECT ${REQUEST_COLUMNS} FROM requests WHERE owner_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`, ownerId, limit).map(toRequest).reverse();
+  }
+
+  /** Mọi câu hỏi, ghi chú, cảnh báo và tin báo thuộc một nhiệm vụ, cũ trước. */
+  noticesOf(requestId: RequestId): NoticeRow[] {
+    return this.all(`SELECT ${NOTICE_COLUMNS} FROM notices WHERE request_id = ? ORDER BY created_at, rowid`, requestId).map(toNotice);
+  }
+
+  /** Những nhiệm vụ đã dùng một kết quả: được đính kèm lúc giao (`attachedTo`), hoặc mang nó lên chủ kèm báo cáo (`handedUpBy`). */
+  usesOfResult(resultId: string): { attachedTo: RequestId[]; handedUpBy: RequestId[] } {
+    const ids = (sql: string) => this.all(sql, resultId).map((row) => row.request_id as RequestId);
+    return {
+      attachedTo: ids("SELECT a.request_id FROM attachments a JOIN requests q ON q.id = a.request_id WHERE a.kind = 'result' AND a.target = ? ORDER BY q.created_at, q.rowid"),
+      handedUpBy: ids("SELECT h.request_id FROM handoffs h JOIN requests q ON q.id = h.request_id WHERE h.result_id = ? ORDER BY q.created_at, q.rowid"),
+    };
   }
 
   // --- Đính kèm và bằng chứng ---

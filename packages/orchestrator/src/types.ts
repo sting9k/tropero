@@ -1,8 +1,9 @@
 import type { Clock } from "@tropero/core";
 import type { Roster } from "@tropero/definitions";
 import type { HostAdapter } from "@tropero/host";
-import type { LeadMode, Ledger, SeatRole, SessionRole, TreeCounter } from "@tropero/ledger";
+import type { LeadMode, Ledger, NoticeKind, NoticeState, OutboxState, ResultStatus, SeatRole, SessionRole, TreeCounter } from "@tropero/ledger";
 import type { Outbox } from "@tropero/runtime";
+import type { CriterionView } from "./messages.ts";
 
 /** Các chế độ của Lead. */
 export const LEAD_MODES: readonly LeadMode[] = ["flexible", "orchestrate"];
@@ -321,6 +322,123 @@ export interface TreeView {
   total: { turns: number; tokens: number; cacheTokens: number };
   budget: TreeBudget;
   counters: Record<TreeCounter, number>;
+}
+
+/** Ghế đứng đầu một cây, trong chuỗi truy vết (D65). Mọi mốc thời gian của chuỗi là mili giây từ epoch. */
+export interface AuditSeat {
+  handle: string;
+  role: SeatRole;
+  mode: LeadMode | null;
+  provider: string;
+  cwd: string;
+  openedAt: number;
+  closedAt: number | null;
+  /** Các phiên host đã giữ ghế, cũ trước; mục cuối là người đang giữ, hoặc người giữ lúc ghế đóng. Thiếu số nào thì lần đổi đó có trước khi sổ cái ghi lại. */
+  holders: Array<{ generation: number; hostSessionId: string; endedAt: number | null }>;
+}
+
+/** Một bản ghi lời của người. `via`: lời gõ ở dòng lệnh, kèm việc nó được gõ để làm. */
+export interface AuditSaid {
+  ref: string;
+  to: string;
+  recordedAt: number;
+  expiredAt: number | null;
+  dropped: number;
+  messages: Array<{ text: string; via: string | null }>;
+}
+
+/** Một mục tới người nhận bằng cách nào và tới đâu rồi. `waiting`: chưa xếp vào tin nào. `dropped`: sẽ không bao giờ được gửi (người nhận đã đóng, hoặc mục đã bị huỷ trước). */
+export interface AuditDelivery {
+  how: "message" | "tool_call";
+  state: OutboxState | "waiting" | "dropped";
+  attempts: number;
+  confirmedAt: number | null;
+}
+
+/** Câu hỏi, ghi chú, cảnh báo hay tin báo thuộc một nhiệm vụ. `about`: agent mà mục này nói tới; `to`: phiên được báo. */
+export interface AuditNotice {
+  kind: NoticeKind;
+  at: number;
+  about: string;
+  to: string;
+  subject: string | null;
+  text: string;
+  state: NoticeState;
+  answer: string | null;
+  answeredBy: "owner" | "human" | null;
+  closedAt: number | null;
+  delivery: AuditDelivery;
+}
+
+/** Một nhiệm vụ đã dùng một kết quả. `ref`: kết quả của chính nhiệm vụ đó, nếu đã có. */
+export interface AuditUse {
+  agent: string;
+  title: string;
+  ref: string | null;
+}
+
+/** Một lần giao trong chuỗi: lời giao như chủ đã viết, thứ được gửi và hỏi trong lúc làm, và kết quả. */
+export interface AuditTask {
+  agent: string;
+  definition: string | null;
+  model: string;
+  owner: string;
+  title: string;
+  givenAt: number;
+  endedAt: number | null;
+  /** Phần thân (lời giao, báo cáo, câu hỏi, ghi chú) đã hết hạn lưu từ lúc này (D64); các trường chữ tương ứng là chuỗi rỗng. */
+  expiredAt: number | null;
+  task: string;
+  acceptance: string[];
+  constraints: string[];
+  lane: string[] | null;
+  /** Tham chiếu tới lời của người đi cùng lời giao, ví dụ `intent:3`. */
+  said: string | null;
+  /** Đường dẫn file hoặc tham chiếu kết quả. */
+  attachments: string[];
+  turns: number;
+  tokens: number;
+  cacheTokens: number;
+  /** Tin tropero gửi cho agent trong lúc làm: chỉ dẫn, lời đổi việc, câu trả lời, lời nhắc. Nội dung không in lại: nó chỉ được giữ vài ngày. */
+  messages: Array<{ kind: string; at: number; state: OutboxState; attempts: number; confirmedAt: number | null; error: string | null }>;
+  notices: AuditNotice[];
+  result: {
+    ref: string;
+    status: ResultStatus;
+    reason: string | null;
+    detail: string | null;
+    at: number;
+    criteria: CriterionView[] | null;
+    gaps: string | null;
+    report: string;
+    delivery: AuditDelivery;
+    /** Kết quả agent gửi kèm báo cáo này. */
+    carried: string[];
+    attachedTo: AuditUse[];
+    handedUpBy: AuditUse[];
+  } | null;
+}
+
+export interface AuditLine {
+  agent: string;
+  title: string;
+  givenAt: number;
+  status: ResultStatus | "open";
+  ref: string | null;
+}
+
+/**
+ * Chuỗi truy vết của một việc (D65). Chủ thể là một kết quả hay một agent: `chain` đi từ lần giao của ghế xuống tới việc đó,
+ * `earlier` là các lần giao trước của agent. Chủ thể là một ghế: `chain` rỗng, `given` là các việc nó đã giao, `mail` là thư gần đây.
+ */
+export interface AuditReport {
+  subject: string;
+  seat: AuditSeat | null;
+  said: AuditSaid | null;
+  chain: AuditTask[];
+  earlier: AuditLine[];
+  given: AuditLine[];
+  mail: Array<{ at: number; from: string; to: string; read: boolean; text: string }>;
 }
 
 /** Kết quả của `stopAgent`. */

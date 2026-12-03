@@ -36,6 +36,7 @@ import {
 } from "@tropero/ledger";
 import { OPERATION_LABEL, createTrackedSession, renewTrackedSession, type FlushReport, type Outbox } from "@tropero/runtime";
 import { TreeBudgets } from "./budget.ts";
+import { Audit } from "./audit.ts";
 import { Evidence, RESULT_REF, RESULT_REFS, endedCleanly } from "./evidence.ts";
 import { formatTokens, isRunning, label } from "./format.ts";
 import { describeAgents, describeDelegation, describeError, describeStop, stopFailures } from "./describe.ts";
@@ -94,6 +95,7 @@ import {
   MCP_SERVER_NAME,
   classifyFailure,
   type AgentView,
+  type AuditReport,
   type Delegation,
   type EndReason,
   type InboxItem,
@@ -219,6 +221,7 @@ export class Orchestrator implements ToolSurface {
   private readonly intents: Intents;
   private readonly supervision: Supervision;
   private readonly evidence: Evidence;
+  private readonly audit: Audit;
   private readonly budgets: TreeBudgets;
   private readonly roots: RootHealth;
   private readonly models: Models;
@@ -316,6 +319,7 @@ export class Orchestrator implements ToolSurface {
     });
     this.evidence = new Evidence({ ledger: this.ledger, limits: this.limits, modelChoices: this.modelChoices, oversees: (callerId, treeId) => this.supervision.oversees(callerId, treeId) });
     this.intents = new Intents({ host: this.host, ledger: this.ledger, limits: this.limits, transcriptLimit: this.transcriptLimit });
+    this.audit = new Audit({ ledger: this.ledger, evidence: this.evidence });
     this.supervision = new Supervision({
       host: this.host,
       ledger: this.ledger,
@@ -323,6 +327,7 @@ export class Orchestrator implements ToolSurface {
       limits: this.limits,
       views: this.views,
       evidence: this.evidence,
+      audit: this.audit,
       intents: this.intents,
       budgets: this.budgets,
       touch: (id) => this.touch(id),
@@ -2756,6 +2761,11 @@ export class Orchestrator implements ToolSurface {
    */
   private limitsFor(own: RequestRow | null, written: string[]): string[] {
     return [...new Set([...(own?.brief?.constraints ?? []), ...written])];
+  }
+
+  /** Chuỗi truy vết của một kết quả, một agent hoặc một ghế, dựng từ sổ cái (D65); xem `Audit.of`. */
+  auditOf(subject: string): AuditReport {
+    return this.audit.of(subject);
   }
 
   /** Lời của người như các agent trong cây chứa `handle` nhận nó; xem `Intents.ofTree`. */

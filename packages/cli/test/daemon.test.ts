@@ -302,6 +302,14 @@ describe("tropero daemon", () => {
       const said = await s.cli("intent", "generalist-1");
       assert.equal(said.out, "What the user said to lead-1, as tropero copies it into every assignment in that tree (intent:1):\n\n[[tokens:1500]] Keep the public API unchanged.");
 
+      // Chuỗi truy vết của việc đó, bản cho người và bản cho máy.
+      const audit = (await s.cli("audit", "generalist-1")).out;
+      assert.match(audit, /^Audit of generalist-1, from tropero's own records\. Times are UTC\.\n\n# The session the user spoke to\nlead-1: Lead in flexible mode on fake\/model, /);
+      assert.match(audit, /\n\n# Step 1: lead-1 gave generalist-1 the task "Rename the module"\n/);
+      const trace = JSON.parse((await s.cli("audit", "generalist-1", "--json")).out) as import("@tropero/orchestrator").AuditReport;
+      assert.deepEqual([trace.seat?.handle, trace.said?.ref, trace.chain.map((task) => [task.owner, task.agent, task.lane])], ["lead-1", "intent:1", [["lead-1", "generalist-1", ["src/core"]]]]);
+      assert.deepEqual([(await s.cli("audit", "nobody-9")).err.trim(), (await s.cli("audit")).code], ['error: No session is called "nobody-9".\nRun "tropero status" to see the sessions, or name a result, for example "result:scout-1#4".', 1]);
+
       const report = JSON.parse((await s.cli("status", "--json")).out) as StatusReport;
       const hostSessionId = report.sessions.find((session) => session.handle === "generalist-1")?.hostSessionId as string;
       const agent = await s.mcpFor(hostSessionId);

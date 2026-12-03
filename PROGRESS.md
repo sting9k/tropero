@@ -9,7 +9,7 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 ## Đang đứng ở đâu
 
 - **Đang làm:** G8. G7 đã đóng: khối trạng thái kèm số đo nằm ở mục G7 của ROADMAP.
-- **Bước kế tiếp:** G8 hạng mục 8 trở đi theo ROADMAP: (8) `tropero audit` (D65); (9) prompt Manager, Chief (bản đầu đã có trong `messages.ts`, bổ sung đoạn về thư và tool) và review câu chữ; (10) đo, ca chạy dài, Paseo thật, hai lượt review, khối trạng thái, README (lệnh `manager`, `chief`, `close`), commit, push. Bảy hạng mục đầu đã commit, chưa push. Việc còn treo của hạng mục 4, làm ở hạng mục 10: đo xem Claude và Pi có nạp lại danh sách tool giữa các lượt không, rồi chốt câu "can write back after: tropero renew" mà lệnh mở ghế giám sát in ra, và vế "(or to the user, if you do not have that tool)" trong lời dặn đi kèm thư.
+- **Bước kế tiếp:** G8 hạng mục 9 trở đi theo ROADMAP: (9) prompt Manager, Chief (bản đầu đã có trong `messages.ts`, bổ sung đoạn về thư và tool) và review câu chữ; (10) đo, ca chạy dài, Paseo thật, hai lượt review, khối trạng thái, README (lệnh `manager`, `chief`, `close`), commit, push. Tám hạng mục đầu đã commit, chưa push. Việc còn treo của hạng mục 4, làm ở hạng mục 10: đo xem Claude và Pi có nạp lại danh sách tool giữa các lượt không, rồi chốt câu "can write back after: tropero renew" mà lệnh mở ghế giám sát in ra, và vế "(or to the user, if you do not have that tool)" trong lời dặn đi kèm thư.
 - **G6 và G7 đã đóng**: khối trạng thái kèm số đo nằm ở mục tương ứng của ROADMAP.
 - **Daemon Paseo thử** (`.g0/home`, cổng 6790): bật khi chạy các bộ kiểm thật (`scratchpad/real/run.sh` trong phiên làm việc, hoặc lệnh ở mục 5 của ROADMAP); tắt khi không dùng.
 - **Chạy bộ kiểm thật trên đúng một commit**: dùng một `git worktree` riêng trỏ vào commit đó, để cây làm việc chính vẫn sửa được trong lúc bộ kiểm chạy.
@@ -128,7 +128,7 @@ Số hạng mục khớp với mục G8 của ROADMAP.
 | 5 | Tool giám sát: `list_staff`, `inspect_staff`, `read_staff_transcript`, `read_evidence` cho cây của cấp dưới; khung chống tiêm cho mọi transcript (D60) | Xong (`supervision.ts` giữ cả thư lẫn tool giám sát, `transcript.ts` giữ khung; `inspect_staff` có thêm tham số `agent` để đọc nguyên văn một lời giao; `supervision.test.ts`) |
 | 6 | Peer: `list_peers`, `message_peer`, khoá `peers.enabled` tắt mặc định (D61) | Xong (dùng chung `Supervision.send` và hàng rào của thư dọc; đổi khoá cần khởi động lại daemon) |
 | 7 | Hết hạn lưu: `retention.days`, `expired_at`, lời nói rõ khi đọc thứ đã hết hạn (D64) | Xong (sổ cái bản 14; `Ledger.expire` chạy cùng nhịp dọn hằng giờ, mỗi lượt nhiều nhất 500 mục mỗi loại; D64 được sửa trước khi viết mã: tên trong mã là *expired*, bằng chứng sống lâu bằng thứ dẫn chiếu tới nó, bản ghi lời cũ của ghế còn mở cũng hết hạn; `describeAge` in ngày khi từ 48 giờ) |
-| 8 | `tropero audit` (D65) | Chờ |
+| 8 | `tropero audit` (D65) | Xong (`audit.ts`: `Audit.of` dựng chuỗi, `renderAudit` in cho người, `--json` cho máy; sổ cái bản 15 thêm `past_holders`; `inspect_staff` đọc lời giao qua `Audit.task`; `audit.test.ts`) |
 | 9 | Prompt của Manager và Chief (dạng chỉ giám sát), đoạn về thư trong prompt của Lead, mô tả tool mới | Chờ |
 | 10 | Đo: bề mặt tool bốn vai; client có nạp lại danh sách tool không; đợt đo theo kịch bản trên Paseo thật | Chờ |
 | – | Chạy dài giả lập, Paseo thật, review độc lập (logic và câu chữ), khối trạng thái, commit, push | Chờ |

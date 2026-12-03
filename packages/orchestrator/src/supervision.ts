@@ -1,6 +1,7 @@
 import { TroperoError, isTroperoError, type Clock, type SessionId, type ToolDefinition } from "@tropero/core";
 import type { HostAdapter } from "@tropero/host";
 import type { Ledger, MailRow, SeatRole, SessionRow } from "@tropero/ledger";
+import type { Audit } from "./audit.ts";
 import type { TreeBudgets } from "./budget.ts";
 import type { Evidence } from "./evidence.ts";
 import { formatTokens, spent } from "./format.ts";
@@ -67,6 +68,7 @@ export interface SupervisionDeps {
   limits: OrchestratorLimits;
   views: Views;
   evidence: Evidence;
+  audit: Audit;
   intents: Intents;
   budgets: TreeBudgets;
   touch(id: SessionId): void;
@@ -363,25 +365,24 @@ export class Supervision {
     if (!agent || !request) {
       throw new TroperoError({ category: "target_not_found", operation, message: `${handle} has no agent called "${name}".`, nextAction: `Call inspect_staff with only "staff" to see the agents of ${handle}.` });
     }
-    const owner = this.nameOf(request.ownerId);
-    const result = this.ledger.resultForRequest(request.id);
+    // Cùng một cách đọc lời giao với `tropero audit` (D65): cấp trên và người thấy một thứ.
+    const task = this.deps.audit.task(request);
+    const result = task.result;
     const state = result ? `finished, status ${result.status}` : agent.closedAt !== null ? "closed without a result" : this.ledger.openQuestion(agent.id) ? "paused, waiting for an answer from its owner" : "at work";
     const list = (title: string, items: string[], id: (index: number) => string) => (items.length > 0 ? [`${title}:`, ...items.map((item, index) => `- ${id(index)}${quoteAgentText(item)}`)] : []);
     const lines = [
-      `${name} (${agent.definition ?? "agent"} on ${agent.provider}), an agent in the tree of ${handle}. Task "${quoteAgentText(request.title ?? "")}", given by ${owner} ${describeAge(this.clock.now() - request.taskAt)} ago: ${state}.`,
+      `${name} (${task.definition ?? "agent"} on ${task.model}), an agent in the tree of ${handle}. Task "${quoteAgentText(task.title)}", given by ${task.owner} ${describeAge(this.clock.now() - task.givenAt)} ago: ${state}.`,
       "",
-      `# The task, as ${owner} wrote it`,
+      `# The task, as ${task.owner} wrote it`,
       "<agent-task>",
-      request.expiredAt === null ? quoteAgentText(truncateMiddle(request.body.trim(), this.limits.resultMaxChars)) : `[The text of this task ${expiredOn(request.expiredAt)}.]`,
+      task.expiredAt === null ? quoteAgentText(truncateMiddle(task.task.trim(), this.limits.resultMaxChars)) : `[The text of this task ${expiredOn(task.expiredAt)}.]`,
       "</agent-task>",
-      ...list("Acceptance", request.brief?.acceptance ?? [], (index) => `${criterionId(index)}: `),
-      ...list("Constraints", request.brief?.constraints ?? [], () => ""),
-      ...(request.brief?.writes ? [`Lane: ${describeLane(request.brief.writes)}.`] : []),
-      request.intentId !== null
-        ? `The user's messages that went with it: intent:${request.intentId}. Read them with read_evidence.`
-        : "No message of the user went with this task.",
+      ...list("Acceptance", task.acceptance, (index) => `${criterionId(index)}: `),
+      ...list("Constraints", task.constraints, () => ""),
+      ...(task.lane ? [`Lane: ${describeLane(task.lane)}.`] : []),
+      task.said !== null ? `The user's messages that went with it: ${task.said}. Read them with read_evidence.` : "No message of the user went with this task.",
     ];
-    if (result) lines.push("", `# Its result\n${this.deps.evidence.refOf(result)}, status ${result.status}. It is the agent's own account. Read it with read_evidence.`);
+    if (result) lines.push("", `# Its result\n${result.ref}, status ${result.status}. It is the agent's own account. Read it with read_evidence.`);
     return lines.join("\n");
   }
 

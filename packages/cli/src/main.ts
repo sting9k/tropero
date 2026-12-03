@@ -22,6 +22,7 @@ Commands:
   status [--json]                      Show the daemon and every tree of agents: who is doing what, for how long, at what cost
   stats [<session>] [--json]           Show what each tree used (turns, tokens), agents that have finished included
   intent <session>                     Print the user's words as the agents in that session's tree receive them
+  audit <session|result-ref> [--json]  Trace one piece of work through tropero's records: your words, each hand it passed through, its result
   call <session> <tool> [json]         Call one of a session's tools in its place, for example to delegate or steer; the session is told
   renew <lead|manager|chief> [--mode <flexible|orchestrate>] [--no-note]
                                        Move a Lead, a Manager or a Chief to a fresh session that starts from tropero's records; its agents keep working
@@ -441,6 +442,17 @@ async function stats(args: Parsed, io: CliIo): Promise<number> {
   return 0;
 }
 
+/** `tropero audit result:scout-1#4`: đường đi của một việc, từ lời của người tới kết quả, theo sổ cái (D65). */
+async function audit(args: Parsed, io: CliIo): Promise<number> {
+  const { controlRequest } = await import("./daemon.ts");
+  const subject = args.positional[1];
+  if (!subject) throw new Error("audit needs a session or a result, for example: tropero audit result:scout-1#4");
+  const { audit: report } = await controlRequest<{ audit: import("@tropero/orchestrator").AuditReport }>(troperoHome(), "GET", `audit?subject=${encodeURIComponent(subject)}`);
+  if (args.flags.has("json")) io.out(JSON.stringify(report, null, 2));
+  else io.out((await import("@tropero/orchestrator")).renderAudit(report));
+  return 0;
+}
+
 /** `tropero intent lead-1`: lời của người, đúng như agent trong cây nhận. */
 async function intent(args: Parsed, io: CliIo): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
@@ -652,6 +664,8 @@ export function run(argv: string[], io: CliIo): number | Promise<number> {
         return stop(args, io).catch(fail);
       case "intent":
         return intent(args, io).catch(fail);
+      case "audit":
+        return audit(args, io).catch(fail);
       case "config":
         return config(args, io).catch(fail);
       case "definitions":
