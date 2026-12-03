@@ -388,6 +388,20 @@ describe("tropero halt, typed by the user", () => {
     await quiesce(w);
   });
 
+  it("cancels the turn in which the session it leaves was to write a hand-over note, when the user halted that session just as the note was asked for", async () => {
+    const f = await floor();
+    const { w } = f;
+    const asking = hold(w, "getSession");
+    const renewing = w.orchestrator.renewSeat({ session: "lead-2" });
+    await until(asking.reached, "the renewal to be about to ask for the note");
+    await w.orchestrator.haltSeats({ session: "lead-2" });
+    asking.release();
+    assert.equal(await failure(renewing), 'lead-2 is halted.\nResume it first with "tropero resume lead-2", then renew it.');
+    const transcript = await w.host.readTranscript(f.other.hostSessionId, { limit: 50 });
+    assert.deepEqual([transcript.at(-1)?.role, /hand-?over|handoff|note/i.test(transcript.at(-1)?.text ?? ""), (await w.host.getSession(f.other.hostSessionId))?.status], ["user", true, "idle"]);
+    await quiesce(w);
+  });
+
   it("does not move a session to a new host session when the user halted it while that host session was being created: the renewal is refused and the session stays where it was", async () => {
     const f = await floor();
     const { w } = f;
@@ -682,13 +696,13 @@ describe("work a Manager gave, when the user halts sessions", () => {
     await quiesce(s.w);
   });
 
-  it("does not open a Lead under a Manager that was halted while the worktree was being set up: the work is recorded as never started, and the Manager reads why once it runs again", async () => {
-    const marker = path.join(project(), "go");
-    const s = await shop({ declare: { worktree: { setup: `while [ ! -f ${marker} ]; do sleep 0.1; done` } } });
+  it("stops the project's setup command that was running for a Manager's work when that Manager is halted, and opens no Lead: the work is recorded as never started, and the Manager reads why once it runs again", async () => {
+    // Lệnh setup này báo là nó đã chạy rồi không bao giờ tự xong: chỉ lệnh dừng mới kết thúc được nó trước hạn của chính nó.
+    const started = path.join(project(), "started");
+    const s = await shop({ declare: { worktree: { setup: `touch ${started}; while true; do sleep 0.1; done` } } });
     await s.w.ok(s.manager, "delegate_work", WORK);
-    await until(() => s.branches().length === 1, "the worktree to be created");
+    await until(() => existsSync(started), "the setup command to be running");
     await s.w.orchestrator.haltSeats({ session: "manager-1" });
-    writeFileSync(marker, "");
     await until(() => s.stateOf("lead-2") === "failed", "the work to be recorded as never started");
     await quiesce(s.w);
     assert.equal(s.w.ledger.findSessionByHandle("lead-2"), null);

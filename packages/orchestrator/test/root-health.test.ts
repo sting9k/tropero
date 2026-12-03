@@ -139,6 +139,27 @@ describe("a session whose first turn the agent host cuts short, while it was rea
     assert.deepEqual([(await briefs()).length, manager().attention, w.orchestrator.inbox().filter((item) => item.kind === "renew")], [2, null, []]);
   });
 
+  it("is given those words again also when the host cut that turn short before it had answered the call that opened the session", async () => {
+    const w = await world({}, { ...TOOLS, trusted: () => true, work: { dir: project() } });
+    const chief = await w.orchestrator.openSeat({ role: "chief", provider: "fake/chief", cwd: project() });
+    await w.say("Make the login retry three times.", chief);
+    // Host báo lượt mở hỏng trước khi lời gọi tạo phiên trả về: sự kiện tới trước dòng phiên trong sổ cái.
+    const create = w.host.createSession.bind(w.host);
+    w.host.createSession = async (spec) => {
+      w.host.createSession = create;
+      const session = await create(spec);
+      w.host.simulateCrash(session.id, "API Error: 401 Unauthorized");
+      return session;
+    };
+    await w.ok(chief, "start_coordinator", { role: "manager", directory: repo(), part: "The login retry is yours. [[sleep:400]]" });
+    const manager = () => w.ledger.findSessionByHandle("manager-1") as SessionRow;
+    const briefs = async () => (await w.inboxOf(manager())).filter((text) => text.includes("opened you for something the user asked it for"));
+    await until(async () => (await briefs()).length === 2, "the opening words to be delivered again");
+    assert.match((await briefs())[1] as string, /^\[tropero\] Automated system notice\. The agent host cut short the turn in which you were reading the message below \(API Error: 401 Unauthorized\), so tropero is delivering it again, once\./);
+    await w.host.waitForTurn(manager().hostSessionId, 2_000);
+    await quiesce(w);
+  });
+
   it("is put before the user when the turn that reads them again is cut short too", async () => {
     const { w, briefs } = await opened("The login retry is yours. [[fail:API Error: 529 Overloaded]]");
     await until(() => w.orchestrator.inbox().some((item) => item.kind === "renew"), "the user to be told");

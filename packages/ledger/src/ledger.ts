@@ -1762,16 +1762,12 @@ export class Ledger {
   }
 
   /**
-   * Ghi tên các tool vừa trả cho một lần `tools/list` mang token này (D66). Chỉ ghi khi danh sách đổi, và chỉ cho ghế:
-   * agent hỏi một lần rồi thôi, và không ai cần biết nó đã thấy gì.
+   * Ghi tên các tool vừa trả cho một lần `tools/list` mang token này (D66). Chỉ ghi khi danh sách đổi. Ghi theo token, không
+   * theo dòng phiên: client của một phiên hỏi ngay khi tiến trình của nó chạy, có khi trước cả lúc phiên được ghi vào sổ cái.
    */
   noteListed(token: string, names: string[]): void {
     const listed = JSON.stringify(names);
-    this.run(
-      "UPDATE tokens SET listed = ?1 WHERE hash = ?2 AND revoked_at IS NULL AND listed IS NOT ?1 AND session_id IN (SELECT id FROM sessions WHERE role <> 'agent')",
-      listed,
-      hashToken(token),
-    );
+    this.run("UPDATE tokens SET listed = ?1 WHERE hash = ?2 AND revoked_at IS NULL AND listed IS NOT ?1", listed, hashToken(token));
   }
 
   /**

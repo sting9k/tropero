@@ -80,9 +80,9 @@ export class Requests {
   /**
    * Một phiên xin người duyệt một việc. `subject`: dạng chuẩn của mọi tham số, nên xin lại y hệt là cùng một mục. `build` dựng
    * nội dung của mục, và chỉ chạy khi lời xin được nhận: thứ nó hỏi (một máy chủ, chẳng hạn) không bị hỏi cho một lời xin bị từ chối.
-   * Trả về câu trả lời của tool.
+   * Nó nhận tín hiệu bật khi tiến trình tắt, để lệnh đang chạy dở dừng và dọn thứ nó tạo. Trả về câu trả lời của tool.
    */
-  async ask<P>(caller: SessionRow, spec: { kind: string; tool: string; subject: string }, build: () => Promise<{ project: string | null; body: string; payload: P }>): Promise<string> {
+  async ask<P>(caller: SessionRow, spec: { kind: string; tool: string; subject: string }, build: (signal: AbortSignal) => Promise<{ project: string | null; body: string; payload: P }>): Promise<string> {
     const { ledger, clock, limits, intents } = this.deps;
     const store = ledger.work;
     const refuse = (message: string, nextAction: string) => new TroperoError({ category: "invalid_request", operation: `tool.${spec.tool}`, message, nextAction });
@@ -123,7 +123,7 @@ export class Requests {
       }
     };
     admit();
-    const built = await build();
+    const built = await build(this.closing.signal);
     // Xét lại sau lần chờ: hai lời xin cùng lúc không cùng lọt qua.
     admit();
     const approval = this.deps.approvals.put({

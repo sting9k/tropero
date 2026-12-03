@@ -33,7 +33,8 @@ export interface IsolationDeps {
   /** Khai báo của người cho một worktree, đọc ở đầu nhánh đích của người chứ không ở nhánh của chủ agent (D74); `null`: nhánh đó không còn. */
   declaredFor(worktree: WorktreeRow): Promise<Declared | null>;
   /** Gỡ một worktree vừa tạo mà không dùng tới, theo đường gỡ thường. */
-  discard(worktree: WorktreeRow): Promise<void>;
+  /** Gỡ ở nền một worktree chưa ai dùng; không chờ, và không ném lỗi. */
+  discard(worktree: WorktreeRow): void;
 }
 
 /**
@@ -74,7 +75,7 @@ export class Isolation {
 
   /**
    * Tạo worktree cho một agent sắp mở: mọc từ commit chủ đang đứng, trên nhánh `tropero/<tên agent>`. Ném `invalid_request`
-   * khi không tạo được; khi đó không thư mục, nhánh hay dòng sổ cái nào còn lại. `at`: commit đã đọc sẵn, để các ứng viên của
+   * khi không tạo được; thư mục, nhánh và dòng sổ cái đã tạo dở được gỡ ở nền. `at`: commit đã đọc sẵn, để các ứng viên của
    * một nhóm mọc từ cùng một chỗ dù chủ có commit thêm giữa chừng (D91).
    */
   async create(owner: SessionRow, handle: string, operation: string, at: string | null = null): Promise<Place> {
@@ -99,7 +100,7 @@ export class Isolation {
       const mine = await treeState(facts.toplevel);
       return { worktree, cwd, setup: declared?.ok ? declared.declaration.worktree.setup : null, ownerDirty: mine.modified.length + mine.conflicted.length + mine.untracked.length };
     } catch (error) {
-      await this.drop(worktree);
+      this.drop(worktree);
       throw isTroperoError(error) ? error : refuse(`tropero could not create a worktree for the agent: ${messageOf(error)}.`, without);
     }
   }
@@ -110,17 +111,18 @@ export class Isolation {
   }
 
   /** Việc mở agent đã xong, thành hay hỏng. Hỏng thì worktree vừa tạo được gỡ: chưa ai làm gì trong đó. */
-  async opened(place: Place, session: SessionRow | null): Promise<void> {
-    if (session === null) return this.drop(place.worktree);
-    this.creating.delete(place.worktree.id);
+  opened(place: Place, session: SessionRow | null): void {
+    if (session === null) this.drop(place.worktree);
+    else this.creating.delete(place.worktree.id);
   }
 
-  private async drop(worktree: WorktreeRow): Promise<void> {
-    try {
-      await this.deps.discard(worktree);
-    } finally {
-      this.creating.delete(worktree.id);
-    }
+  /**
+   * Gỡ ở nền, tới lượt nó trong hàng gỡ của repo. Người gọi không chờ: lần gỡ xếp trước nó có thể mất hàng phút, và lời gọi
+   * `delegate_agent` đã hỏng, cùng lệnh dừng đang chờ nó, không có gì để chờ ở đó.
+   */
+  private drop(worktree: WorktreeRow): void {
+    this.creating.delete(worktree.id);
+    this.deps.discard(worktree);
   }
 
   /** Worktree riêng mà một agent đang làm việc trong đó; `null`: agent dùng chung thư mục với chủ, hoặc worktree đã bị gỡ. */

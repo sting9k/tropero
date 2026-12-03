@@ -278,7 +278,7 @@ export async function nest(w: World, owner: SessionRow, handle: string, prompt: 
  * Giữ lời gọi kế tiếp tới một phép của host cho tới `release()`; `reached()`: lời gọi đó đã tới host. Các lời gọi sau đi thẳng.
  * Để dựng đúng thứ tự "một việc đang chờ host thì một việc khác xảy ra".
  */
-export function hold<K extends "createSession" | "listModels" | "readTranscript">(w: World, method: K) {
+export function hold<K extends "createSession" | "listModels" | "readTranscript" | "getSession">(w: World, method: K) {
   const real = w.host[method] as (...args: unknown[]) => Promise<unknown>;
   let reached = false;
   let release!: () => void;

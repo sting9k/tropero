@@ -14,6 +14,34 @@ export const RENEW_SESSION = "renew_session";
 const inFlight = new Set<OperationId>();
 export const isInFlight = (id: OperationId): boolean => inFlight.has(id);
 
+/**
+ * Phiên đang được tạo trên một host, và lượt hỏng của những phiên host mà sổ cái chưa biết trong quãng đó. Host báo lượt mở hỏng
+ * (hết quota, mất đăng nhập) có khi trước cả lúc lời gọi tạo phiên trả về: sự kiện tới trước dòng phiên, và không được phát lại.
+ * Dòng phiên ghi xong thì nhận cờ của lượt hỏng đó. Không phiên nào còn đang tạo thì bảng trống.
+ */
+interface Arrivals {
+  pending: number;
+  failed: Map<HostSessionId, string>;
+}
+const arrivals = new WeakMap<HostAdapter, Arrivals>();
+function arriving(host: HostAdapter): { landed(ledger: Ledger, row: SessionId, hostSession: HostSessionId): void; done(): void } {
+  const now = arrivals.get(host) ?? { pending: 0, failed: new Map<HostSessionId, string>() };
+  arrivals.set(host, now);
+  now.pending++;
+  return {
+    /** Chạy trong giao dịch ghi phiên. */
+    landed: (ledger, row, hostSession) => {
+      const error = now.failed.get(hostSession);
+      if (error === undefined) return;
+      ledger.setTurnState(row, "idle");
+      ledger.flagAttention(row, "turn_failed", error);
+    },
+    done: () => {
+      if (--now.pending === 0) now.failed.clear();
+    },
+  };
+}
+
 export interface TrackedSessionMeta {
   role: SessionRole;
   kind?: SessionKind;
@@ -76,6 +104,7 @@ export async function createTrackedSession(
   };
   const operation = ledger.beginOperation(CREATE_SESSION, intent);
   inFlight.add(operation.id);
+  const arrival = arriving(host);
   try {
     const rollBack = (error: unknown) => {
       ledger.transaction(() => {
@@ -94,6 +123,7 @@ export async function createTrackedSession(
       return ledger.transaction(() => {
         const row = insertFromIntent(ledger, intent, hostSession.id);
         ledger.recordObservation(row.id, hostSession.status);
+        arrival.landed(ledger, row.id, hostSession.id);
         meta.onCommit?.(row, hostSession);
         ledger.settleOperation(operation.id, "committed", row.id);
         return ledger.getSession(row.id) as SessionRow;
@@ -120,6 +150,7 @@ export async function createTrackedSession(
     }
   } finally {
     inFlight.delete(operation.id);
+    arrival.done();
   }
 }
 
@@ -164,6 +195,7 @@ export async function renewTrackedSession(
   const intent: RenewSessionIntent = { host: row.host, sessionId: row.id, from: row.hostSessionId, mode: meta.mode, definitionHash: meta.definitionHash, tokenHash: meta.tokenHash };
   const operation = ledger.beginOperation(RENEW_SESSION, intent);
   inFlight.add(operation.id);
+  const arrival = arriving(host);
   try {
     let hostSession;
     try {
@@ -179,6 +211,7 @@ export async function renewTrackedSession(
       const done = ledger.renewSession(row.id, { from: intent.from, to: hostSession.id, mode: intent.mode, definitionHash: intent.definitionHash, keepTokenHash: intent.tokenHash });
       if (done) {
         ledger.recordObservation(row.id, hostSession.status);
+        arrival.landed(ledger, row.id, hostSession.id);
         meta.onMove?.(hostSession);
       }
       return done;
@@ -195,6 +228,7 @@ export async function renewTrackedSession(
     return ledger.getSession(row.id) as SessionRow;
   } finally {
     inFlight.delete(operation.id);
+    arrival.done();
   }
 }
 
@@ -259,8 +293,13 @@ export function attachTracker(host: HostAdapter, ledger: Ledger): () => void {
       });
     } else if (event.type === "turn_ended") {
       const row = ledger.findSessionByHost(hostName, event.sessionId);
-      if (!row || row.closedAt !== null) return;
       const outcome = event.outcome;
+      if (!row) {
+        const arrival = arrivals.get(host);
+        if (outcome.kind === "failed" && arrival && arrival.pending > 0) arrival.failed.set(event.sessionId, outcome.error);
+        return;
+      }
+      if (row.closedAt !== null) return;
       ledger.transaction(() => {
         ledger.setTurnState(row.id, "idle");
         // Pi báo `failed` khi daemon khởi động lại.

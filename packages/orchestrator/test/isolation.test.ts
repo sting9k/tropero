@@ -96,6 +96,8 @@ describe("an agent given a worktree of its own", () => {
     };
     const failed = await s.w.tool(s.lead, "delegate_agent", { agent_type: "implementer", title: "Retry", task: reply("OK"), acceptance: [DONE], ...ISOLATED });
     assert.equal(failed.isError, true);
+    // Worktree vừa tạo được gỡ ở nền: lời gọi đã hỏng không chờ nó.
+    await s.w.orchestrator.settled();
     assert.deepEqual([s.branches(), sh(s.dir, "worktree", "list").split("\n").length, s.w.ledger.work.standingWorktrees()], [[], 1, []]);
 
     // Lần này host không bao giờ trả lời, và tropero bị dừng giữa chừng: lần chạy sau dọn worktree không có phiên nào.
@@ -113,6 +115,32 @@ describe("an agent given a worktree of its own", () => {
 });
 
 describe("the result of an agent that worked in a worktree of its own", () => {
+  it("when it cannot be opened, does not keep its owner waiting for another worktree of that repository that is still being removed", async () => {
+    const s = await bench();
+    const earlier = await s.isolated("Retry");
+    commit(earlier.cwd, "src/retry.ts", "export const retries = 3;\n");
+    await s.w.report(earlier, "Done.");
+    await until(() => s.w.ledger.getSession(earlier.id)?.closedAt !== null, "the earlier agent to be closed", 3 * TURN_MS);
+    sh(s.dir, "merge", "-q", "--ff-only", "tropero/implementer-1");
+    // Lệnh gỡ worktree của agent trước kéo dài một giây.
+    const shim = gitShim(`case "$*" in *"worktree remove"*) mkdir "$SHIM/removing"; sleep 1; "$REAL" "$@"; code=$?; rmdir "$SHIM/removing"; exit $code;; esac`);
+    try {
+      s.w.advance(2 * MINUTE);
+      void s.w.orchestrator.pump();
+      await until(() => existsSync(path.join(shim.dir, "removing")), "the earlier worktree to be on its way out");
+      s.w.host.createSession = async () => {
+        throw new Error("the host is out of memory");
+      };
+      const failed = await s.w.tool(s.lead, "delegate_agent", { agent_type: "implementer", title: "Log", task: reply("OK"), acceptance: [DONE], ...ISOLATED });
+      assert.deepEqual([failed.isError, existsSync(path.join(shim.dir, "removing"))], [true, true]);
+      await s.w.orchestrator.settled();
+      assert.deepEqual([s.branches(), sh(s.dir, "worktree", "list").split("\n").length, s.w.ledger.work.standingWorktrees()], [[], 1, []]);
+    } finally {
+      shim.restore();
+    }
+    await quiesce(s.w);
+  });
+
   it("carries what tropero read on its branch: its commits, the files they change, and those outside its lane, also when a file was moved into the lane", async () => {
     const s = await bench();
     const agent = await s.isolated("Retry", { writes: ["src"] });
@@ -258,6 +286,37 @@ describe("the worktree of an agent that has finished", () => {
 
     await s.w.orchestrator.decide({ id: 1, approve: true, confirm: "tropero/implementer-2" });
     assert.deepEqual([existsSync(dirty.cwd), s.w.orchestrator.inbox(), s.w.ledger.work.standingWorktrees()], [false, [], []]);
+    await quiesce(s.w);
+  });
+
+  it("is removed, once the user approves, only after the removal of another worktree of that repository has ended", async () => {
+    const s = await bench();
+    const other = await s.w.orchestrator.openSeat({ role: "lead", provider: "fake/model", cwd: s.dir });
+    const dirty = await s.isolated("Log");
+    writeFileSync(path.join(dirty.cwd, "notes.txt"), "what I found\n");
+    await s.w.report(dirty, "I could not finish.", "not_done");
+    await until(() => s.w.ledger.getSession(dirty.id)?.closedAt !== null, "the first agent to be closed", 3 * TURN_MS);
+    await s.w.orchestrator.closeSeat({ session: "lead-2" });
+    await s.sweep();
+    assert.deepEqual(s.w.orchestrator.inbox().map((item) => item.next), [["tropero approve 1 tropero/implementer-1", "tropero deny 1"]]);
+
+    // Lead thứ hai của cùng repo có một agent đã xong và đã gộp: vòng quét gỡ worktree của nó, mỗi lệnh gỡ kéo dài một giây.
+    const merged = await s.w.delegate("implementer", "Retry", busy("OK", TURN_MS), ISOLATED, other);
+    commit(merged.cwd, "src/retry.ts", "export const retries = 3;\n");
+    await s.w.report(merged, "Done.");
+    await until(() => s.w.ledger.getSession(merged.id)?.closedAt !== null, "the second agent to be closed", 3 * TURN_MS);
+    sh(s.dir, "merge", "-q", "--ff-only", "tropero/implementer-2");
+    const shim = gitShim(`case "$*" in *"worktree remove"*) mkdir "$SHIM/removing" 2>/dev/null || touch "$SHIM/overlap"; sleep 1; "$REAL" "$@"; code=$?; rmdir "$SHIM/removing" 2>/dev/null; exit $code;; esac`);
+    try {
+      s.w.advance(2 * MINUTE);
+      void s.w.orchestrator.pump();
+      await until(() => existsSync(path.join(shim.dir, "removing")), "the second worktree to be on its way out");
+      await s.w.orchestrator.decide({ id: 1, approve: true, confirm: "tropero/implementer-1" });
+      await s.w.orchestrator.settled();
+      assert.deepEqual([existsSync(path.join(shim.dir, "overlap")), existsSync(dirty.cwd), existsSync(merged.cwd), s.w.ledger.work.standingWorktrees()], [false, false, false, []]);
+    } finally {
+      shim.restore();
+    }
     await quiesce(s.w);
   });
 

@@ -344,12 +344,14 @@ async function prepare(args: Parsed, io: CliIo): Promise<number> {
   const home = troperoHome();
   const store = new TrustStore(home);
   const trusts = (directory: string) => store.isTrusted(keyOf(locateProject(directory)));
-  const plan = await planPreparation({ directory: path.resolve(target), clone: clone ?? null }, { operation: "cli.prepare", home, trusts, byUser: true });
-  // Git chạy trong nhóm tiến trình riêng: Ctrl-C phải tự dừng nó, và thư mục tạm được dọn.
+  // Git chạy trong nhóm tiến trình riêng: Ctrl-C phải tự dừng nó, và thư mục tạm được dọn. Lệnh hỏi máy chủ Git ngay từ bước xét.
   const stop = new AbortController();
   const interrupt = () => stop.abort();
   process.once("SIGINT", interrupt);
-  const prepared = await prepareRepository(plan.payload, { signal: stop.signal, distrust: (project) => store.untrust(project) }).finally(() => process.off("SIGINT", interrupt));
+  const list = { has: (project: string) => store.isTrusted(project), add: (project: string) => store.trust(project), remove: (project: string) => store.untrust(project) };
+  const prepared = await planPreparation({ directory: path.resolve(target), clone: clone ?? null }, { operation: "cli.prepare", home, trusts, byUser: true, signal: stop.signal })
+    .then((plan) => prepareRepository(plan.payload, { signal: stop.signal, trust: list }))
+    .finally(() => process.off("SIGINT", interrupt));
   if (!prepared.ok) {
     io.err(prepared.why);
     return 1;

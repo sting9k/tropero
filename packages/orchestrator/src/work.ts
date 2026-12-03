@@ -125,6 +125,8 @@ export class Work {
   private readonly options: WorkOptions | null;
   /** Phân công đang được chuẩn bị trong tiến trình này. Mất khi khởi động lại: `recover` dọn phần dở. */
   private readonly preparing = new Map<number, Promise<void>>();
+  /** Lệnh `setup` đang chạy cho một phân công, kèm ghế đã giao nó: lệnh dừng của người cắt lệnh đó (D102). */
+  private readonly settingUp = new Map<number, { giver: SessionId; cut: AbortController }>();
   /** Worktree chưa gỡ được: lúc sớm nhất được thử lại, và lý do của lần gần nhất. */
   private readonly retries = new Map<number, { at: number; why: string }>();
   /** Bật khi tiến trình tắt: lệnh `setup` đang chạy bị dừng, và phân công dở dang để lại cho lần khởi động sau dọn. */
@@ -193,7 +195,7 @@ export class Work {
       root: (project) => this.root(project),
       freeName: (project, root, wanted) => this.freeName(project, root, wanted),
       declaredFor: (worktree) => this.declaredFor(worktree),
-      discard: async (worktree) => void (await this.settle(worktree, null)),
+      discard: (worktree) => void this.settle(worktree, null).catch(deps.onError),
     });
     this.contests = new Contests({
       ledger: deps.ledger,
@@ -250,23 +252,25 @@ export class Work {
     const set = new Set(seats);
     this.submissions.release(set);
     this.contests.release(set);
+    // Việc của một ghế đã đóng vẫn được dựng tiếp; chỉ ghế bị dừng mới không được có gì chạy cho nó.
+    for (const { giver, cut } of this.settingUp.values()) if (set.has(giver) && this.ledger.getSession(giver)?.haltedAt != null) cut.abort();
   }
 
   /** Số mục trong các bảng trong bộ nhớ, cho số đo nội bộ. */
   get counts(): Record<string, number> {
     const { queues, holds } = this.submissions.counts;
-    return { preparingWork: this.preparing.size, settlingWorktrees: this.settling.size, removalQueues: this.removals.size, worktreeRetries: this.retries.size, submissionQueues: queues, submissionHolds: holds, gateLines: this.gates.waiting, ...this.contests.counts, ...this.reports.counts };
+    return { preparingWork: this.preparing.size, setupCommands: this.settingUp.size, settlingWorktrees: this.settling.size, removalQueues: this.removals.size, worktreeRetries: this.retries.size, submissionQueues: queues, submissionHolds: holds, gateLines: this.gates.waiting, ...this.contests.counts, ...this.reports.counts };
   }
 
   /** Còn việc đang chạy ở nền: một phân công đang được chuẩn bị, một lần nộp đang được xét hay đưa vào nhánh đích, hoặc một nhóm ứng viên đang được xét. */
   get busy(): boolean {
-    return this.preparing.size > 0 || this.sweeping.size > 0 || this.submissions.busy || this.contests.busy;
+    return this.preparing.size > 0 || this.sweeping.size > 0 || this.settling.size > 0 || this.submissions.busy || this.contests.busy;
   }
 
   /** Chờ mọi việc đang chạy ở nền xong hoặc hỏng hẳn. */
   async settled(): Promise<void> {
     while (this.busy) {
-      await Promise.all([...this.preparing.values(), ...this.sweeping.values()]);
+      await Promise.all([...this.preparing.values(), ...this.sweeping.values(), ...[...this.settling.values()].map((run) => run.catch(() => undefined))]);
       await this.submissions.settled();
       await this.contests.settled();
     }
@@ -392,11 +396,22 @@ export class Work {
       if (!existsSync(assignment.cwd)) {
         throw new Error(`the directory ${path.relative(worktree.path, assignment.cwd)} does not exist on ${shortRef(worktree.target ?? worktree.base)} at ${worktree.base.slice(0, 10)}: commit it first`);
       }
+      // Manager đã giao việc này bị người dừng trong lúc worktree được dựng (D102): không ghế nào mở ra dưới một ghế đang bị dừng.
+      const unlessHalted = () => {
+        const giver = this.ledger.getSession(assignment.delegatedBy);
+        if (giver && giver.closedAt === null && giver.haltedAt !== null) throw new Error(`the user halted ${giver.handle ?? giver.id} before ${assignment.handle} was opened. Give the work again if it is still wanted`);
+      };
       const setup = declaration.worktree.setup;
       if (setup !== null) {
         const logPath = path.join(dir, "logs", "setup", `${worktree.name}.log`);
-        const outcome = await runCommand({ command: setup, cwd: worktree.path, timeoutMs: declaration.worktree.setupTimeoutSeconds * 1_000, logPath, signal: stopping });
+        const cut = new AbortController();
+        this.settingUp.set(id, { giver: assignment.delegatedBy, cut });
+        const outcome = await runCommand({ command: setup, cwd: worktree.path, timeoutMs: declaration.worktree.setupTimeoutSeconds * 1_000, logPath, signal: AbortSignal.any([stopping, cut.signal]) }).finally(() =>
+          this.settingUp.delete(id),
+        );
         if (stopping.aborted) return;
+        // Lệnh bị cắt vì người dừng ghế đã giao việc: nói đúng lý do đó, không phải "lệnh setup hỏng".
+        if (cut.signal.aborted) unlessHalted();
         if (outcome.verdict !== "pass") {
           const how = outcome.verdict === "timed_out" ? `did not finish within ${declaration.worktree.setupTimeoutSeconds} seconds` : outcome.verdict === "error" ? "could not be started" : `ended with exit code ${outcome.exitCode}`;
           throw new Error(`the project's setup command (worktree.setup in .tropero/project.json) ${how}. The end of its output:\n${truncateMiddle(outcome.excerpt, 1_500)}\nThe full output is in ${logPath}`);
@@ -404,12 +419,7 @@ export class Work {
       }
       const intent = assignment.intentId === null ? null : this.ledger.getIntent(assignment.intentId);
       if (!intent) throw new Error("the record of what the user said is gone from the ledger");
-      // Manager đã giao việc này bị người dừng trong lúc worktree được dựng (D102): không ghế nào mở ra dưới một ghế đang bị dừng.
       // Hỏi lại trong giao dịch ghi ghế: lệnh dừng có thể tới trong lúc phiên host của Lead đang được tạo.
-      const unlessHalted = () => {
-        const giver = this.ledger.getSession(assignment.delegatedBy);
-        if (giver && giver.closedAt === null && giver.haltedAt !== null) throw new Error(`the user halted ${giver.handle ?? giver.id} before ${assignment.handle} was opened. Give the work again if it is still wanted`);
-      };
       unlessHalted();
       await this.deps.openLead({
         handle: assignment.handle,
@@ -894,11 +904,11 @@ export class Work {
       this.retries.delete(worktree.id);
       return { kind: "remove_worktree", id: approval.id, approved: false, what, outcome: { state: "kept" } };
     }
-    return { kind: "remove_worktree", id: approval.id, approved: true, what, outcome: await this.alone(worktree.id, () => this.removeApproved(approval, worktree, what)) };
+    return { kind: "remove_worktree", id: approval.id, approved: true, what, outcome: await this.alone(worktree.id, () => this.inTurn(worktree.project, () => this.removeApproved(approval, worktree, what))) };
   }
 
   /**
-   * Gỡ một worktree mà người vừa duyệt. Mọi thứ được xét lại ngay trước khi gỡ: thư mục lại có phiên mở thì mục bị rút; thứ sẽ
+   * Gỡ một worktree mà người vừa duyệt, tới lượt nó trong hàng gỡ của repo. Mọi thứ được xét lại ngay trước khi gỡ: thư mục lại có phiên mở thì mục bị rút; thứ sẽ
    * mất khác với thứ mục đã liệt kê thì mục bị thay bằng một mục mới và không gì bị xoá.
    */
   private async removeApproved(approval: ApprovalRow, worktree: WorktreeRow, what: string): Promise<Retirement> {

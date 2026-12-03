@@ -22,7 +22,7 @@ import {
   type RemoteFacts,
 } from "@tropero/git";
 import type { ApprovalRow } from "@tropero/ledger";
-import { quoteAgentText, quotePath } from "./messages.ts";
+import { quoteAgentText, quotePath, readsAsWritten } from "./messages.ts";
 import type { Performed, RequestKind } from "./requests.ts";
 
 export const PREPARE_KIND = "prepare_repository";
@@ -79,14 +79,22 @@ export async function untrustedAround(directory: string, trusts: (directory: str
   return outer !== null && !trusts(outer) ? outer : null;
 }
 
+/** Thư mục phía trên `directory` (hoặc chính nó) là kho của một repo Git, dù mang tên gì: có `HEAD`, `objects` và `refs`. */
+function gitStoreAround(directory: string): string | null {
+  for (let at = directory; ; at = path.dirname(at)) {
+    if (["HEAD", "objects", "refs"].every((name) => existsSync(path.join(at, name)))) return at;
+    if (path.dirname(at) === at) return null;
+  }
+}
+
 /**
  * Kiểm một lời xin dựng repo (D101), cho tool của Chief và cho lệnh của người. Ném `TroperoError` kèm việc nên làm.
  * `home`: nhà của tropero, nơi không repo nào được dựng. `trusts`: người đã tin dự án chứa thư mục này. `byUser`: người tự gõ
- * lệnh, nên việc nên làm nói với họ, không với một phiên.
+ * lệnh, nên việc nên làm nói với họ, không với một phiên. `signal`: bật thì lệnh đang hỏi máy chủ Git dừng lại.
  */
 export async function planPreparation(
   input: { directory: string; clone: string | null },
-  context: { operation: string; home: string | null; trusts: (directory: string) => boolean; byUser?: boolean },
+  context: { operation: string; home: string | null; trusts: (directory: string) => boolean; byUser?: boolean; signal?: AbortSignal },
 ): Promise<PreparationPlan> {
   const { operation } = context;
   const refuse = (message: string, nextAction: string) => new TroperoError({ category: "invalid_request", operation, message, nextAction });
@@ -95,10 +103,15 @@ export async function planPreparation(
   if (!path.isAbsolute(input.directory)) throw refuse(`"directory" must be an absolute path; you passed ${quotePath(input.directory)}.`, "Give the full path the repository will have.");
   // Đường dẫn là ranh giới người duyệt (D101): nó phải đọc được trọn vẹn, không ký tự nào vô hình hay điều khiển terminal.
   // Người tự gõ lệnh thì đã thấy đường dẫn của chính mình.
-  if (!context.byUser && /[\p{C}\p{Zl}\p{Zp}]/u.test(input.directory)) {
-    throw refuse(`"directory" has a control character or an invisible character in it, written here as "\\u{…}": ${quotePath(input.directory)}.`, "Give a path made of visible characters only.");
-  }
+  const unreadable = (given: string) =>
+    refuse(
+      `"directory" cannot be shown to the user exactly as it is: it has a character that cannot be seen in it (written here as "\\u{…}"), a space at an end, or a space that is not a single plain one. As it would be shown: ${quotePath(given)}.`,
+      "Give a path made of visible characters, with single plain spaces at most.",
+    );
+  if (!context.byUser && !readsAsWritten(input.directory)) throw unreadable(input.directory);
   const directory = await canonicalPath(input.directory);
+  // Một liên kết trên đường đi có thể dẫn tới một tên như thế: thứ in trong mục duyệt là đường dẫn thật.
+  if (!context.byUser && !readsAsWritten(directory)) throw unreadable(directory);
   const shown = quotePath(directory);
   const parts = directory.split(path.sep).map((part) => part.toLowerCase());
   if (context.home !== null && within(await canonicalPath(context.home), directory)) {
@@ -107,6 +120,11 @@ export async function planPreparation(
   // Thứ nằm trong `.git` là của Git, và `.tropero` của một dự án là thứ tropero nạp cho dự án đó: repo lấy về không được thành hai thứ ấy.
   if (parts.includes(".git") || parts.includes(".tropero")) {
     throw refuse(`${shown} is inside a ".git" or a ".tropero" folder, and what is there is read by Git or by tropero as part of the project around it.`, "Pick a path outside it.");
+  }
+  // Kho của Git không phải lúc nào cũng mang tên `.git`: repo trần (`shop.git`), hay kho đặt riêng một chỗ.
+  const store = gitStoreAround(directory);
+  if (store !== null) {
+    throw refuse(`${shown} is inside ${quotePath(store)}, the folder where Git keeps a repository, and what is there is read by Git as part of that repository.`, "Pick a path outside it.");
   }
   const hidden = context.byUser ? undefined : directory.split(path.sep).find((part) => part.startsWith("."));
   if (hidden !== undefined) {
@@ -155,7 +173,7 @@ export async function planPreparation(
         next("Tell the user; the rewrite rule is theirs to change.", 'Change the "insteadOf" rule, or give an address it does not rewrite.'),
       );
     }
-    remote = await inspectRemote(input.clone, directory);
+    remote = await inspectRemote(input.clone, directory, context.signal ? { signal: context.signal } : {});
   } catch (error) {
     if (!(error instanceof GitError)) throw error;
     throw refuse(
@@ -205,15 +223,23 @@ export function describePreparationRequest(by: string, plan: PreparationPlan): s
 /** Khoá dự án (D57) mà một repo đặt ở `directory` sẽ mang. `directory` là đường dẫn thật. */
 export const keyOfRepositoryAt = (directory: string) => path.join(directory, ".git");
 
+/** Danh sách dự án người đã tin (D57), theo khoá dự án. */
+export interface TrustList {
+  has(project: string): boolean;
+  add(project: string): void;
+  remove(project: string): void;
+}
+
 /**
  * Dựng repo và đưa nó sang đích (D101). `resume`: điều một lần chạy trước của cùng việc này đã ghi lại; đích đã là repo đó thì
  * không làm gì nữa, và thư mục tạm nó bỏ lại được xoá. `built`: repo đã dựng xong trong thư mục tạm, ngay trước khi sang đích.
- * `distrust`: bỏ một khoá dự án khỏi danh sách người đã tin; được gọi ngay trước khi một repo lấy về sang đích, vì người có thể đã
- * tin một repo khác từng nằm ở đúng chỗ đó, và lòng tin ấy không thuộc về thứ vừa lấy về.
+ * `trust`: ngay trước khi repo sang đích, khoá dự án của đích bị bỏ khỏi danh sách: người có thể đã tin một repo khác từng nằm ở
+ * đúng chỗ đó, và lòng tin ấy không thuộc về thứ sắp nằm đó. Repo không sang được đích thì lòng tin ấy được trả lại như cũ.
+ * Hàm này không tin gì: người gọi quyết repo mới có được tin không (D110).
  */
 export async function prepareRepository(
   payload: Preparation,
-  options: BuildOptions & { distrust: (project: string) => void; resume?: { temp?: string; head?: string } | null; built?: (temp: string, head: string) => void },
+  options: BuildOptions & { trust: TrustList; resume?: { temp?: string; head?: string } | null; built?: (temp: string, head: string) => void },
 ): Promise<Prepared> {
   const { directory, clone } = payload;
   const { resume } = options;
@@ -226,14 +252,30 @@ export async function prepareRepository(
     }
     if (resume?.temp) await rm(resume.temp, { recursive: true, force: true });
     // Xét lại ngay trước khi làm (D95): từ lúc xin tới lúc duyệt, đích và cấu hình Git của người có thể đã khác.
+    // Mọi luật về nơi đặt được xét trên đường dẫn thật lúc xin: một thư mục phía trên nay là liên kết thì đường dẫn ấy dẫn tới chỗ khác.
+    const leads = await canonicalPath(directory);
+    if (leads !== directory) {
+      return { ok: false, why: `Nothing was put at ${quotePath(directory)}: that path now leads to ${quotePath(leads)}, which is not the place that was asked for.` };
+    }
     const problem = await targetProblem(directory);
     if (problem) return { ok: false, why: `Nothing was put at ${quotePath(directory)}: ${quotePath(problem)}.` };
     const build = { ...(options.signal ? { signal: options.signal } : {}), ...(options.started ? { started: options.started } : {}) };
+    const key = keyOfRepositoryAt(directory);
     const put = async (temp: string, head: string): Promise<boolean> => {
       options.built?.(temp, head);
-      if ((await placeRepository(temp, directory)).placed) return true;
-      await rm(temp, { recursive: true, force: true });
-      return false;
+      const had = options.trust.has(key);
+      if (had) options.trust.remove(key);
+      let there = false;
+      try {
+        there = (await placeRepository(temp, directory)).placed;
+        return there;
+      } finally {
+        if (!there) {
+          // Không gì của tropero nằm ở đích: thứ đang ở đó, và lòng tin người đặt cho nó, còn nguyên.
+          if (had) options.trust.add(key);
+          await rm(temp, { recursive: true, force: true });
+        }
+      }
     };
     const taken: Prepared = { ok: false, why: `Nothing was put at ${quotePath(directory)}: something appeared there while the repository was being built, and it was left as it is.` };
     if (clone === null) {
@@ -244,7 +286,6 @@ export async function prepareRepository(
       return { ok: false, why: `Nothing was fetched: Git on this machine now rewrites "${clone}" to another address than the one that was approved (${payload.url}).` };
     }
     const made = await buildClone(clone, directory, build);
-    options.distrust(keyOfRepositoryAt(directory));
     // Mọi điều cần nói về repo đã được đọc trong thư mục tạm: sau lần đổi tên, không lệnh Git nào còn có thể hỏng.
     return (await put(made.temp, made.head)) ? { ok: true, directory, clone, branch: made.branch, head: made.head, loaded: made.loaded } : taken;
   } catch (error) {
@@ -272,8 +313,7 @@ export function describeLoaded(loaded: Loaded[]): string {
 export class Preparations implements RequestKind<Preparation> {
   private readonly deps: {
     note(approval: number, progress: { temp?: string; head?: string }): void;
-    trust(project: string): void;
-    distrust(project: string): void;
+    trust: TrustList;
     /** Người đã tin dự án chứa thư mục này. */
     trusts(directory: string): boolean;
     projectOf(directory: string): string;
@@ -294,7 +334,7 @@ export class Preparations implements RequestKind<Preparation> {
       // Ghi trước khi làm bước kế: tiến trình chết ở đâu thì lần sau cũng biết dọn gì, và biết đích đã là repo này hay chưa.
       started: (temp) => this.deps.note(approval.id, { temp }),
       built: (temp, head) => this.deps.note(approval.id, { temp, head }),
-      distrust: (project) => this.deps.distrust(project),
+      trust: this.deps.trust,
     });
     if (!prepared.ok) return { ok: false, outcome: prepared.why, report: prepared.why };
     const outcome = describePrepared(prepared);
@@ -310,7 +350,7 @@ export class Preparations implements RequestKind<Preparation> {
         };
       }
       // Người đã duyệt một mục nói rõ dự án mới được tin luôn.
-      this.deps.trust(this.deps.projectOf(prepared.directory));
+      this.deps.trust.add(this.deps.projectOf(prepared.directory));
       return { ok: true, outcome: `${outcome} It is trusted.`, report: `${outcome} It has one empty commit. By approving, the user trusted the project: start_coordinator can open a session there.` };
     }
     return {

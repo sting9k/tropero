@@ -426,6 +426,17 @@ describe("ledger", () => {
     assert.equal(ledger.resolveToken(token), null);
   });
 
+  it("tokens: what a session listed with its token is kept when it asked before its own row was written", () => {
+    const ledger = Ledger.open(":memory:");
+    // Client của một phiên nối vào và hỏi danh sách tool ngay khi tiến trình của nó chạy: trước khi lời gọi tạo phiên trả về.
+    const id = asSessionId("ses_early");
+    const token = ledger.issueToken(id);
+    ledger.noteListed(token, ["delegate_agent", "list_agents"]);
+    ledger.insertSession({ ...lead(1), id });
+    assert.deepEqual(ledger.listedBy(id), ["delegate_agent", "list_agents"]);
+    ledger.close();
+  });
+
   it("tokens: the token of an earlier holder is gone for good once the session moved to a new host session, even when the session is closed and reopened", () => {
     const ledger = Ledger.open(":memory:");
     const session = ledger.insertSession(lead(1));

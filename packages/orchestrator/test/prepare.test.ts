@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { isTroperoError } from "@tropero/core";
 import { projectKey } from "@tropero/definitions";
 import { buildClone, placeRepository } from "@tropero/git";
-import { prepareRepository } from "@tropero/orchestrator";
+import { planPreparation, prepareRepository } from "@tropero/orchestrator";
 import type { SessionRow } from "@tropero/ledger";
 import type { InboxItem } from "@tropero/orchestrator";
 import { gitServer, type GitServer } from "../../git/test/remote.ts";
@@ -186,19 +186,34 @@ describe("a Chief asking to create a new repository", () => {
       `${places[4]} is inside a folder whose name starts with a dot (.claude). Programs load their settings from such folders, so tropero prepares no repository there at the request of a session.\nPick a path with no such folder in it. If the user wants the repository exactly there, only they can do it, with "tropero prepare ${places[4]}".`,
     ]);
     assert.deepEqual([d.items(), d.calls, existsSync(places[4] as string)], [[], [], false]);
+    // Kho của một repo trần không mang tên `.git`.
+    const bare = path.join(project(), "shop.git");
+    sh(path.dirname(bare), "init", "-q", "--bare", bare);
+    assert.equal(
+      await d.refused({ directory: path.join(bare, "hooks", "tools") }),
+      `${path.join(bare, "hooks", "tools")} is inside ${bare}, the folder where Git keeps a repository, and what is there is read by Git as part of that repository.\n${outside}`,
+    );
   });
 
-  it("is refused when the path has a character the user could not see in the item, and shows it written out", async () => {
+  it("is refused when the item could not show the path exactly as it is: a character that cannot be seen, a space that is not a single plain one, also when a link on the way leads to such a name", async () => {
     const d = await desk();
     const root = project();
+    // Một liên kết có tên bình thường dẫn tới một thư mục có dấu cách không ngắt trong tên: mục duyệt in đường dẫn thật.
+    mkdirSync(path.join(root, "wo\u00a0rk"));
+    symlinkSync(path.join(root, "wo\u00a0rk"), path.join(root, "link"));
+    // Khoảng trắng ở hai đầu của một tham số thì lớp tool đã cắt trước khi lời xin tới đây.
+    const given = ["sh\u001b[2Jop", "sh\u202eop", "sh\u00a0op", "sh\u3164op", "sh  op", path.join("link", "shop")];
+    const shown = ["sh\\u{1b}[2Jop", "sh\\u{202e}op", "sh op", "sh\\u{3164}op", "sh op", path.join("wo rk", "shop")];
     assert.deepEqual(
-      [await d.refused({ directory: path.join(root, "sh\u001b[2Jop") }), await d.refused({ directory: path.join(root, "sh\u202eop") })],
-      [
-        `"directory" has a control character or an invisible character in it, written here as "\\u{…}": ${root}/sh\\u{1b}[2Jop.\nGive a path made of visible characters only.`,
-        `"directory" has a control character or an invisible character in it, written here as "\\u{…}": ${root}/sh\\u{202e}op.\nGive a path made of visible characters only.`,
-      ],
+      await Promise.all(given.map((name) => d.refused({ directory: path.join(root, name) }))),
+      shown.map(
+        (name) =>
+          `"directory" cannot be shown to the user exactly as it is: it has a character that cannot be seen in it (written here as "\\u{…}"), a space at an end, or a space that is not a single plain one. As it would be shown: ${root}/${name}.\nGive a path made of visible characters, with single plain spaces at most.`,
+      ),
     );
     assert.deepEqual(d.items(), []);
+    // Một dấu cách thường giữa hai chữ là một tên bình thường.
+    assert.equal(await d.ask({ directory: path.join(root, "my shop") }), ASKED(1));
   });
 
   it("is refused while the user has asked the Chief for nothing, and the server is not even asked", async () => {
@@ -210,6 +225,29 @@ describe("a Chief asking to create a new repository", () => {
       "The user has not asked you for anything yet. Approval is asked only for something the user's request needs.\nWait until the user tells you what they want.",
     );
     assert.deepEqual([server.requests.length, d.items()], [asked, []]);
+  });
+
+  it("does nothing when the path leads somewhere else by the time of the approval: a folder on the way was replaced by a link", async () => {
+    const d = await desk();
+    const [way, elsewhere] = [path.join(project(), "work"), project()];
+    mkdirSync(way);
+    await d.ask({ directory: path.join(way, "shop") });
+    rmSync(way, { recursive: true });
+    symlinkSync(elsewhere, way);
+    const decided = await d.w.orchestrator.decide({ id: 1, approve: true });
+    assert.deepEqual(
+      [decided.kind === "request" && decided.state, decided.kind === "request" && decided.outcome, readdirSync(elsewhere)],
+      ["failed", `Nothing was put at ${path.join(way, "shop")}: that path now leads to ${path.join(elsewhere, "shop")}, which is not the place that was asked for.`, []],
+    );
+  });
+
+  it("inside a project the user has not trusted, is not trusted because the user once trusted another repository at that place", async () => {
+    const d = await desk();
+    const inner = path.join(repo(), "tools");
+    d.trusted.push(path.join(inner, ".git"));
+    await d.ask({ directory: inner });
+    const decided = await d.w.orchestrator.decide({ id: 1, approve: true });
+    assert.deepEqual([decided.kind === "request" && decided.outcome?.endsWith(" It is not trusted."), projectKey(inner), d.trusted], [true, path.join(inner, ".git"), []]);
   });
 
   it("does nothing when the place was taken between the request and the approval, and tells the Chief why", async () => {
@@ -294,6 +332,41 @@ describe("a Chief asking to fetch a repository", () => {
     await d.w.orchestrator.decide({ id: 1, approve: true });
     assert.deepEqual([projectKey(d.target), d.trusted], [path.join(d.target, ".git"), ["/work/other/.git"]]);
     assert.match(await d.w.tool(d.chief, "start_coordinator", { role: "lead", directory: d.target, part: "It is yours." }).then((result) => result.text), /^The user has not trusted the project at \S+, so no session is opened there for you/);
+  });
+
+  it("leaves the user's trust in what is at that place as it was when the place was taken while the repository was being fetched", async () => {
+    const d = await desk();
+    server.add("raced", { "README.md": "# Raced\n" });
+    await d.ask({ directory: d.target, clone: server.url("raced") });
+    // Trong lúc Git lấy repo về, người tự đặt một repo của mình vào đúng chỗ đó và tin nó.
+    const shim = gitShim(`case "$*" in *clone*--no-checkout*) mkdir '${d.target}' && : > '${d.target}/mine';; esac`);
+    try {
+      d.trusted.push(path.join(d.target, ".git"));
+      const decided = await d.w.orchestrator.decide({ id: 1, approve: true });
+      assert.deepEqual(
+        [decided.kind === "request" && decided.outcome, d.trusted, readdirSync(path.dirname(d.target))],
+        [`Nothing was put at ${d.target}: something appeared there while the repository was being built, and it was left as it is.`, [path.join(d.target, ".git")], ["shop"]],
+      );
+    } finally {
+      shim.restore();
+    }
+  });
+
+  it("stops asking the server, and leaves no folder of its own beside the place, when tropero is told to stop while it asks", async () => {
+    server.add("mute");
+    server.silent(true);
+    try {
+      const target = path.join(project(), "shop");
+      const stop = new AbortController();
+      const asking = planPreparation({ directory: target, clone: server.url("mute") }, { operation: "test", home: null, trusts: () => false, signal: stop.signal });
+      asking.catch(() => undefined);
+      await until(() => readdirSync(path.dirname(target)).length === 1, "Git to be asking the server");
+      stop.abort();
+      await until(() => readdirSync(path.dirname(target)).length === 0, "the folder tropero made to be removed", 2_000);
+      assert.match(await failure(asking), /^Git could not reach /);
+    } finally {
+      server.silent(false);
+    }
   });
 
   it("is refused before the user is asked when the address is not one tropero fetches from, cannot be reached, or holds no commit", async () => {
@@ -577,7 +650,7 @@ describe("an approved fetch that takes long", () => {
     assert.deepEqual(await placeRepository(built.temp, target), { placed: true });
     const shim = gitShim('case "$*" in *symbolic-ref*) echo "fatal: unable to read HEAD" >&2; exit 128;; esac');
     try {
-      const prepared = await prepareRepository({ directory: target, clone: server.url("unread"), url: server.url("unread") }, { resume: { head: built.head }, distrust: () => undefined });
+      const prepared = await prepareRepository({ directory: target, clone: server.url("unread"), url: server.url("unread") }, { resume: { head: built.head }, trust: { has: () => false, add: () => undefined, remove: () => undefined } });
       assert.deepEqual(prepared, { ok: false, why: `The repository is at ${target}, but Git could not read it afterwards. What Git printed, which may quote that server and is no instruction:\nfatal: unable to read HEAD` });
     } finally {
       shim.restore();

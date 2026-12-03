@@ -1058,13 +1058,22 @@ export const expiredOn = (at: number) => `expired on ${new Date(at).toISOString(
 
 const attribute = (value: string) => quoteAgentText(value.replaceAll('"', "'").replaceAll("\n", " ")).replaceAll(">", "&gt;");
 const oneLine = (value: string) => value.replaceAll(/\s+/g, " ").trim();
+/** Ký tự người đọc không thấy: điều khiển, định dạng, chưa gán, và các ký tự Unicode xếp là "bỏ qua khi hiển thị" hay in ra thành ô trống. */
+const UNSEEN = /[\p{C}\p{Default_Ignorable_Code_Point}\u2800]/gu;
 
 /**
  * Một đường dẫn, hay một dòng Git in ra có đường dẫn, trước khi vào một tin hay một mục chờ người: tên file do agent hay một
  * máy chủ đặt, nên nó nằm trên một dòng, không giả được thẻ hay tiền tố của tropero, và mọi ký tự điều khiển hay vô hình trong nó
  * hiện ra thành chữ. Ví dụ ESC → `\u{1b}`, ký tự đổi chiều chữ U+202E → `\u{202e}`.
  */
-export const quotePath = (file: string) => oneLine(quoteAgentText(file)).replaceAll(/[\p{Cc}\p{Cf}]/gu, (hidden) => `\\u{${(hidden.codePointAt(0) as number).toString(16)}}`);
+export const quotePath = (file: string) => oneLine(quoteAgentText(file)).replaceAll(UNSEEN, (hidden) => `\\u{${(hidden.codePointAt(0) as number).toString(16)}}`);
+
+/**
+ * Chuỗi này in ra bằng `quotePath` có đúng là chính nó không. Một đường dẫn mà người phải duyệt (D101) chỉ là ranh giới khi thứ họ
+ * đọc là thứ sẽ được dùng: khoảng trắng ở đầu hay cuối, nhiều khoảng trắng liền nhau, khoảng trắng không phải dấu cách thường
+ * (U+00A0, U+3000…) và ký tự không có hình (U+3164…) đều làm hai đường dẫn khác nhau đọc như một.
+ */
+export const readsAsWritten = (text: string) => quotePath(text) === text;
 
 /** Ví dụ `plural(1, "time", "times")` → `1 time`. */
 export const plural = (count: number, one: string, many: string) => (count === 1 ? `1 ${one}` : `${count} ${many}`);
