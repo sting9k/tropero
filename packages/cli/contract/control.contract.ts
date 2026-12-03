@@ -1,6 +1,7 @@
 /**
  * Điều kiện hoàn thành của G4 trên daemon Paseo thật: hỏi–đáp với chủ, chỉ dẫn, đổi việc và dừng agent.
- * Lead là một agent thật; bài kiểm thử nhắn cho nó phải gọi tool nào, như người dùng vẫn làm.
+ * Lead là một agent thật. Việc giao ban đầu do bài kiểm thử gọi thay nó (`tropero call`), vì bước đó không cần model;
+ * tool đang được kiểm thì chính Lead gọi, theo lời nhắn của bài kiểm thử, như người dùng vẫn làm.
  * `TROPERO_ASK_WAIT_MS`: thời gian để agent chờ câu trả lời (mặc định 45 giây; đặt 1800000 để đo đủ 30 phút).
  */
 import assert from "node:assert/strict";
@@ -8,20 +9,19 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { asHostSessionId, sleep } from "@tropero/core";
-import { ACCEPTANCE, createHarness, delegateInstruction, family, nonce, providers, skip, until, workerFor, type AgentStatus } from "./harness.ts";
+import { ACCEPTANCE, createHarness, family, nonce, providers, skip, until, workerFor, type AgentStatus } from "./harness.ts";
 
 const askWaitMs = Number(process.env.TROPERO_ASK_WAIT_MS ?? 45_000);
 
 describe("control on a real Paseo daemon", { skip, timeout: askWaitMs + 1_500_000 }, () => {
   const h = createHarness("control");
   before(() => h.start());
-  after(() => h.stop());
+  after(() => h.stop({ measure: true }));
 
   /** Mở một Lead và giao cho mỗi provider một việc; trả về agent theo đúng thứ tự `providers`. */
   async function fanOut(title: string, taskFor: (provider: string, index: number) => string) {
-    const lead = await h.openLead(delegateInstruction(providers.map((provider, i) => ({ agent: workerFor(provider), title: `${title} ${i + 1}`, task: taskFor(provider, i) }))));
-    const first = await h.host.waitForTurn(lead.id, 180_000);
-    assert.match(first.lastMessage ?? "", /DELEGATED/, `the lead delegated (status ${first.status})`);
+    const lead = await h.openPassiveLead();
+    for (const [i, provider] of providers.entries()) await h.delegate(lead.handle, { agent_type: workerFor(provider), title: `${title} ${i + 1}`, task: taskFor(provider, i) });
     const agents = await h.agentsOf(lead.handle);
     assert.equal(agents.length, providers.length, "every delegation created an agent");
     const ordered = providers.map((provider) => agents.find((agent) => agent.definition === workerFor(provider)) as AgentStatus);
@@ -141,11 +141,6 @@ describe("control on a real Paseo daemon", { skip, timeout: askWaitMs + 1_500_00
     assert.equal((await h.status()).unconfirmedMessages, 0);
   });
 
-  it("reports how often an agent had to be reminded to file its report", async () => {
-    const counters = (await h.status()).counters;
-    console.log(`[measure] control suite: report reminders ${counters.nudges}, results ${counters["ledger.results"]}`);
-  });
-
   it("the agents ran inside the rooms, not in the user's own agent configuration", () => {
     const families = new Set(providers.map(family));
     if (families.has("claude")) {
@@ -168,17 +163,17 @@ describe("an unanswered question on a real Paseo daemon", { skip, timeout: 900_0
   it("is repeated to the lead, raised to the user, and the user's answer lets the agent finish", async () => {
     const questions = providers.map((provider) => `Q-${family(provider).toUpperCase()}-${nonce()}`);
     const answers = providers.map((provider) => `A-${family(provider).toUpperCase()}-${nonce()}`);
-    const lead = await h.openLead(
-      delegateInstruction(
-        providers.map((provider, i) => ({
-          agent: workerFor(provider),
-          title: `Ask ${i + 1}`,
-          task:
-            `First call the await_owner tool with the question 'Which word should I report? Reference ${questions[i]}' and then end your turn at once, without doing anything else. ` +
-            "When the answer arrives, report exactly the word given in the answer as your result.",
-        })),
-      ) + " Never call reply_agent: the user will answer those questions.",
-    );
+    // Lead chỉ xác nhận tin: nó không trả lời câu hỏi nào, phần đó là của người.
+    const lead = await h.openPassiveLead();
+    for (const [i, provider] of providers.entries()) {
+      await h.delegate(lead.handle, {
+        agent_type: workerFor(provider),
+        title: `Ask ${i + 1}`,
+        task:
+          `First call the await_owner tool with the question 'Which word should I report? Reference ${questions[i]}' and then end your turn at once, without doing anything else. ` +
+          "When the answer arrives, report exactly the word given in the answer as your result.",
+      });
+    }
     await until(async () => {
       const agents = await h.agentsOf(lead.handle);
       return agents.length === providers.length && agents.every((agent) => agent.state === "blocked");

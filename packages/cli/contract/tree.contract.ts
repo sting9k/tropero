@@ -129,6 +129,8 @@ describe("a three-level tree on a real Paseo daemon", { skip, timeout: 3_000_000
       await h.answer(agent.handle as string, `The word is ${word}.`);
       assert.match(await h.awaitResult(lead.id, agent.handle as string), new RegExp(word));
       assert.equal((await h.inbox(lead.id)).filter((entry) => entry.text.includes('about="untracked_agent"')).length, 1, "reported once");
+      // tropero dừng phiên của agent đã xong; Paseo dừng luôn agent mà phiên đó tự mở.
+      await until(async () => (await h.host.getSession(stranger.id).catch(() => null))?.archived !== false, "the host stops the untracked agent along with the agent that started it", 60_000);
     } finally {
       await h.host.terminate(stranger.id).catch(() => {});
     }
