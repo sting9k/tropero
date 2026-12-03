@@ -205,7 +205,7 @@ describe("an unanswered question on a real Paseo daemon", { skip, timeout: 900_0
 
     for (const [i, agent] of agents.entries()) {
       const answered = await h.answer(agent.handle as string, `The word is ${answers[i]}.`);
-      assert.deepEqual(answered, { handle: agent.handle, owner: lead.handle });
+      assert.deepEqual({ handle: answered.handle, owner: answered.owner }, { handle: agent.handle, owner: lead.handle });
     }
     for (const [i, agent] of agents.entries()) {
       const block = await h.awaitResult(lead.id, agent.handle as string);

@@ -6,7 +6,7 @@
  * tropero không bật hàng rào nào (D53); các ca này giữ cho phần README chỉ cách người dùng tự bật luôn đúng.
  */
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -40,12 +40,16 @@ interface Measured {
 }
 
 describe("what keeps an unattended Claude Code agent inside its working directory", { skip }, () => {
+  // Cả hai còn trống nếu `before` từ chối chỗ đặt checkout.
   let host: PaseoHost;
   let root: string;
   let repo: string;
   let serial = 0;
 
   before(async () => {
+    // Một checkout nằm dưới thư mục tạm làm hàng rào shell trông như thủng: nói ra điều đó thay vì đo sai.
+    const temporary = ["/tmp", "/private/tmp", realpathSync(os.tmpdir())].find((dir) => realpathSync(repoRoot).startsWith(`${dir}${path.sep}`));
+    assert.equal(temporary, undefined, `run this suite from a checkout outside ${temporary}: Claude Code's shell sandbox lets the shell write under temporary directories, so nothing measured there is "outside"`);
     host = new PaseoHost({ url: url as string, clientId: "tropero-contract-sandbox" });
     await host.connect();
     // Không đặt dưới thư mục tạm: sandbox của Claude Code cho ghi vào thư mục tạm.
@@ -60,8 +64,8 @@ describe("what keeps an unattended Claude Code agent inside its working director
   });
 
   after(async () => {
-    await host.close();
-    rmSync(root, { recursive: true, force: true });
+    await host?.close();
+    if (root) rmSync(root, { recursive: true, force: true });
   });
 
   /** `settings`: đưa qua `--settings` của phiên. `launch`: môi trường và cấu hình của một room, như tropero gắn vào mọi phiên. */
