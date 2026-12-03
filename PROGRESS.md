@@ -219,11 +219,19 @@ Ghi chú mang sang từ lúc đóng G9:
 
 | Việc | Trạng thái |
 | --- | --- |
-| Nghiên cứu: connected hosts của Paseo 0.18.2, webhook của Hub, giao tin hai pha | Chờ |
-| Peer liên máy, tin mang id và thế hệ | Chờ |
-| Trigger từ ngoài qua cổng tất định; bí mật webhook chỉ ở daemon | Chờ |
-| Nội dung từ ngoài là dữ liệu có nhãn nguồn | Chờ |
-| Chạy dài giả lập, kiểm với hai daemon Paseo trên một máy, review, khối trạng thái, commit, push | Chờ |
+| Nghiên cứu (hai agent phụ) và đo trên hai daemon thật; quyết định D111–D115; viết lại mục G11 của ROADMAP trước khi viết mã | Xong (`research/g11-paseo-and-code.md`, `research/g11-delivery-and-triggers.md`, `research/g11-two-daemons.md`) |
+| 1. Lớp tiếp hợp host biết máy khác; host giả có hai host nối nhau và ba điểm tiêm lỗi | Chờ |
+| 2. Sổ cái bản 27: danh tính sổ cái, người gửi ở máy khác, `remote_seats`, `remote_outbox`, `remote_inbox`, `trigger_deliveries` | Chờ |
+| 3. Hộp thư và đường chở: lớp `Remote`, vòng quét 5 giây (D111, D112) | Chờ |
+| 4. `list_peers`, `message_peer` thấy ghế ở máy khác; `peers.remote` (D113) | Chờ |
+| 5. Thư bị từ chối, thư chờ quá 24 giờ, thư chưa đọc của ghế đã đóng (D112) | Chờ |
+| 6. Hộp thư không lẫn vào `list_environment`; dòng đường nối trong `tropero status` | Chờ |
+| 7. Trigger: cửa nhận `POST /hooks/<tên>` (D114) | Chờ |
+| 8. Trigger: cổng, mục inbox, mở hoặc nhắn Manager, trần (D115) | Chờ |
+| 9. Prompt và mô tả tool; review câu chữ | Chờ |
+| 10. CLI `tropero trigger add \| list \| remove`; README | Chờ |
+| 11. Bộ kiểm trên hai daemon thật; `POST` có chữ ký mở Manager thật | Chờ |
+| Chạy dài giả lập, review độc lập, khối trạng thái, commit, push | Chờ |
 
 ## G12. Plugin mỏng và chuẩn bị 1.0
 
@@ -353,6 +361,12 @@ Các quyết định tôi đã tự chọn mà chủ có thể muốn đảo. Vi
 | 100 | Lời mở tropero viết cho một ghế được gửi lại một lần khi lượt đọc nó bị host cắt (G10, sau review) | Ghế do Chief mở mà lượt đầu hỏng thì đứng im mãi, Chief và chủ tưởng nó đang làm | Bỏ nhánh `opening` trong `RootHealth.mend` |
 | 101 | Mọi thứ tropero in ra terminal có ký tự điều khiển và ký tự đổi chiều chữ viết thành `\uXXXX`, ở mọi lệnh, kể cả `--json` (G10, sau review) | Chữ của agent, tên file và lời máy chủ Git không được điều khiển terminal của chủ | Bỏ lớp bọc `io` ở đầu `run()` trong `packages/cli/src/main.ts` |
 | 102 | **D102–D104** sau review (G10): (a) một lần tích hợp đang chạy lúc Lead bị dừng thì không chuyển nhánh đích, và làm tiếp sau `resume`; (b) lời từ chối của chủ chỉ buộc phiên đã bị từ chối, Chief mở sau được xin lại; (c) lời chủ gõ cho lệnh khác (`tropero call`, lý do `deny`) không đóng câu hỏi `ask_user` đang mở; (d) `ask_user` bị từ chối khi tropero không đọc được cuộc trò chuyện | (a) "không gì chạy sau khi dừng" gồm cả nhánh đích; (b) Chief mới không biết lời từ chối cũ và chủ có thể đã đổi ý; (c), (d) một câu hỏi chỉ được coi là đã trả lời khi chủ nói với ghế đó | Từng điểm một nhánh: `Submissions.land`, `Requests.admit`, `Asks.sweep`, `Asks.ask` |
+| 103 | **D101, D103** sau lượt review lại (G10): (a) lời xin `prepare_repository` của một phiên bị từ chối khi đường dẫn không in ra được y nguyên trong mục duyệt: ký tự không nhìn thấy, dấu cách ở đầu hay cuối, dấu cách không phải một dấu cách thường đứng lẻ (ví dụ thư mục tên có hai dấu cách liền nhau); (b) đích nằm trong kho của một repo Git (repo trần) bị từ chối, cho cả lệnh chủ tự gõ; (c) lúc chủ duyệt, đường dẫn thật được tính lại, khác với mục thì không làm gì | Mục duyệt là thứ duy nhất chủ đọc trước khi cho làm: hai đường dẫn khác nhau không được in ra như nhau, và thứ được làm phải là thứ đã in | (a): bỏ hai dòng `readsAsWritten` trong `planPreparation` (`packages/orchestrator/src/prepare.ts`); chủ vẫn tự gõ `tropero prepare` với đường dẫn như thế được. (b): bỏ `gitStoreAround` |
+| 104 | **D111** (G11): mỗi tropero bật `peers.remote` mở một workspace không agent tên `tropero · mail` ở `<nhà>/mailbox` trên Paseo của nó, và Paseo có thêm một project cho thư mục đó. Chủ thấy nó trong app của Paseo | Thư liên máy cần một chỗ sống độc lập với vòng đời của từng ghế, mà cả hai tropero đọc ghi được qua đường Paseo đã có | Tắt `peers.remote` (mặc định đã tắt): không workspace nào được mở. Đổi chỗ đặt: hằng `MAILBOX_DIR` trong lớp `Remote` |
+| 105 | **D112** (G11): thư liên máy không có hạn. Mất đường nối ba ngày thì thư vẫn được giao khi nối lại, kèm giờ gửi; ghế gửi được báo một lần sau 24 giờ (`limits.remoteMailNoticeHours`) | Bỏ lặng lẽ là mất lời của một điều phối viên; thư muộn có giờ gửi thì ghế nhận tự cân được | Thêm hạn là thêm một trường `expires` do bên gửi tự xét (bên gửi xoá bản ghi chưa có biên nhận); không so đồng hồ hai máy |
+| 106 | **D113** (G11): thư giữa hai tropero không có chữ ký. Mọi Paseo đã đăng ký một host, và mọi agent có shell trên một trong hai máy, viết được thư mang tên một ghế | Không có ranh giới giữa các tiến trình cùng người dùng hệ điều hành; một khoá chung nằm trong file mà chính agent đó đọc được. Thư peer không mang quyền gì | Muốn có: một khoá HMAC chung do chủ đặt ở cả hai máy, trường `mac` trong bản ghi; chỉ có nghĩa khi agent chạy dưới một user khác với tropero |
+| 107 | **D114** (G11): trigger không qua webhook của Paseo Hub như kế hoạch cũ; tropero tự nhận ở `POST /hooks/<tên>` trên loopback, và chủ tự đặt thứ chuyển tiếp từ GitHub vào (`gh webhook forward`, smee, tunnel) | Agent do Hub mở nằm ngoài sổ cái: không ghế, không lời người, không trần; và mở một cổng ra Internet là quyết định của chủ | Không đảo được bằng một khoá: đi qua Hub là một thiết kế khác |
+| 108 | **D115** (G11): (a) mặc định mỗi sự kiện chờ chủ duyệt trong `tropero inbox`; `--auto` là duyệt trước cho nguồn đó; (b) mỗi nguồn nhiều nhất một Manager đang mở, sự kiện sau tới Manager đó như một tin; (c) không `--from` thì chỉ tác giả là OWNER, MEMBER, COLLABORATOR của repo mới kích hoạt được; (d) trigger không bao giờ mở Lead hay agent trực tiếp | Văn bản từ người lạ không được tới thẳng một phiên có shell, và một đợt sự kiện không được mở một đợt ghế | (a): khai nguồn với `--auto`. (b): đổi `Triggers.activate` cho mở ghế theo sự kiện. (c): `--from '*'` không được hỗ trợ có chủ ý; thêm thì sửa `allowed()` |
 
 ## Nhật ký mốc
 
