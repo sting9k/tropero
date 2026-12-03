@@ -698,8 +698,8 @@ export class Submissions {
 
   // --- Báo cáo lên Manager (D76) ---
 
-  /** Lần nộp gần nhất của một phân công nói trong một vế câu, cho `list_staff`. */
-  standing(assignment: AssignmentRow): string {
+  /** Lần nộp gần nhất của một phân công nói trong một vế câu. `toManager`: người đọc là Manager (`list_staff`), không phải người đứng ngoài. */
+  standing(assignment: AssignmentRow, toManager = true): string {
     const latest = this.store.submissionsOf(assignment.id).at(-1);
     if (!latest) return "nothing submitted yet";
     const what = `submission ${short(latest.head)}`;
@@ -708,9 +708,9 @@ export class Submissions {
       case "checking":
         return `${what} being checked by tropero`;
       case "waiting":
-        return `${what} passed tropero's checks and waits for your decision`;
+        return `${what} passed tropero's checks and waits for ${toManager ? "your" : "the Manager's"} decision`;
       case "integrating":
-        return this.holds.get(latest.id) === Number.POSITIVE_INFINITY ? `${what} waits for the user's approval` : `${what} being integrated`;
+        return this.holds.get(latest.id) === Number.POSITIVE_INFINITY ? `${what} waits for ${toManager ? "the user's" : "your"} approval` : `${what} being integrated`;
       case "integrated":
         return `${what} integrated`;
       case "returned":

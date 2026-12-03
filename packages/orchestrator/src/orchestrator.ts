@@ -111,6 +111,7 @@ import {
   type InboxItem,
   type OrchestratorLimits,
   type OrchestratorOptions,
+  type ProjectWorkView,
   type CloseReport,
   type RenewReport,
   type StopReport,
@@ -545,7 +546,7 @@ export class Orchestrator implements ToolSurface {
         nextAction: `Open it ${role === "lead" ? 'in "flexible" mode, or ' : ""}on a provider whose tools can be limited, such as Claude Code.`,
       });
     }
-    const systemPrompt = role === "lead" ? leadPrompt(mode) : supervisorPrompt(role);
+    const systemPrompt = role === "lead" ? leadPrompt(mode) : supervisorPrompt(role, this.work.tools({ role, project, managed }).length > 0);
     const capabilities = mode === "orchestrate" ? ORCHESTRATE_CAPABILITIES : null;
     return {
       mode,
@@ -907,6 +908,11 @@ export class Orchestrator implements ToolSurface {
   /** Mỗi cây một mục, cho người đứng ngoài. */
   trees(options: { root?: string; closed?: boolean } = {}): TreeView[] {
     return this.views.trees(options);
+  }
+
+  /** Việc các Manager đã giao, theo dự án, cho người đứng ngoài. */
+  workOverview(): ProjectWorkView[] {
+    return this.work.overview();
   }
 
   /** Thứ đang chờ người dùng: trần của cây, phiên gốc nên đổi, câu hỏi và cảnh báo đang mở. */

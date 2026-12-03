@@ -16,7 +16,7 @@ import { assignmentBrief, plural, quoteAgentText, truncateMiddle, workStopMessag
 import { WorkReports } from "./reports.ts";
 import { INTEGRATE, Submissions } from "./submissions.ts";
 import { END_WORK, INTEGRATE_BRANCH, STOP_LEAD, SUBMIT_WORK, delegateWorkTool } from "./tools.ts";
-import type { CloseReport, Decision, InboxItem, Integration, OrchestratorLimits, Retirement, StopReport, Submitted, WorkEnd, WorkOptions } from "./types.ts";
+import type { CloseReport, Decision, InboxItem, Integration, OrchestratorLimits, ProjectWorkView, Retirement, StopReport, Submitted, WorkEnd, WorkOptions } from "./types.ts";
 
 /** `kind` của tin báo một Lead rằng việc của nó vừa bị ghế giám sát dừng. */
 export const WORK_STOP_KIND = "work_stop";
@@ -784,6 +784,31 @@ export class Work {
     if (report.event !== NOT_STARTED) return this.submissions.reportBody(report, assignment) ?? `(${report.event})`;
     const detail = (report.detail ?? {}) as { reason?: string };
     return `tropero could not set up the worktree for this work, so ${assignment.handle} was never opened and nothing of the project was changed. The cause:\n${quoteAgentText(detail.reason ?? "(not recorded)")}`;
+  }
+
+  /** Việc đã giao của từng dự án, cho người đứng ngoài: phân công chưa kết thúc, và hàng các lần nộp tropero chưa xét xong. */
+  overview(): ProjectWorkView[] {
+    const now = this.clock.now();
+    const projects = new Map<string, { view: ProjectWorkView; queued: Array<{ id: number; lead: string }> }>();
+    for (const assignment of this.store.standingAssignments()) {
+      const worktree = this.store.getWorktree(assignment.worktreeId) as WorktreeRow;
+      const latest = this.store.submissionsOf(assignment.id).at(-1) ?? null;
+      const entry = projects.get(assignment.project) ?? { view: { project: assignment.project, work: [], queue: [] }, queued: [] };
+      projects.set(assignment.project, entry);
+      entry.view.work.push({
+        lead: assignment.handle,
+        title: assignment.title,
+        state: assignment.state as ProjectWorkView["work"][number]["state"],
+        branch: worktree.branch,
+        target: shortRef(worktree.target ?? worktree.base),
+        path: worktree.path,
+        ageMs: now - assignment.createdAt,
+        submission: latest ? { head: latest.head, state: latest.state, reason: latest.reason } : null,
+        standing: this.submissions.standing(assignment, false),
+      });
+      if (latest && (latest.state === "queued" || latest.state === "checking")) entry.queued.push({ id: latest.id, lead: assignment.handle });
+    }
+    return [...projects.values()].map(({ view, queued }) => ({ ...view, queue: queued.sort((a, b) => a.id - b.id).map((entry) => entry.lead) }));
   }
 
   // --- Thứ cấp trên của một Lead đọc về việc của nó (D88) ---

@@ -191,6 +191,10 @@ describe("tropero daemon", () => {
       }, "lead-1 to open in its worktree");
       assert.equal(git(worktree, "rev-parse", "--abbrev-ref", "HEAD"), branch);
       assert.equal((JSON.parse((await s.cli("status", "--json")).out) as StatusReport).workOff, null);
+      assert.match(
+        (await s.cli("status")).out,
+        new RegExp(`\\n\\nWork given to Leads in ${realpathSync(repo)}:\\nLEAD +STATE +FOR +WORK +BRANCH +INTO +SUBMISSION *\\nlead-1 +open +\\d+s +Retry the login +${branch} +main +nothing submitted yet *$`),
+      );
 
       // Lead để lại một file Git không giữ: đóng nó thì việc kết thúc, còn worktree chờ người.
       writeFileSync(path.join(worktree, "notes.txt"), "what I found\n");
@@ -200,6 +204,7 @@ describe("tropero daemon", () => {
       assert.match(closed.out, new RegExp(`^lead-1 is closed, and its session ${session} is stopped\\.\\nIts work "Retry the login" has ended\\. The worktree at ${worktree} holds 1 thing that exist nowhere else, so it was not removed\\. See what would be lost, and decide: tropero inbox$`));
       assert.ok(s.log.some((line) => /^needs you: Removing the worktree of lead-1 would delete files that exist nowhere else: .*\(next: tropero approve 1 tropero\/lead-1-retry-the-login\)$/.test(line)), s.log.join("\n"));
 
+      assert.match((await s.cli("status")).out, /\nlead-1 +ended, worktree not removed yet +\d+s +Retry the login +/);
       const inbox = (await s.cli("inbox")).out;
       assert.match(inbox, /^1\. Removing the worktree of lead-1 would delete files that exist nowhere else \(approval: remove_worktree\)\n {3}Task: "Retry the login"\n/);
       assert.match(inbox, /\n {3}- [^\n]*notes\.txt[^\n]*\n/);
@@ -226,6 +231,7 @@ describe("tropero daemon", () => {
       assert.ok(s.log.some((line) => line === `the user approved item 1: removing the worktree at ${worktree} (removed)`));
       assert.equal((await s.cli("deny", "1")).err, 'error: Item 1 was already approved.\nRun "tropero inbox" to see what is still waiting.');
       assert.equal((await s.cli("inbox")).out, "Nothing is waiting for you, and no question or alert is open.");
+      assert.doesNotMatch((await s.cli("status")).out, /Work given to Leads/);
     } finally {
       await s.cleanup();
     }

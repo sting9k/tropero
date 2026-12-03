@@ -29,7 +29,7 @@ The mode is the set of tools the session is created with, not an instruction it 
 
 Talk to the Lead in the Paseo app. Results, questions and notes from its agents come back to it as messages that start with `[tropero]`.
 
-Other commands, each described below: `status`, `stats` and `intent` show what a tree is doing, `call` and `stop` let you step in, `inbox` lists what is waiting for you, `answer` answers an agent's question yourself, `budget` shows or raises the token limit of a tree, `renew` gives a Lead a fresh session, `manager` and `chief` open supervising sessions, `close` retires a session, `audit` traces one piece of work through tropero's records, `config` shows and changes settings, `room` shows the rooms. `definitions` lists the agents a Lead can delegate to, and `trust` lets a project add its own.
+Other commands, each described below: `status`, `stats` and `intent` show what a tree is doing, `call` and `stop` let you step in, `inbox` lists what is waiting for you, `answer` answers an agent's question yourself, `budget` shows or raises the token limit of a tree, `renew` gives a Lead a fresh session, `manager` and `chief` open supervising sessions, `approve` and `deny` decide what tropero will not do without you, `close` retires a session, `audit` traces one piece of work through tropero's records, `config` shows and changes settings, `room` shows the rooms. `definitions` lists the agents a Lead can delegate to, and `trust` lets a project add its own and lets its gates run.
 
 Every agent tropero starts runs unattended: it never asks for permission, it gets only the tool groups its definition allows, and on Claude Code it loads no MCP servers other than tropero's own.
 
@@ -140,7 +140,7 @@ npm run tropero -- chief --provider claude/claude-sonnet-5-5
 
 Who supervises whom follows from which sessions are open, at every moment: open a Manager and the project's Leads come under it; close it and they come under the Chief, or under no one. `tropero status` groups the sessions by project and shows who each one answers to.
 
-A supervisor reads, and writes messages; it does not take over. It has no tools to change files or run commands (so it needs a provider whose built-in tools can be limited, as an `orchestrate` Lead does), and it cannot delegate, stop, steer or answer for a Lead's agents. What it has:
+A supervisor reads, and writes messages; it does not take over. It has no tools to change files or run commands (so it needs a provider whose built-in tools can be limited, as an `orchestrate` Lead does), and it cannot delegate to, stop, steer or answer for a Lead's agents. A Manager in a Git repository can also give work to Leads of its own, as the next section describes. What every supervisor has:
 
 - `list_staff`, `inspect_staff`, `read_staff_transcript` and `read_evidence` show the sessions it supervises from tropero's records: what you said to a Lead, word for word, what the Lead delegated, the results and what each one claims, and what is waiting. Nothing arrives in the session that is looked at.
 - `message_staff` writes to a session it supervises, and `message_supervisor` writes one level up.
@@ -150,6 +150,61 @@ Your instructions still go to the session that carries them out. A supervisor th
 A session gets its list of tools when it starts, and keeps that list. A Lead that was opened before it had a supervisor therefore has no `message_supervisor`: its supervisor can write to it, and it can answer only through you. `tropero manager` and `tropero chief` name those sessions when they open, with the `tropero renew` command that gives each one a fresh session with the tool; `list_staff` marks them for the supervisor.
 
 `tropero close manager-1` retires a Lead, a Manager or the Chief: its session is stopped, the sessions it supervised are shown with whom they answer to now, and whatever had not reached it is listed. A Lead can be closed only when none of its agents is working. `tropero renew` gives any of them a fresh session, as described above for a Lead.
+
+### Work a Manager gives to Leads
+
+In a Git repository a Manager can do more than watch. When you ask it for work, it can divide the work and give each part to a Lead of its own:
+
+- `delegate_work` opens a Lead in a Git worktree of its own, on a new branch `tropero/<lead>-<title>` that starts from the branch checked out in the Manager's directory. That branch is the target: where the finished work is meant to go. The Lead's first message carries what you said to the Manager, word for word, and then the Manager's part: the goal, the acceptance criteria, the limits and the paths the Lead may change. Every agent under that Lead gets your words too. The call is refused while you have said nothing to the Manager, and a project has at most `limits.maxOpenAssignments` (4) pieces of work open at once.
+- The Lead plans and delegates as any Lead does, and hands its branch in with `submit_work`. tropero then checks the branch itself: that it changes only files the Lead may change, that it joins the target branch, and that the project's gates pass on the very commit that would become the target branch. A branch that fails goes back to the Lead with the reason and the output of the gate that failed.
+- A branch that passes is reported to the Manager, with what tropero measured set apart from what the Lead claims. The Manager decides with `integrate_branch`. tropero then moves the target branch and records that the Lead's commit is an ancestor of it. Nothing is pushed: publishing is yours.
+- `stop_lead` stops a Lead's agents and the turn it is in. `end_work` closes the Lead and removes its worktree; so does `tropero close lead-2`.
+
+A Manager hears about its Leads only when there is something to decide: a branch that passed, work that did not start, a Lead that sits idle with unfinished work (`limits.idleReportSeconds`, 15 minutes) or keeps getting its branch sent back (`limits.submitMaxReturns`, 5). `tropero status` lists each piece of work per project, with its Lead, its branch and where its latest submission stands. Closing the Manager leaves the work with the project: the reports wait for the next Manager you open there, which is told what is standing.
+
+Giving work needs Git 2.38 or newer on the machine; `tropero status` says so when it is missing.
+
+#### Gates: the commands that decide
+
+A gate is a command of yours that a branch must pass. Declare them in `.tropero/project.json`, committed in the repository:
+
+```json
+{
+  "gates": [
+    { "name": "test", "run": "npm test" },
+    { "name": "lint", "run": "npm run lint", "required": false, "timeoutSeconds": 300 }
+  ],
+  "integration": { "mode": "ff", "approval": "manager" },
+  "worktree": { "setup": "npm ci", "rebuildable": ["node_modules/"] }
+}
+```
+
+- Each gate is one shell command, run at the root of the commit under test, in a worktree tropero keeps for that purpose. Exit code 0 passes. `required` (default `true`): a failure sends the branch back; a gate that is not required is only reported. `timeoutSeconds` defaults to 600 and goes up to 3600. `retries` (0 to 2) runs a failed gate again on the same commit; one that then passes is recorded as flaky.
+- tropero reads the file from the target branch, never from the branch under test. An agent that edits the file on its own branch does not change the gates that judge that branch, and a branch that changes anything under `.tropero/` is integrated only after you approve it.
+- The commands run only in a project you have trusted with `tropero trust`, which covers the repository and all of its worktrees. In a project you have not trusted, no command of the file runs, and every report says so.
+- `integration.mode`: with `ff`, the default, the target branch only fast-forwards; when it has moved since the Lead started, the branch goes back to the Lead to be rebased. With `merge`, tropero builds the merge commit and runs the gates on it.
+- `integration.approval`: `manager`, the default, or `human`, which makes every integration wait for you.
+- `worktree.setup` runs once in each new worktree of a Lead, before the Lead starts. `worktree.rebuildable` names ignored paths that can be deleted without loss.
+
+A project with no gates can still be worked on this way; every report then says that no command of yours has run on the work.
+
+#### What waits for you
+
+tropero removes a worktree on its own only when nothing would be lost: no file is modified or untracked, ignored files lie only under `worktree.rebuildable`, and its commits are either in the target branch or saved under `refs/tropero/kept/<name>`. Otherwise the removal becomes an item in `tropero inbox`, which lists exactly what would be lost:
+
+```bash
+npm run tropero -- inbox
+```
+
+```bash
+npm run tropero -- approve 3 tropero/lead-2-retry-the-login
+```
+
+```bash
+npm run tropero -- deny 3
+```
+
+Approving an item that deletes files needs the branch name typed again. If you deny it, the directory and the branch stay and tropero leaves them alone. The same queue holds the integrations that need you: the project asks for `human` approval, the branch changes `.tropero/`, or the target branch is checked out somewhere with changes that are not committed. No tool of any agent can decide an item.
 
 ### Messages between sessions
 
@@ -201,6 +256,26 @@ npm run tropero -- config set delegate.models claude/claude-opus-5-5,pi/zai/glm-
 
 The same check covers `thinking` in an agent definition file: a level its model does not have is left out and the Lead is told, or the delegation is refused when `strict` is on.
 
+### A worktree for one agent, and several candidates for one task
+
+In a Git repository, `delegate_agent` takes `isolation: "worktree"`. The agent then works in a worktree of its own, on a branch `tropero/<agent>` that starts from the commit its owner is at; the owner's uncommitted changes are not in it. It cannot disturb its owner's files or another agent's, so two such agents may be given the same paths.
+
+- Its result says what tropero read on the branch, apart from the agent's own account: the commits, the files they change, and those outside the paths it was given (`out_of_lane`). An agent cannot report its task as completed while its worktree holds work that is not committed.
+- Nothing reaches the owner's directory until the owner merges the branch. Once it is merged, tropero removes the worktree and the branch. If the owner is closed first, the worktree is removed and its commits are kept under `refs/tropero/kept/<agent>`.
+
+For a hard change with more than one sound approach, a Lead can also start two or three agents on the same task and compare what they commit. That costs a full agent per candidate, so it is off until you allow it:
+
+```bash
+npm run tropero -- config set delegate.candidates 3
+```
+
+`delegate_agent` then takes `candidates` (2 or 3). Each candidate gets the same brief and a worktree from the same commit, and none sees another's work. Their results are held until all of them have ended. tropero then runs the project's gates on what each one committed, once for each distinct content, and sends the owner one comparison: for every candidate that passed, its branch, the size of its change, the files, the outcome of each gate and what the agent claims for each criterion. The agents' reports are left out, so that the work decides and not its description; labels are shuffled.
+
+- A candidate that fails a required gate, commits nothing, or commits exactly what another one did is named below the table with the reason, and its worktree is removed; its commits are kept under `refs/tropero/kept/`.
+- The owner chooses by merging a branch. tropero sees the merge in Git and removes the worktrees of the others, keeping their commits the same way. A squash or a cherry-pick is not recognised as a choice: the other worktrees then stay until their owner is closed.
+- It needs at least one required gate in a trusted project, and is refused without one: with no gate there is nothing but the agents' own accounts to compare. The gates are read where the work will land, never on a candidate's branch.
+- With `delegate.candidates` at 1, the default, the parameter does not exist and nothing about candidates is added to any agent's context.
+
 ### Tools
 
 | Who | Tool | What it does |
@@ -217,6 +292,10 @@ The same check covers `thinking` in an agent definition file: a level its model 
 | Lead, Manager | `message_supervisor` | Write to the session that supervises it. Offered only while there is one. |
 | Manager, Chief | `message_staff` | Write to a session it supervises. |
 | Manager, Chief | `list_staff`, `inspect_staff`, `read_staff_transcript` | Look at the sessions it supervises, from tropero's records and the session's own conversation. Nothing arrives in the session looked at. |
+| Manager | `delegate_work` | In a Git repository: give a piece of work to a new Lead in a worktree and on a branch of its own. |
+| Manager | `integrate_branch` | Decide that a submitted branch that passed tropero's checks goes into the target branch. |
+| Manager | `stop_lead`, `end_work` | Stop the agents and the turn of a Lead it gave work to; or close that Lead and remove its worktree. |
+| Lead with work from a Manager | `submit_work` | Hand in its branch, with a claim for each acceptance criterion. tropero checks it and runs the gates. |
 | Lead, Manager | `list_peers`, `message_peer` | With `peers.enabled` on: list and write to the other open sessions of the same role. |
 | Agent | `report_result` | File its final report, with the ticket of its assignment. The only way to finish a task. |
 | Agent | `await_owner` | Ask its owner one question. The call returns at once and the agent ends its turn; the answer arrives as a new message, however long it takes. |
@@ -292,7 +371,9 @@ The daemon stops itself, to be restarted clean, when it loses its lock on the le
 | `@tropero/runtime` | Outbox, session tracking, reconciliation between the ledger and a host. |
 | `@tropero/host-paseo` | `HostAdapter` for Paseo over the public `@getpaseo/client` SDK. |
 | `@tropero/definitions` | Agent definition files, their layering, project trust, translation to launch options. |
-| `@tropero/orchestrator` | Delegation rules, questions and control of agents, the report gate, result references, exactly-once delivery, supervising sessions and their messages, retention, audit. |
+| `@tropero/git` | Running Git safely: facts about a repository, worktrees, the proof that removing one loses nothing, building and landing an integration. |
+| `@tropero/project` | `.tropero/project.json`: reading a project's gates from a commit, and running a gate with a time limit and a log. |
+| `@tropero/orchestrator` | Delegation rules, questions and control of agents, the report gate, result references, exactly-once delivery, supervising sessions and their messages, work given by a Manager with its submissions and integration, worktrees for agents, candidates, retention, audit. |
 | `@tropero/rooms` | The per-agent configuration directories that tropero's agents run in. |
 | `@tropero/mcp` | The MCP endpoint that gives each agent its own tools, identified by a per-agent token. |
 | `@tropero/cli` | The `tropero` command line and the daemon. |

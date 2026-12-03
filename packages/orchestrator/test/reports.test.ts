@@ -146,12 +146,16 @@ describe("a report to the Manager about work it gave", () => {
 });
 
 describe("what a Manager can read about the work it gave", () => {
-  it("list_staff names each Lead's work, its branch and where its submission stands; inspect_staff shows the work as it was written, every submission and what the user's commands said", async () => {
+  it("list_staff names each Lead's work, its branch and where its submission stands, and the user sees the same from outside; inspect_staff shows the work as it was written, every submission and what the user's commands said", async () => {
     const gate = { gates: [{ name: "test", run: 'grep -q three retry.txt || { echo "expected three retries"; exit 4; }' }] };
     const s = await shop({ declare: gate });
     await s.w.ok(s.manager, "delegate_work", { ...WORK, constraints: ["Do not change the public API."], writes: ["src/auth", "retry.txt"] });
     // Worktree còn đang dựng: chưa có ghế nào, nhưng việc đã giao phải thấy được.
     assert.match(await s.w.ok(s.manager, "list_staff"), /^You supervise no session right now\.[^\n]*\n- lead-2 is not open yet: tropero is setting up the worktree for "Retry the login", given [^\n]+ ago\.$/);
+    /** Việc đã giao như `tropero status` đọc nó, bỏ tuổi. */
+    const outside = () => s.w.orchestrator.workOverview().map((project) => ({ ...project, work: project.work.map(({ ageMs: _, path: __, ...work }) => work) }));
+    const row = { lead: "lead-2", title: "Retry the login", branch: BRANCH, target: "main" };
+    assert.deepEqual(outside(), [{ project: path.join(s.dir, ".git"), work: [{ ...row, state: "preparing", submission: null, standing: "nothing submitted yet" }], queue: [] }]);
     await s.w.orchestrator.settled();
     const lead = s.w.ledger.findSessionByHandle("lead-2") as SessionRow;
     await s.w.host.waitForTurn(lead.hostSessionId, 2_000);
@@ -162,6 +166,11 @@ describe("what a Manager can read about the work it gave", () => {
     const passed = commit(lead.cwd, "retry.txt", "three times\n");
     await submit(s, lead);
     assert.match(await s.w.ok(s.manager, "list_staff"), new RegExp(`; work "Retry the login" on branch ${BRANCH}, submission ${passed.slice(0, 10)} passed tropero's checks and waits for your decision`));
+    // Người đứng ngoài đọc cùng điều đó, không bằng giọng nói với Manager, và thấy thư mục Lead đang làm.
+    assert.equal(s.w.orchestrator.workOverview()[0]?.work[0]?.path, lead.cwd);
+    assert.deepEqual(outside(), [
+      { project: path.join(s.dir, ".git"), work: [{ ...row, state: "open", submission: { head: passed, state: "waiting", reason: null }, standing: `submission ${passed.slice(0, 10)} passed tropero's checks and waits for the Manager's decision` }], queue: [] },
+    ]);
 
     const shown = await s.w.ok(s.manager, "inspect_staff", { staff: "lead-2" });
     const work = (shown.split("\n\n# Its work\n")[1] as string).split("\n\n# ")[0] as string;

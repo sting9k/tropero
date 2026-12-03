@@ -51,7 +51,7 @@ describe("a Manager giving work to a Lead", () => {
     await quiesce(full.w);
   });
 
-  it("is not offered to a Manager whose directory is not in a Git repository, nor to a Lead", async () => {
+  it("is not offered to a Manager whose directory is not in a Git repository, nor to a Lead; a Manager is told how to give work and how to decide on it only where it can", async () => {
     const w = await world({}, { ...TOOLS, work: { dir: project(), trusted: () => true } });
     const manager = await w.orchestrator.openSeat({ role: "manager", provider: "fake/model", cwd: project() });
     await w.say(ASKED, manager);
@@ -59,6 +59,14 @@ describe("a Manager giving work to a Lead", () => {
     assert.deepEqual(["delegate_work", "integrate_branch", "stop_lead", "end_work", "submit_work"].filter((name) => names(manager).includes(name) || names(w.lead).includes(name)), []);
     const result = await w.tool(manager, "delegate_work", WORK);
     assert.deepEqual([result.isError, result.text.split("\n")[0]], [true, 'Tool "delegate_work" is not available to this session.']);
+
+    // Prompt của một ghế chỉ nhắc tool mà ghế đó có.
+    const giving = await shop();
+    const told = (seat: SessionRow, from = w) => from.host.specOf(seat.hostSessionId)?.systemPrompt ?? "";
+    const parts = ["`delegate_work`", "\nGiving work\n- When the user asks you for work in this project, first look whether a Lead already has it", "\nDeciding what goes in\n", "; tropero writes to you when work you gave needs your decision. "];
+    assert.deepEqual(parts.map((part) => [told(manager).includes(part), told(giving.manager, giving.w).includes(part)]), parts.map(() => [false, true]));
+    const watching = "\n- When the user asks you for work, say which Lead it fits, or that it needs a new Lead (`tropero lead --cwd <directory>`), and let the user say it to that Lead";
+    assert.deepEqual([told(manager).includes(watching), told(giving.manager, giving.w).includes(watching)], [true, false]);
   });
 
   it("refuses when the project file on the target branch cannot be used, and says what is wrong with it", async () => {

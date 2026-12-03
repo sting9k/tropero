@@ -100,8 +100,8 @@ export function delegateTool(roster: string, maxActive: number, models: readonly
                 minimum: 2,
                 maximum: candidates,
                 description:
-                  "Start this many agents on the same task instead of one, each in a worktree of its own, and get one comparison instead of their separate results: tropero runs the project's gates on what each commits and lists those that pass. " +
-                  "Every candidate costs a full agent, so use it only where a second attempt is worth that: a hard change with more than one sound approach. Refused when the project has no required gate.",
+                  "Start this many agents on the same task instead of one, each in a worktree of its own, and get one comparison instead of their separate results: tropero runs the commands the user declared for the project on what each commits, and lists those that pass. " +
+                  "Every candidate costs a full agent, so use it only where a second attempt is worth that: a hard change with more than one sound approach. Refused when the project declares no required command.",
               },
             }
           : {}),
@@ -318,6 +318,7 @@ export const LIST_STAFF: ToolDefinition = {
   name: "list_staff",
   description:
     "List the sessions you supervise, one line each: what it is, where it works, whether it is in a turn, how many agents it has open, and what is waiting around it. " +
+    "A Lead that has work from a Manager is shown with that work, its branch and where its latest submission stands. " +
     "It reads tropero's records only.",
   inputSchema: { type: "object", additionalProperties: false, properties: {} },
 };
@@ -326,6 +327,7 @@ export const INSPECT_STAFF: ToolDefinition = {
   name: "inspect_staff",
   description:
     "Show what tropero has on record for one session you supervise: what the user said to it, word for word; its agents with their tasks and states; its latest results, by ref; the tokens used; and what is waiting. " +
+    "For a Lead that has work from a Manager, also that work as it was written, and each submission with the outcome of every command run on it. " +
     "With `agent`, show one task as it was written: the task text, the acceptance criteria, the constraints and the lane. " +
     "Compare what the user asked for with what is being delegated: that is where a request gets lost. " +
     "These are tropero's own records, not the session's account of itself.",

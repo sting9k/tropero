@@ -415,8 +415,27 @@ async function status(args: Parsed, io: CliIo): Promise<number> {
       ]),
     );
   }
+  for (const project of report.work) {
+    io.out("");
+    // Dự án là thư mục Git chung; người nhận ra nó bằng thư mục làm việc.
+    io.out(`Work given to Leads in ${path.basename(project.project) === ".git" ? path.dirname(project.project) : project.project}:`);
+    io.out(
+      table([
+        ["LEAD", "STATE", "FOR", "WORK", "BRANCH", "INTO", "SUBMISSION"],
+        ...project.work.map((work) => [work.lead, WORK_STATE[work.state], age(work.ageMs), work.title, work.branch, work.target, work.standing]),
+      ]),
+    );
+    if (project.queue.length > 0) io.out(`tropero checks submissions one at a time, in this order: ${project.queue.join(", ")}`);
+  }
   return 0;
 }
+
+/** Trạng thái của một phân công như `status` in nó. */
+const WORK_STATE: Record<import("@tropero/orchestrator").ProjectWorkView["work"][number]["state"], string> = {
+  preparing: "setting up",
+  open: "open",
+  ending: "ended, worktree not removed yet",
+};
 
 /** `1234` → `1.2k`, `2_500_000` → `2.5M`. */
 function tokens(count: number): string {

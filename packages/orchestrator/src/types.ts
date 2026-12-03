@@ -422,6 +422,30 @@ export interface TreeView {
   counters: Record<TreeCounter, number>;
 }
 
+/** Việc các Manager đã giao trong một dự án, cho người đứng ngoài (`tropero status`). */
+export interface ProjectWorkView {
+  /** Thư mục Git chung của dự án, ví dụ `/src/app/.git`. */
+  project: string;
+  /** Phân công chưa kết thúc, cũ trước. */
+  work: Array<{
+    lead: string;
+    title: string;
+    /** `preparing`: worktree đang được dựng. `open`. `ending`: Lead đã đóng, worktree chờ gỡ. */
+    state: "preparing" | "open" | "ending";
+    branch: string;
+    /** Nhánh đích, tên ngắn, ví dụ `main`. */
+    target: string;
+    path: string;
+    ageMs: number;
+    /** Lần nộp gần nhất; `null`: chưa nộp gì. `reason`: vì sao bị trả về hay rút lại. */
+    submission: { head: string; state: string; reason: string | null } | null;
+    /** Lần nộp đó đang ở đâu, trong một vế câu, ví dụ `submission 4f2a9c01d3 being checked by tropero`. */
+    standing: string;
+  }>;
+  /** Các Lead có lần nộp tropero chưa xét xong, theo thứ tự xét. */
+  queue: string[];
+}
+
 /** Ghế đứng đầu một cây, trong chuỗi truy vết (D65). Mọi mốc thời gian của chuỗi là mili giây từ epoch. */
 export interface AuditSeat {
   handle: string;

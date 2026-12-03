@@ -10,7 +10,7 @@ import { MIN_GIT, gitVersion } from "@tropero/git";
 import type { HostAdapter } from "@tropero/host";
 import { Ledger, SEAT_ROLES, type LeadMode, type SeatRole } from "@tropero/ledger";
 import { createMcpHandler } from "@tropero/mcp";
-import { Orchestrator, type InboxItem, type OrchestratorOptions, type TreeView, type WorkOptions } from "@tropero/orchestrator";
+import { Orchestrator, type InboxItem, type OrchestratorOptions, type ProjectWorkView, type TreeView, type WorkOptions } from "@tropero/orchestrator";
 import { Rooms } from "@tropero/rooms";
 import { Runtime } from "@tropero/runtime";
 
@@ -79,6 +79,8 @@ export interface StatusReport {
   counters: Record<string, number>;
   /** Vì sao Manager trên máy này không giao được việc cho Lead; `null`: giao được. */
   workOff: string | null;
+  /** Việc các Manager đã giao và chưa kết thúc, theo dự án. */
+  work: ProjectWorkView[];
 }
 
 const infoFile = (home: string) => path.join(home, "daemon.json");
@@ -257,6 +259,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           ...Object.fromEntries(Object.entries(ledger.counts()).map(([key, value]) => [`ledger.${key}`, value])),
         },
         workOff,
+        work: orchestrator.workOverview(),
       };
     };
     const control = async (req: http.IncomingMessage, res: http.ServerResponse, route: string, query: URLSearchParams): Promise<void> => {
