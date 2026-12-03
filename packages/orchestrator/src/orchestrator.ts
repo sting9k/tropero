@@ -348,7 +348,7 @@ export class Orchestrator implements ToolSurface {
       notify: (item) => this.options.onNeedsHuman?.(item),
     });
     const callHuman = () => this.calls.sweep();
-    this.approvals = new Approvals({ ledger: this.ledger, callHuman });
+    this.approvals = new Approvals({ ledger: this.ledger, callHuman, lapse: () => this.requests.sweep() });
     this.day = new DayBudget({ ledger: this.ledger, limits: this.limits, clock: this.clock, callHuman, touch: (id) => this.touch(id), exposure: () => this.exposure() });
     this.environment = new Environment({
       host: this.host,
@@ -392,13 +392,14 @@ export class Orchestrator implements ToolSurface {
     });
     this.evidence = new Evidence({ ledger: this.ledger, limits: this.limits, modelChoices: this.modelChoices, oversees: (callerId, treeId) => this.supervision.oversees(callerId, treeId) });
     this.intents = new Intents({ host: this.host, ledger: this.ledger, limits: this.limits, transcriptLimit: this.transcriptLimit });
-    this.asks = new Asks({ ledger: this.ledger, clock: this.clock, limits: this.limits, intents: this.intents, callHuman, touch: (id) => this.touch(id) });
+    this.asks = new Asks({ ledger: this.ledger, clock: this.clock, limits: this.limits, intents: this.intents, requireStanding: (seat, operation) => this.requireStanding(seat, operation), callHuman, touch: (id) => this.touch(id) });
     this.requests = new Requests({
       ledger: this.ledger,
       clock: this.clock,
       limits: this.limits,
       approvals: this.approvals,
       intents: this.intents,
+      requireStanding: (caller, operation) => this.requireStanding(caller, operation),
       approveWaitMs: options.approveWaitMs ?? 20_000,
       callHuman,
       touch: (id) => this.touch(id),
@@ -2470,8 +2471,9 @@ export class Orchestrator implements ToolSurface {
   private async runPump(): Promise<void> {
     if (!this.host.isConnected()) {
       // Mất kết nối thì không biết thêm gì về agent; lúc nối lại sẽ có một vòng đầy đủ.
-      // Riêng thang câu hỏi vẫn phải leo: người dùng cần được báo dù host đang chết.
+      // Riêng thang câu hỏi vẫn phải leo: người dùng cần được báo dù host đang chết. Hạn của mục chờ duyệt cũng không chờ host.
       if (this.fullPending) await this.guarded(async () => this.followUpQuestions(false));
+      if (this.fullPending) await this.guarded(async () => this.requests.sweep());
       return;
     }
     const started = Date.now();

@@ -40,6 +40,8 @@ export class Requests {
     limits: OrchestratorLimits;
     approvals: Approvals;
     intents: Intents;
+    /** Ném lời từ chối khi phiên xin đã bị đóng hoặc bị người dừng; đọc lại từ sổ cái. */
+    requireStanding(caller: SessionRow, operation: string): void;
     /** Người chờ kết cục ở dòng lệnh lâu nhất chừng này; việc dài hơn thì chạy tiếp ở nền. */
     approveWaitMs: number;
     callHuman(): void;
@@ -88,16 +90,25 @@ export class Requests {
     const intent = await intents.capture(caller, null, null, { always: true });
     if (!intent) throw refuse("The user has not asked you for anything yet. Approval is asked only for something the user's request needs.", "Wait until the user tells you what they want.");
     const admit = () => {
+      // Phiên xin bị đóng hay bị dừng trong một quãng chờ: mục của nó sẽ nằm chờ người mà không ai nhận kết cục.
+      this.deps.requireStanding(caller, `tool.${spec.tool}`);
       const last = store.latestApprovalFor(spec.kind, spec.subject);
       const ago = last ? `${describeAge(clock.now() - (last.decidedAt ?? last.createdAt))} ago` : "";
+      // Mục còn mở bao giờ cũng của chính phiên này: mục của một phiên đã đóng bị rút cùng nó (`drop`).
       if (last?.state === "open") {
         throw refuse(`You asked for exactly this ${ago} (item ${last.id}), and it is still waiting for the user.`, "Do not ask again: tropero keeps reminding the user, and tells you the outcome in a message.");
       }
+      // Việc đã duyệt thì chạy tới cùng dù phiên xin nó đã đóng: Chief kế nhiệm không xin lại trong lúc đó.
+      const mine = last?.askedBy === caller.id;
       if (last?.state === "approved" && last.finishedAt === null) {
-        throw refuse(`The user approved exactly this ${ago} (item ${last.id}), and tropero is doing it now.`, "Wait for the message with the outcome.");
+        throw refuse(
+          `The user approved exactly this ${ago} (item ${last.id}${mine ? "" : `, which ${this.handleOf(last.askedBy)} asked for`}), and tropero is doing it now.`,
+          mine ? "Wait for the message with the outcome." : "Do not ask for it again. No message about it comes to you: look at what is there once it is done.",
+        );
       }
-      // Lời từ chối là lời mới nhất của người về việc này: chỉ lời người nói sau đó mới mở lại được nó.
-      if (last?.state === "denied" && !intents.spokeAfter(intent, intents.heard(last.intentId === null ? null : ledger.getIntent(last.intentId)))) {
+      // Lời từ chối là lời mới nhất của người về việc này với phiên đã nghe nó: chỉ lời người nói với phiên đó sau đấy mới mở lại
+      // được. Một Chief kế nhiệm chưa bị từ chối điều gì, và bản ghi lời của nó không so được với bản của Chief trước.
+      if (last?.state === "denied" && mine && !intents.spokeAfter(intent, intents.heard(last.intentId === null ? null : ledger.getIntent(last.intentId)))) {
         throw refuse(
           `The user refused exactly this ${ago} (item ${last.id}), and has told you nothing since.`,
           "Ask for it again only after the user tells you something new about it, and do not reach the same end another way.",

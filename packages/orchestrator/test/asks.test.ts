@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { isTroperoError } from "@tropero/core";
 import type { InboxItem } from "@tropero/orchestrator";
 import type { SessionRow } from "@tropero/ledger";
-import { ASKED, quiesce, reply, shop, until, type Shop } from "./world.ts";
+import { ASKED, hold, quiesce, reply, shop, until, type Shop } from "./world.ts";
 
 const WHICH = "Which database should the retry run against: staging or production?";
 const WHEN = "May the work wait until Monday?";
@@ -73,6 +73,51 @@ describe("a question from a Manager or the Chief to the user", () => {
     await until(() => asked(s).length === 1, "the Manager's question leaves the inbox");
     assert.deepEqual(asked(s), [["chief-1", WHEN, true, 'tropero answer chief-1 "<your answer>"']]);
     noSurprises(s);
+  });
+
+  it("is not closed by words the user typed at the command line for something else, such as the reason for refusing a request", async () => {
+    const s = await shop();
+    const chief = await s.w.orchestrator.openSeat({ role: "chief", provider: "fake/model", cwd: s.dir });
+    await s.w.say("Keep me posted.", chief);
+    await s.w.ok(chief, "ask_user", { question: WHEN });
+    await s.w.ok(chief, "stop_hierarchy", { scope: "target", staff: "manager-1", reason: "It keeps retrying a failing migration." });
+    const item = s.w.orchestrator.inbox().find((entry) => entry.kind === "approval") as InboxItem;
+    await s.w.orchestrator.decide({ id: Number(item.key.split(":")[1]), approve: false, note: "Not now: the release is tomorrow." });
+    await quiesce(s.w);
+    // Lý do từ chối là lời của người với Chief, nhưng về một việc khác: câu hỏi vẫn chờ.
+    assert.deepEqual(asked(s), [["chief-1", WHEN, true, 'tropero answer chief-1 "<your answer>"']]);
+
+    await s.w.say("Yes, Monday is fine.", s.w.ledger.getSession(chief.id) as SessionRow);
+    await until(() => asked(s).length === 0, "the question leaves the inbox once the user answers in the session");
+    noSurprises(s);
+  });
+
+  it("is not recorded while tropero cannot read the conversation: what the user said just before it would later count as the answer", async () => {
+    const s = await shop();
+    // Người vừa nói thêm một câu mà tropero chưa chép; host mất kết nối đúng lúc Manager hỏi.
+    await s.w.say("Keep the public API as it is.", s.manager);
+    s.w.host.simulateDisconnect();
+    const result = await s.w.tool(s.manager, "ask_user", { question: WHICH });
+    s.w.host.simulateReconnect();
+    assert.equal(result.isError, true, result.text);
+    assert.match(result.text, /^The question was not recorded: tropero could not read this conversation just now \([^\n]+\), so it cannot tell which of the user's messages came before the question\.\nAsk again in a moment\. If the user is reading this session, ask them here instead\.$/);
+    assert.deepEqual(asked(s), []);
+
+    await s.w.ok(s.manager, "ask_user", { question: WHICH });
+    await quiesce(s.w);
+    assert.deepEqual(asked(s).map(([seat]) => seat), ["manager-1"], "what the user said before the question does not close it");
+  });
+
+  it("is not recorded for a seat that was closed while tropero was reading its conversation: nobody would be there for the answer", async () => {
+    const s = await shop();
+    const reading = hold(s.w, "readTranscript");
+    const asking = s.w.tool(s.manager, "ask_user", { question: WHICH });
+    await until(reading.reached, "tropero to be reading the conversation");
+    await s.w.orchestrator.closeSeat({ session: "manager-1" });
+    reading.release();
+    const result = await asking;
+    assert.deepEqual([result.isError, result.text.split("\n")[0]], [true, "This session is not registered with tropero, or has been closed."]);
+    assert.deepEqual(asked(s), []);
   });
 
   it("is closed at the next start by what the user said to the seat while tropero was not running", async () => {

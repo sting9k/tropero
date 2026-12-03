@@ -3,7 +3,7 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import type { SessionRow } from "@tropero/ledger";
-import { TOOLS, WORK, project, quiesce, reply, repo, toNoon, until, world, type Tuning } from "./world.ts";
+import { TOOLS, WORK, hold, project, quiesce, reply, repo, toNoon, until, world, type Tuning } from "./world.ts";
 
 const SAID = "Make the login retry three times. Also tidy the notes folder.";
 const PART = "The login retry is yours.";
@@ -283,6 +283,31 @@ describe("a Chief opening a Manager or a Lead for something the user asked it fo
     assert.deepEqual([elsewhere[0]?.isError, elsewhere[0]?.text.split("\n")[0]], [true, "3 Leads, Managers and Chiefs are open, and from 3 on you cannot open another."]);
     assert.deepEqual(d.seats(), ["lead-1", "chief-1", "lead-2"]);
     await quiesce(d.w);
+  });
+
+  it("opens nothing, and starts no session on the agent host, for a Chief that was closed or halted while tropero was reading what the user told it", async () => {
+    for (const stop of ["close", "halt"] as const) {
+      const d = await desk();
+      const { createSession } = d.w.host;
+      let created = 0;
+      d.w.host.createSession = (spec) => {
+        created++;
+        return createSession.call(d.w.host, spec);
+      };
+      const reading = hold(d.w, "readTranscript");
+      const starting = d.w.tool(d.chief, "start_coordinator", { role: "manager", directory: d.dir, part: PART });
+      await until(reading.reached, "tropero to be reading the conversation of the Chief");
+      if (stop === "close") await d.w.orchestrator.closeSeat({ session: "chief-1" });
+      else await d.w.orchestrator.haltSeats({ session: "chief-1" });
+      reading.release();
+      const result = await starting;
+      assert.deepEqual(
+        [result.isError, result.text.split("\n")[0]?.replace(/\b\d+s\b/, "0s")],
+        [true, stop === "close" ? "This session is not registered with tropero, or has been closed." : "The user halted this session 0s ago: no tool of tropero runs here until the user resumes it."],
+      );
+      // Không phiên host nào được tạo rồi dừng: lượt đầu của nó sẽ đã đọc lời người.
+      assert.deepEqual([d.seats().includes("manager-1"), created], [false, 0]);
+    }
   });
 
   it("hands the new Manager the unfinished work that the Manager before it gave in the project, and says so to the Chief", async () => {

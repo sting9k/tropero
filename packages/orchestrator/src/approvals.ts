@@ -24,7 +24,8 @@ export interface ApprovalHandler {
  */
 export class Approvals {
   private readonly handlers = new Map<string, ApprovalHandler>();
-  private readonly deps: { ledger: Ledger; callHuman(): void };
+  /** `lapse`: chuyển các mục đã quá hạn sang `expired` và báo bên xin; gọi trước mỗi quyết định, để một mục quá hạn không được duyệt. */
+  private readonly deps: { ledger: Ledger; callHuman(): void; lapse(): void };
 
   constructor(deps: Approvals["deps"]) {
     this.deps = deps;
@@ -61,6 +62,8 @@ export class Approvals {
 
   async decide(input: DecideInput): Promise<Decision> {
     const operation = "orchestrator.decide";
+    // Hạn của một mục không chờ vòng quét: vòng đó có thể chưa chạy (vừa khởi động, host đang mất kết nối).
+    this.deps.lapse();
     const found = this.deps.ledger.work.getApproval(input.id);
     if (!found) {
       throw new TroperoError({ category: "target_not_found", operation, message: `Nothing numbered ${input.id} is waiting for your approval.`, nextAction: 'Run "tropero inbox" to see what is waiting.' });

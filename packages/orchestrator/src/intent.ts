@@ -74,8 +74,9 @@ export class Intents {
    * Lời của người mà một lần giao của `caller` phục vụ (D24). Phiên gốc: chép từ transcript của chính nó, nối vào bản đã ghi lần trước,
    * để tin cũ không mất khi transcript dài quá tầm đọc. Agent: chuyển tiếp đúng bản mà nhiệm vụ của nó đang mang, không tự chép gì.
    */
-  async capture(caller: SessionRow, own: RequestRow | null, typed: Said | null = null, options: { always?: boolean } = {}): Promise<IntentRow | null> {
+  async capture(caller: SessionRow, own: RequestRow | null, typed: Said | null = null, options: { always?: boolean; fresh?: boolean } = {}): Promise<IntentRow | null> {
     // `always`: bản bàn giao của chính phiên gốc cần lời của người kể cả khi việc chép cho agent đang tắt.
+    // `fresh`: người gọi cần biết chắc mọi lời người đã nói tới lúc này; không đọc được transcript thì ném lỗi, không trả bản cũ.
     if (this.limits.intentMaxChars <= 0 && !options.always) return null;
     if (own) return own.intentId === null ? null : this.ledger.getIntent(own.intentId);
     let transcript: TranscriptEntry[] = [];
@@ -83,7 +84,7 @@ export class Intents {
       transcript = await this.host.readTranscript(caller.hostSessionId, { limit: this.transcriptLimit });
     } catch (error) {
       // Mất host thì không đọc được gì mới; lời đổi việc và lời tiếp tục vẫn xếp hàng được, với bản đã ghi lần trước.
-      if (!(isTroperoError(error) && error.category === "host_unavailable")) throw error;
+      if (options.fresh || !(isTroperoError(error) && error.category === "host_unavailable")) throw error;
       if (!typed) return this.ledger.latestIntent(caller.id);
     }
     // Đọc bản ghi sau lần chờ ở trên: từ đây tới lúc ghi không còn `await`, nên một lần ghi chen giữa (lời gõ ở dòng lệnh) không bị đè mất.
@@ -131,11 +132,15 @@ export class Intents {
     return dropped + messages.length;
   }
 
-  /** Sau vị trí `heard`, người có nói thẳng với phiên gốc lời nào không. Lời nó nhận qua một ghế khác (D70, D100) không tính. */
-  spokeAfter(latest: IntentRow | null, heard: number): boolean {
+  /**
+   * Sau vị trí `heard`, người có nói thẳng với phiên gốc lời nào không. Lời nó nhận qua một ghế khác (D70, D100) không tính.
+   * `chatOnly`: chỉ tính tin người nhắn trong phiên; lời gõ ở dòng lệnh cho một việc khác (trả lời một agent, lý do từ chối một
+   * lời xin) không tính.
+   */
+  spokeAfter(latest: IntentRow | null, heard: number, chatOnly = false): boolean {
     if (!latest) return false;
     const { messages, dropped } = parseIntent(latest);
-    return messages.some((entry, index) => dropped + index >= heard && (typeof entry === "string" || entry.to === undefined));
+    return messages.some((entry, index) => dropped + index >= heard && (typeof entry === "string" || (!chatOnly && entry.to === undefined)));
   }
 
   /**

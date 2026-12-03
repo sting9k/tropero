@@ -6,7 +6,7 @@ import { isTroperoError, sleep } from "@tropero/core";
 import type { SeatRole, SessionRow, SubmissionRow } from "@tropero/ledger";
 import { describeHalt, haltNotice, staffHaltedMessage } from "@tropero/orchestrator";
 import { gitShim } from "../../git/test/shim.ts";
-import { DONE, MINUTE, TOOLS, WORK, busy, commit, nest, project, quiesce, repo, sh, shop, until, workReport, world, type World } from "./world.ts";
+import { DONE, MINUTE, TOOLS, WORK, busy, commit, hold, nest, project, quiesce, repo, sh, shop, until, workReport, world, type World } from "./world.ts";
 
 const SAID = "Stop the work at once if the migration starts to fail.";
 const WHY = "The migration is failing on every run, and the Leads keep retrying it.";
@@ -44,20 +44,6 @@ const NOTICE = (when: string, agents: string) =>
     "The user resumed you, so the work goes on. Look at where it stands before you act: what you had started may be half done.",
   ].join("\n");
 
-/** Giữ lời gọi kế tiếp tới một phép của host cho tới `release()`; `reached()`: lời gọi đó đã tới host. Các lời gọi sau đi thẳng. */
-function hold<K extends "createSession" | "listModels">(w: World, method: K) {
-  const real = w.host[method] as (...args: unknown[]) => Promise<unknown>;
-  let reached = false;
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => (release = resolve));
-  (w.host as unknown as Record<K, typeof real>)[method] = async (...args) => {
-    (w.host as unknown as Record<K, typeof real>)[method] = real;
-    reached = true;
-    await held;
-    return real.apply(w.host, args);
-  };
-  return { reached: () => reached, release };
-}
 /** Tên các phiên host còn mở. */
 const live = async (w: World) => (await w.host.listSessions()).filter((session) => session.status !== "closed").map((session) => session.title).sort();
 

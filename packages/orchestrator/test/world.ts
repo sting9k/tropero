@@ -274,6 +274,24 @@ export async function nest(w: World, owner: SessionRow, handle: string, prompt: 
 }
 
 /** Chờ hệ thống lắng xuống rồi khẳng định không có lỗi nền và sổ cái nhất quán. */
+/**
+ * Giữ lời gọi kế tiếp tới một phép của host cho tới `release()`; `reached()`: lời gọi đó đã tới host. Các lời gọi sau đi thẳng.
+ * Để dựng đúng thứ tự "một việc đang chờ host thì một việc khác xảy ra".
+ */
+export function hold<K extends "createSession" | "listModels" | "readTranscript">(w: World, method: K) {
+  const real = w.host[method] as (...args: unknown[]) => Promise<unknown>;
+  let reached = false;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  (w.host as unknown as Record<K, typeof real>)[method] = async (...args) => {
+    (w.host as unknown as Record<K, typeof real>)[method] = real;
+    reached = true;
+    await held;
+    return real.apply(w.host, args);
+  };
+  return { reached: () => reached, release };
+}
+
 export async function quiesce(w: World): Promise<void> {
   await sleep(60);
   await w.orchestrator.pump();

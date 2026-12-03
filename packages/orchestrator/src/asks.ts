@@ -1,4 +1,4 @@
-import { TroperoError, type Clock, type SessionId } from "@tropero/core";
+import { TroperoError, isTroperoError, type Clock, type SessionId } from "@tropero/core";
 import type { AskRow, Ledger, SessionRow } from "@tropero/ledger";
 import type { Intents } from "./intent.ts";
 import { describeAge, plural, userAnswerMessage } from "./messages.ts";
@@ -13,7 +13,16 @@ export const USER_ANSWER_KIND = "user_answer";
  * cùng mọi việc ghế giao về sau. Không có kiểu dữ liệu nào cho "câu trả lời".
  */
 export class Asks {
-  private readonly deps: { ledger: Ledger; clock: Clock; limits: OrchestratorLimits; intents: Intents; callHuman(): void; touch(id: SessionId): void };
+  private readonly deps: {
+    ledger: Ledger;
+    clock: Clock;
+    limits: OrchestratorLimits;
+    intents: Intents;
+    /** Ném lời từ chối khi ghế đã bị đóng hoặc bị người dừng; đọc lại từ sổ cái. */
+    requireStanding(seat: SessionRow, operation: string): void;
+    callHuman(): void;
+    touch(id: SessionId): void;
+  };
   /** Sự kiện của host có thể đã lỡ (lúc khởi động, lúc vừa nối lại): lượt xét kế tiếp xem mọi ghế đang hỏi, không chỉ ghế vừa có sự kiện. */
   private behind = true;
 
@@ -29,7 +38,18 @@ export class Asks {
       throw refuse(`The question has ${question.length} characters, and the limit is ${limits.mailMaxChars}.`, "Ask one thing: what you need decided, the options you see, and what waits on the answer. Point to results by their ref instead of quoting them.");
     }
     // Chép lời người trước khi ghi câu hỏi: `heard` phải đếm cả lời người đã nói tới lúc này, để lời đó không bị tính là câu trả lời.
-    const intent = await intents.capture(seat, null, null, { always: true }).catch(() => ledger.latestIntent(seat.id));
+    // Không đọc được transcript thì không biết lời nào đứng trước câu hỏi: câu hỏi không được ghi, vì lời người đã nói sẽ đóng nó.
+    const intent = await intents.capture(seat, null, null, { always: true, fresh: true }).catch((error: unknown) => {
+      throw new TroperoError({
+        category: isTroperoError(error) ? error.category : "host_unavailable",
+        operation: `tool.${ASK_USER.name}`,
+        message: `The question was not recorded: tropero could not read this conversation just now (${error instanceof Error ? error.message : String(error)}), so it cannot tell which of the user's messages came before the question.`,
+        nextAction: "Ask again in a moment. If the user is reading this session, ask them here instead.",
+        cause: error,
+      });
+    });
+    // Ghế bị đóng trong lúc chờ đọc transcript: câu hỏi của nó sẽ nằm trong hàng chờ của người mà không ai nhận câu trả lời.
+    this.deps.requireStanding(seat, `tool.${ASK_USER.name}`);
     // Từ đây không còn `await`: hai lời gọi cùng lúc không cùng lọt qua trần.
     const open = ledger.openAsks(seat.id);
     const same = open.find((ask) => ask.question === question);
@@ -133,7 +153,8 @@ export class Asks {
         this.behind = true;
         continue;
       }
-      const answered = asks.filter((ask) => intents.spokeAfter(latest, ask.heard)).map((ask) => ask.id);
+      // Chỉ tin người nhắn trong phiên: lời gõ ở dòng lệnh cho một việc khác không phải câu trả lời (`tropero answer` tự đóng câu hỏi).
+      const answered = asks.filter((ask) => intents.spokeAfter(latest, ask.heard, true)).map((ask) => ask.id);
       if (answered.length === 0) continue;
       ledger.closeAsks(answered);
       closed = true;

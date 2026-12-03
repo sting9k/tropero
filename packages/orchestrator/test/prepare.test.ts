@@ -9,7 +9,7 @@ import { buildClone, placeRepository } from "@tropero/git";
 import type { SessionRow } from "@tropero/ledger";
 import type { InboxItem } from "@tropero/orchestrator";
 import { gitServer, type GitServer } from "../../git/test/remote.ts";
-import { MINUTE, TOOLS, project, quiesce, repo, sh, until, world, type Tuning } from "./world.ts";
+import { MINUTE, TOOLS, hold, project, quiesce, repo, sh, until, world, type Tuning } from "./world.ts";
 
 const SAID = "Set up a shop project and get the login work going.";
 const HOUR = 60 * MINUTE;
@@ -345,6 +345,49 @@ describe("what a session asked the user to approve", () => {
     assert.equal(await failure(d.w.orchestrator.decide({ id: 1, approve: true })), "Item 1 was already expired.");
     assert.equal(existsSync(d.target), false);
     assert.equal(await d.ask(), ASKED(2));
+  });
+
+  it("lapses on time without waiting for a sweep: an approval typed after the limit does nothing, and the item leaves the list while the agent host is away", async () => {
+    const d = await desk();
+    await d.ask();
+    d.w.advance(24 * HOUR + MINUTE);
+    // Chưa vòng quét nào chạy từ lúc hết hạn.
+    assert.equal(await failure(d.w.orchestrator.decide({ id: 1, approve: true })), "Item 1 was already expired.");
+    assert.equal(existsSync(d.target), false);
+    assert.match(await d.told(1), /The user did not decide within 24h on what you asked for \(item 1\)/);
+
+    assert.equal(await d.ask(), ASKED(2));
+    d.w.host.simulateDisconnect();
+    d.w.advance(24 * HOUR + MINUTE);
+    await d.w.orchestrator.pump();
+    assert.deepEqual(d.items(), []);
+    d.w.host.simulateReconnect();
+    assert.match(await d.told(2), /The user did not decide within 24h on what you asked for \(item 2\)/);
+  });
+
+  it("when refused, binds the session that was refused and not the Chief that comes after it: the next Chief may ask, and the user decides again", async () => {
+    const d = await desk();
+    await d.ask();
+    await d.w.orchestrator.decide({ id: 1, approve: false });
+    assert.match(await d.refused(), /^The user refused exactly this \d+s ago \(item 1\), and has told you nothing since\./);
+
+    await d.w.orchestrator.closeSeat({ session: "chief-1" });
+    const next = await d.w.orchestrator.openSeat({ role: "chief", provider: "fake/chief", cwd: project() });
+    await d.w.say("Set up the shop project.", next);
+    assert.equal((await d.w.tool(next, "prepare_repository", { directory: d.target })).text, ASKED(2));
+    d.noSurprises();
+  });
+
+  it("is not put before the user for a session that was closed while it was asking", async () => {
+    const d = await desk();
+    const reading = hold(d.w, "readTranscript");
+    const asking = d.w.tool(d.chief, "prepare_repository", { directory: d.target });
+    await until(reading.reached, "tropero to be reading what the user told the Chief");
+    await d.w.orchestrator.closeSeat({ session: "chief-1" });
+    reading.release();
+    const result = await asking;
+    assert.deepEqual([result.isError, result.text.split("\n")[0]], [true, "This session is not registered with tropero, or has been closed."]);
+    assert.deepEqual(d.items(), []);
   });
 
   it("is withdrawn when the session that asked is closed", async () => {
