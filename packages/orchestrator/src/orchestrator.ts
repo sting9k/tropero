@@ -1,6 +1,4 @@
 import { createHash, randomBytes } from "node:crypto";
-import { statSync } from "node:fs";
-import path from "node:path";
 import {
   TroperoError,
   isTroperoError,
@@ -11,42 +9,39 @@ import {
   sleep,
   systemClock,
   type Clock,
-  type MessageId,
   type SessionId,
   type ToolDefinition,
   type ToolResult,
   type ToolSurface,
 } from "@tropero/core";
-import { planLaunch, type AgentDefinition, type Roster } from "@tropero/definitions";
-import { finalMessage, wasProcessed, type AgentCapability, type HostAdapter, type HostEvent, type HostModel, type HostSession, type McpServerSpec, type TranscriptEntry, type TurnOutcome } from "@tropero/host";
+import type { AgentDefinition } from "@tropero/definitions";
+import { finalMessage, wasProcessed, type AgentCapability, type HostAdapter, type HostEvent, type HostSession, type TranscriptEntry, type TurnOutcome } from "@tropero/host";
 import {
-  AGENT_OUTCOMES,
   type AgentOutcome,
-  type Attachment,
   type Brief,
   type Claims,
   type CriterionClaim,
-  type IntentRow,
   type LeadMode,
   type Ledger,
   type NoticeRow,
   type OutboxRow,
-  type RenewReason,
   type RequestRow,
   type ResultRow,
-  type ResultStatus,
   type SessionRole,
   type SessionRow,
-  type TreeCounter,
-  type TreeRow,
 } from "@tropero/ledger";
 import { OPERATION_LABEL, createTrackedSession, renewTrackedSession, type FlushReport, type Outbox } from "@tropero/runtime";
+import { TreeBudgets } from "./budget.ts";
+import { Evidence, RESULT_REF, RESULT_REFS, endedCleanly } from "./evidence.ts";
+import { formatTokens, isRunning, label } from "./format.ts";
+import { describeAgents, describeDelegation, describeError, describeStop, stopFailures } from "./describe.ts";
+import { Intents } from "./intent.ts";
+import { Models } from "./models.ts";
+import { RootHealth } from "./root-health.ts";
+import { Views } from "./views.ts";
 import { describeLane, laneOutside, lanesOverlap, normalizeLane, WHOLE_DIRECTORY } from "./lanes.ts";
 import {
-  SYSTEM_PREFIX,
   answerMessage,
-  budgetRaisedMessage,
-  budgetWarningMessage,
   childBrief,
   criterionId,
   describeAge,
@@ -60,16 +55,10 @@ import {
   plural,
   quoteAgentText,
   reanchorMessage,
-  redeliveryMessage,
-  renderClaims,
   resumeBrief,
   steerMessage,
   truncateMiddle,
-  type BriefTerms,
-  type CriterionView,
   type IntentView,
-  type NoticeView,
-  type ResultView,
 } from "./messages.ts";
 import {
   AGENT_TOOLS,
@@ -85,6 +74,25 @@ import {
   requireList,
   requireText,
 } from "./tools.ts";
+import {
+  DEFAULT_HEALTH_EVERY_MS,
+  DEFAULT_LIMITS,
+  LEAD_MODES,
+  MCP_SERVER_NAME,
+  classifyFailure,
+  type AgentView,
+  type Delegation,
+  type EndReason,
+  type InboxItem,
+  type OrchestratorLimits,
+  type OrchestratorOptions,
+  type RenewReport,
+  type StopReport,
+  type SystemEnd,
+  type TermsInput,
+  type TreeBudget,
+  type TreeView,
+} from "./types.ts";
 
 /** `kind` của tin gửi chủ: câu hỏi, ghi chú và kết quả của các agent. */
 export const UPDATES_KIND = "updates";
@@ -94,13 +102,6 @@ const INPUT_KINDS = ["answer", "steer", "interrupt", "nudge", "resume", "reancho
 const ADVISORY_KINDS = ["steer", "reanchor"];
 /** Ý định dừng một cây agent, ghi trước khi chạm vào host. */
 export const STOP_AGENT = "stop_agent";
-/** Loại tin trong hộp thư đi: tropero báo phiên gốc về trần token của cây. */
-export const BUDGET_KIND = "budget";
-/** Tin giao lại cho phiên gốc (D40); `refId` là id của tin gốc. Tin loại này không bao giờ được giao lại. */
-export const REDELIVERY_KIND = "redelivery";
-/** Danh sách model của host được giữ chừng này: nó chỉ đổi khi người cài lại provider. */
-const MODEL_LIST_TTL_MS = 10 * 60_000;
-const MESSAGE_MARKS = /<tropero-message id="([^"]+)"\/>/g;
 /** Quá chừng này mà vẫn không dừng xong một cây sau khi khởi động lại thì thôi thử. */
 const STOP_RECOVERY_WINDOW_MS = 10 * 60_000;
 /** Các tool agent dùng để nói về nhiệm vụ đang làm của chính nó. */
@@ -118,39 +119,11 @@ const TYPED_AS: Record<string, { field: string; what: string } | null> = {
   // Lý do dừng không phải lời dặn cho agent nào.
   stop_agent: null,
 };
-/** Độ dài tối đa của một dòng khi đọc báo cáo theo trang. */
-const EVIDENCE_LINE_CHARS = 4_000;
-const RESULT_REF = /^result:([A-Za-z0-9_-]+)#(\d+)$/;
-const RESULT_REFS = /result:[A-Za-z0-9_-]+#\d+/g;
-const INTENT_REF = /^intent:(\d+)$/;
-/** Tin do tropero gửi: mang tiền tố hệ thống, hoặc dấu của một tin hay một yêu cầu. Mọi tin user khác là của người. */
-const TROPERO_MARK = /<tropero-(?:message|request) id="/;
-/** Một tên do agent đặt (tên tool, tiêu đề phiên), trước khi in vào câu của tropero: một dòng, ngắn. */
-const label = (text: string) => text.replaceAll(/\s+/g, " ").trim().slice(0, 80);
-/**
- * Vị trí trong `said` (những gì vừa đọc từ transcript) của tin đầu tiên chưa có trong `kept` (bản đã ghi). Tìm đoạn đuôi dài nhất
- * của `kept` xuất hiện liền mạch trong `said`; cả hai đều có thể đã mất phần đầu (bản ghi có trần, transcript có tầm đọc).
- * Ví dụ `kept = [c, d]`, `said = [a, b, c, d, e]` → `4`. Không trùng đoạn nào thì mọi tin vừa đọc là mới: `0`.
- */
-function newFrom(kept: string[], said: string[]): number {
-  for (let length = Math.min(kept.length, said.length); length > 0; length--) {
-    const tail = kept.slice(-length);
-    // Đoạn dài hơn chỉ khớp được khi nó bắt đầu từ đầu `said` hoặc phủ trọn `kept`: nếu không thì còn tin của `kept` đứng trước mà lệch.
-    for (let end = length; end <= said.length; end++) {
-      const start = end - length;
-      if (length < kept.length && start > 0) break;
-      if (tail.every((text, index) => text === said[start + index])) return end;
-    }
-  }
-  return 0;
-}
 
 /** Bản bàn giao của một Lead đổi phiên: số kết quả gần nhất được liệt kê, và độ dài tối đa của ghi chú phiên trước viết. */
 const HANDOFF_RESULTS = 10;
 const HANDOFF_NOTE_CHARS = 8_000;
 
-/** Các chế độ của Lead, và nhóm tool gốc của chế độ chỉ điều phối: không sửa file, không shell, không web. */
-export const LEAD_MODES: readonly LeadMode[] = ["flexible", "orchestrate"];
 const ORCHESTRATE_CAPABILITIES: readonly AgentCapability[] = ["read", "search", "skills"];
 
 /** Giới hạn tropero tự thêm cho agent loại chỉ đọc chạy trên provider không giới hạn được tool. */
@@ -159,361 +132,6 @@ const ACCEPTANCE_MAX = 8;
 const CONSTRAINTS_MAX = 8;
 const WRITES_MAX = 20;
 
-/**
- * Vì sao hệ thống tự ghi một kết quả. Tập đóng: chủ dựa vào mã này để quyết giao lại hay không.
- * - `quota`, `auth`: provider từ chối; giao lại cho cùng provider sẽ hỏng y như cũ.
- * - `budget_exceeded`: tropero dừng agent ở một trần cứng của nhiệm vụ.
- * - `tree_budget_exceeded`: cả cây chạm trần token; agent không làm gì sai, và tiếp tục được khi người nới trần.
- * - `owner_ended`: bị dừng vì chủ của nó kết thúc mà không báo cáo.
- * - `stopped`: bị chính chủ dừng bằng `stop_agent`.
- * - `turn_canceled`: lượt bị huỷ ngay trên host (ví dụ người bấm dừng trong giao diện của host), không qua tropero.
- */
-export type EndReason =
-  | "session_missing"
-  | "session_error"
-  | "turn_failed"
-  | "turn_lost"
-  | "never_started"
-  | "undeliverable"
-  | "no_report"
-  | "quota"
-  | "auth"
-  | "budget_exceeded"
-  | "tree_budget_exceeded"
-  | "owner_gone"
-  | "owner_ended"
-  | "stopped"
-  | "turn_canceled";
-
-/** Ví dụ `"API Error: 429 rate_limit_error"` → `quota`; `"Invalid API key · Please run /login"` → `auth`. */
-export function classifyFailure(error: string): "quota" | "auth" | "turn_failed" {
-  if (/\b429\b|rate.?limit|quota|usage limit|credit balance|overloaded|insufficient.{0,20}(balance|credit)/i.test(error)) return "quota";
-  if (/\b401\b|\b403\b|unauthori[sz]ed|authenticat|not logged in|invalid api key|\/login|oauth/i.test(error)) return "auth";
-  return "turn_failed";
-}
-/** Tên MCP server của tropero trong cấu hình agent; Claude thấy tool dưới dạng `mcp__tropero__delegate_agent`. */
-export const MCP_SERVER_NAME = "tropero";
-
-export interface OrchestratorLimits {
-  /** Số agent một chủ được cho chạy cùng lúc. */
-  maxActiveAgents: number;
-  /** Số ký tự tối đa của một kết quả trong tin gửi chủ. Bản đầy đủ vẫn nằm trong sổ cái. */
-  resultMaxChars: number;
-  /** Số kết quả tối đa trong một tin. */
-  batchMaxResults: number;
-  /** Số câu hỏi một agent được hỏi chủ trong một nhiệm vụ. */
-  maxQuestionsPerTask: number;
-  /** Số ghi chú một agent được gửi chủ trong một nhiệm vụ. */
-  maxNotesPerTask: number;
-  /** Số ký tự tối đa của một câu hỏi hay một ghi chú gửi chủ. */
-  noticeMaxChars: number;
-  /** Số ký tự tối đa của một mục, và của cả lần đọc transcript. */
-  entryMaxChars: number;
-  transcriptMaxChars: number;
-  /** Số lần nhắc một agent kết thúc lượt mà không báo cáo, trước khi nhiệm vụ bị ghi là thất bại. */
-  maxReportNudges: number;
-  /** Quãng chờ trước mỗi lần nhắc chủ về một câu hỏi chưa trả lời. Ví dụ `[5 phút, 10 phút]`: nhắc ở phút 5 và phút 15. */
-  questionRemindAfterMs: number[];
-  /** Cứ chừng này chưa ai trả lời thì câu hỏi leo một bậc: cấp trên của chủ, rồi tới người. `0`: không leo. */
-  questionEscalateAfterMs: number;
-  /** Câu hỏi đã tới người mà vẫn mở thì báo lại sau mỗi quãng này. */
-  humanRepeatMs: number;
-  /** Số thứ đính kèm tối đa của một lần giao việc, và kích thước tối đa của một file đính kèm. */
-  maxAttachments: number;
-  attachmentMaxBytes: number;
-  /** Kết quả đính kèm dài hơn chừng này thì chỉ chép phần đầu và cuối vào lời giao việc. */
-  attachmentInlineChars: number;
-  /** Context của agent lúc xong từ mức này trở lên thì chủ được nhắc: mở agent mới kèm ref thường rẻ hơn tiếp tục. */
-  largeContextTokens: number;
-  /** Độ sâu tối đa của một cây, tính từ phiên gốc (độ sâu 0). `2`: gốc → agent → agent con. */
-  maxAgentDepth: number;
-  /** Số agent cùng mở trong một cây. */
-  maxTreeAgents: number;
-  /** Số lần một agent được giao việc trong một nhiệm vụ của nó. */
-  maxDelegationsPerTask: number;
-  /** Số lần một phiên được tiếp tục bằng `resume_agent`. */
-  maxResumes: number;
-  /** Lời của người chép vào một lời giao: tối đa chừng này ký tự, tin mới trước. `0`: không mang lời của người (D24 tắt). */
-  intentMaxChars: number;
-  /** Lời của người giữ trong sổ cái, đọc được bằng `read_evidence`. */
-  intentStoreChars: number;
-  /** Số ký tự tối đa của bằng chứng cho một tiêu chí trong tin gửi chủ. */
-  evidenceMaxChars: number;
-  /** Trần của một nhiệm vụ: số lượt, số token (vào cộng ra), và thời gian không kể lúc chờ chủ trả lời. `0`: không trần. */
-  taskMaxTurns: number;
-  taskMaxTokens: number;
-  taskMaxWallMs: number;
-  /** Tới phần này của một trần thì chủ được cảnh báo. */
-  budgetWarnRatio: number;
-  /**
-   * Trần của một cây: tổng token (vào cộng ra) của phiên gốc và mọi agent từng làm cho nó. Chạm trần thì mọi agent trong cây
-   * bị dừng và không giao thêm được, tới khi người nới bằng `tropero budget`. `0`: không trần.
-   */
-  treeMaxTokens: number;
-  /** Agent đang chạy mà chừng này không có bước mới nào thì chủ được cảnh báo. `0`: không dò. */
-  stalledAfterMs: number;
-  /** Cùng một lời gọi tool, cùng một kết quả, liên tiếp: tới lần này thì nhắc agent, và tới lần sau thì báo chủ. */
-  repeatNoteAt: number;
-  repeatAlertAt: number;
-  /** Phiên đã có context từ mức này trở lên thì không được tiếp tục bằng `resume_agent`; là phiên gốc thì người được khuyên đổi phiên (D50). */
-  retireContextTokens: number;
-  /** Context tụt quá nửa từ một mức ít nhất chừng này thì coi là vừa bị nén. */
-  compactionMinTokens: number;
-  /** Lúc đổi phiên của một Lead (D50): chờ phiên cũ viết ghi chú bàn giao tối đa chừng này, rồi đổi phiên mà không có ghi chú. */
-  renewNoteWaitMs: number;
-  /**
-   * Thời gian hoạt động của một nhiệm vụ được cộng theo từng vòng xử lý, mỗi lần tối đa chừng này. Một quãng dài hơn
-   * giữa hai vòng nghĩa là máy đã ngủ hoặc tropero đã tắt, không phải agent đã làm việc suốt quãng đó.
-   * Phải dài hơn chu kỳ quét (`sweepMs`), nếu không trần thời gian đếm thiếu.
-   */
-  activeStepMaxMs: number;
-}
-
-/**
- * Một thứ đang chờ được xử lý, nhìn từ phía người (D39): một câu hỏi hay một cảnh báo trên thang, trần token của một cây, hoặc một Lead nên đổi phiên.
- * Ví dụ: `{ kind: "question", session: "scout-1", tree: "lead-1", what: "scout-1 is waiting for an answer from lead-1", … }`.
- */
-export interface InboxItem {
-  /**
-   * `budget`: cây gần chạm trần token (`subject` là `warned`) hoặc đã chạm và bị dừng (`stopped`).
-   * `renew`: context của phiên gốc đã lớn tới mức nên đổi phiên (D50).
-   */
-  kind: "question" | "alert" | "budget" | "renew";
-  /** Cảnh báo: mã của điều được báo, ví dụ `stalled`. */
-  subject: string | null;
-  /** Phiên mà mục này nói về: agent đã hỏi hoặc bị cảnh báo; với `budget` là phiên gốc của cây. */
-  session: string;
-  /** Phiên gốc của cây chứa `session`. */
-  tree: string;
-  /** Phiên bên dưới người đang nợ việc xử lý; `null` với mục của cả cây. */
-  owner: string | null;
-  /** Tên nhiệm vụ của agent; rỗng với mục của cả cây. */
-  title: string;
-  /** Điều cần quyết, một dòng. */
-  what: string;
-  /** Nguyên văn câu hỏi hoặc cảnh báo; với `budget` là mức dùng so với trần. */
-  text: string;
-  /** Việc tropero đã làm về mục này. */
-  done: string;
-  /** Lệnh gõ được ngay; lệnh đầu là lệnh thường dùng nhất. */
-  next: string[];
-  since: number;
-  waitingMs: number;
-  /** `false`: còn ở một cấp bên dưới người, chưa tới lượt người. */
-  needsYou: boolean;
-}
-
-/** Kết quả một lần đổi phiên của Lead. */
-export interface RenewReport {
-  handle: string;
-  provider: string;
-  cwd: string;
-  mode: LeadMode;
-  /** Phiên host thứ mấy của Lead này. */
-  generation: number;
-  hostSessionId: string;
-  /** Phiên host vừa bị thay. */
-  replaced: string;
-  /** Số agent của Lead còn nhiệm vụ đang mở; chúng chạy tiếp và báo kết quả về phiên mới. */
-  agents: number;
-  /** Bản bàn giao có ghi chú của phiên trước không; không thì `noteMissing` nói vì sao. */
-  note: boolean;
-  noteMissing: string | null;
-}
-
-/** Trần token của một cây và mức đã dùng. */
-export interface TreeBudget {
-  /** Trần hiệu lực: trần trong cấu hình cộng phần người cho thêm. `null`: không trần. */
-  limit: number | null;
-  /** Phần người đã cho thêm bằng `tropero budget --add`. */
-  added: number;
-  used: number;
-  /** `warned`: đã qua ngưỡng cảnh báo. `stopped`: đã chạm trần, mọi agent bị dừng và không giao thêm được. */
-  state: "open" | "warned" | "stopped";
-}
-
-export interface OrchestratorOptions {
-  host: HostAdapter;
-  ledger: Ledger;
-  outbox: Outbox;
-  /** Các định nghĩa hiệu lực cho một thư mục làm việc. Được gọi lại mỗi lần cần, nên file sửa xong là có hiệu lực. */
-  rosterFor: (cwd: string) => Roster;
-  /** URL MCP của tropero, ví dụ `http://127.0.0.1:6810/mcp`. Bỏ trống: phiên không được gắn tool. */
-  mcpUrl?: string | null;
-  /** Phần gắn thêm vào mọi phiên của một provider, ví dụ room: thư mục cấu hình riêng của agent. */
-  sessionDefaults?: (provider: string) => SessionDefaults | null | Promise<SessionDefaults | null>;
-  /** Một câu hỏi vừa leo tới người, hoặc vẫn chưa ai trả lời sau một quãng nữa. */
-  onNeedsHuman?: (item: InboxItem) => void;
-  /** Giữ dữ liệu đã xong trong sổ cái chừng này rồi dọn. */
-  retentionMs?: number;
-  clock?: Clock;
-  limits?: Partial<OrchestratorLimits>;
-  /**
-   * Khi provider không thực hiện được một trường của định nghĩa (ví dụ Pi không giới hạn được tool):
-   * `drop` (mặc định) vẫn chạy và báo rõ cho chủ; `fail` từ chối giao việc.
-   */
-  onUnsupported?: "fail" | "drop";
-  /** Model mà Lead và agent được chọn cho từng lần giao, dạng `provider/model` (D52). Rỗng (mặc định): không có lựa chọn nào. */
-  modelChoices?: readonly string[];
-  /** Chu kỳ quét toàn bộ, phòng khi lỡ sự kiện. */
-  sweepMs?: number;
-  /** Gom các sự kiện tới sát nhau vào một lần xử lý. */
-  debounceMs?: number;
-  /** Chờ thêm chừng này sau kết quả mới nhất rồi mới giao, để các agent xong gần nhau đi chung một tin. */
-  coalesceMs?: number;
-  /** Phiên rảnh mà quá hạn này vẫn chưa nhận nhiệm vụ thì coi là không bao giờ bắt đầu. */
-  neverStartedGraceMs?: number;
-  /** Số mục transcript đọc lại khi tìm lượt của một yêu cầu. */
-  transcriptLimit?: number;
-  /** Chu kỳ xét sức khoẻ: agent đứng lâu, context bị nén, agent lạ trên host. */
-  healthEveryMs?: number;
-  onError?: (error: unknown) => void;
-}
-
-export interface SessionDefaults {
-  env?: Record<string, string>;
-  providerSettings?: Record<string, unknown>;
-}
-
-export type AgentState = "working" | "waiting" | "blocked" | "settling" | "lost" | "unknown";
-
-export interface AgentView {
-  handle: string;
-  definition: string | null;
-  provider: string;
-  title: string;
-  /**
-   * - `working`: đang làm nhiệm vụ.
-   * - `waiting`: đang chờ kết quả của các agent do chính nó giao.
-   * - `blocked`: đã hỏi chủ và đang chờ trả lời.
-   * - `settling`: đã có kết quả, đang chờ giao cho chủ.
-   * - `lost`: lượt hoặc phiên biến mất; kết quả thất bại sẽ được giao.
-   * - `unknown`: không nối được host nên không biết.
-   */
-  state: AgentState;
-  ageMs: number;
-  /** Câu hỏi đang chờ trả lời, khi `state` là `blocked`. */
-  question?: string;
-}
-
-/** Một phiên trong khung nhìn của một cây. */
-export interface TreeNodeView {
-  handle: string;
-  role: SessionRole;
-  definition: string | null;
-  /** Provider và model thực chạy, ví dụ `claude/claude-sonnet-5-5`. */
-  provider: string;
-  /** Phiên gốc là 0. */
-  depth: number;
-  /** Chủ của phiên; `null` với phiên gốc. */
-  owner: string | null;
-  /** Agent: như `AgentView.state`. Phiên gốc: trạng thái trên host (`running`, `idle`…) hoặc cờ cần chú ý. Phiên đã đóng: `closed`. */
-  state: string;
-  /** Tên nhiệm vụ đang làm, hoặc nhiệm vụ gần nhất của phiên đã đóng. `null` với phiên gốc. */
-  title: string | null;
-  /** Tuổi của nhiệm vụ đang mở. */
-  ageMs: number | null;
-  /** Lượt và token của cả đời phiên. */
-  turns: number;
-  tokens: number;
-  cacheTokens: number;
-  /** Làn ghi của nhiệm vụ đang mở; `null`: không giữ làn nào. */
-  writes: string[] | null;
-  question: string | null;
-  /** Mã của các cảnh báo còn mở về phiên này, ví dụ `stalled`. */
-  alerts: string[];
-  hostSessionId: string;
-  definitionHash: string | null;
-  /** Cỡ ước lượng, tính bằng token, của lược đồ tool tropero mà phiên này mang theo ở mọi lượt (số ký tự JSON chia 4). `null` với phiên đã đóng. */
-  toolTokens: number | null;
-}
-
-/** Một cây: phiên gốc mà người nói chuyện, và mọi agent làm việc cho nó. */
-export interface TreeView {
-  root: string;
-  mode: LeadMode | null;
-  /** Phiên host thứ mấy của phiên gốc: 1 lúc mở, tăng một sau mỗi lần đổi phiên. */
-  generation: number;
-  cwd: string;
-  /** Cha trước con; phiên gốc đứng đầu. */
-  nodes: TreeNodeView[];
-  /** Tổng của mọi phiên từng thuộc cây, kể cả phiên đã đóng không có trong `nodes`. */
-  total: { turns: number; tokens: number; cacheTokens: number };
-  budget: TreeBudget;
-  counters: Record<TreeCounter, number>;
-}
-
-/** Kết quả của `stopAgent`. */
-export interface StopReport {
-  /** Các agent đã dừng, con trước cha sau. */
-  stopped: string[];
-  /** Agent không dừng được trên host. */
-  failed: Array<{ handle: string; reason: string }>;
-  /** Agent được giữ lại vì một agent con của nó không dừng được. */
-  kept: string[];
-  /** Tin cuối của agent bị dừng, nếu đọc được. */
-  lastMessage: string;
-  /** Tham chiếu tới kết quả `canceled` của agent bị dừng: dùng để tiếp tục nó hoặc chuyển cho agent khác. */
-  ref: string | null;
-}
-
-export interface Delegation {
-  handle: string;
-  definition: string;
-  provider: string;
-  /** Mức suy luận người giao chọn cho lần này; `null`: của loại agent hoặc của model. */
-  thinking: string | null;
-  /** Trường của định nghĩa không được áp dụng trên provider này. */
-  unsupported: Array<{ field: string; reason: string }>;
-  /** Làn ghi agent đang giữ; `null`: agent không ghi file. */
-  writes: string[] | null;
-}
-
-export const DEFAULT_LIMITS: OrchestratorLimits = {
-  maxActiveAgents: 5,
-  resultMaxChars: 30_000,
-  batchMaxResults: 8,
-  maxQuestionsPerTask: 3,
-  maxNotesPerTask: 5,
-  noticeMaxChars: 4_000,
-  entryMaxChars: 2_000,
-  transcriptMaxChars: 20_000,
-  maxReportNudges: 2,
-  questionRemindAfterMs: [5 * 60_000, 10 * 60_000],
-  questionEscalateAfterMs: 30 * 60_000,
-  humanRepeatMs: 30 * 60_000,
-  maxAttachments: 20,
-  attachmentMaxBytes: 10 * 1024 * 1024,
-  attachmentInlineChars: 8_000,
-  largeContextTokens: 80_000,
-  maxAgentDepth: 2,
-  maxTreeAgents: 10,
-  maxDelegationsPerTask: 20,
-  maxResumes: 5,
-  intentMaxChars: 6_000,
-  intentStoreChars: 60_000,
-  evidenceMaxChars: 600,
-  taskMaxTurns: 50,
-  taskMaxTokens: 2_000_000,
-  taskMaxWallMs: 8 * 60 * 60_000,
-  budgetWarnRatio: 0.8,
-  treeMaxTokens: 20_000_000,
-  stalledAfterMs: 20 * 60_000,
-  repeatNoteAt: 3,
-  repeatAlertAt: 5,
-  retireContextTokens: 150_000,
-  compactionMinTokens: 30_000,
-  renewNoteWaitMs: 2 * 60_000,
-  activeStepMaxMs: 5 * 60_000,
-};
-export const DEFAULT_HEALTH_EVERY_MS = 5 * 60_000;
-
-/** Phần có cấu trúc của một lời giao như người gọi tool đưa vào, chưa chuẩn hoá. */
-export interface TermsInput {
-  acceptance: string[];
-  constraints?: string[];
-  writes?: string[] | null;
-}
 
 /** Thứ `toolsFor` cần biết về một phiên, kể cả phiên chưa kịp vào sổ cái. */
 type Identity = { role: SessionRole; cwd: string; definition: string | null; depth: number };
@@ -523,23 +141,14 @@ type Actor = "owner" | "human";
 type Starting = Identity & { ownerId: SessionId | null; rootId: SessionId; handle: string; writes: string[] | null };
 /** Mức dùng so với một trần đang bật, ví dụ `{ what: "turns", text: "41 of 50 turns", ratio: 0.82 }`. */
 type BudgetUse = { what: "turns" | "tokens" | "time"; text: string; ratio: number };
-/** Cách một nhiệm vụ bị hệ thống kết thúc. */
-/** `whole`: mọi agent bên dưới cũng kết thúc với đúng lý do này, thay vì "bị dừng theo chủ". */
-type SystemEnd = { status: "failed" | "canceled"; reason: EndReason; detail: string; inline: boolean; whole?: boolean };
 
 type TurnHint = { outcome: TurnOutcome; turnId: string | null; contextTokens: number | null };
 
 /** Ví dụ `tk-3f9a2c`. Ngắn để agent chép lại không sai; chỉ cần khác ticket trước của cùng nhiệm vụ. */
 const newTicket = () => `tk-${randomBytes(3).toString("hex")}`;
 
-const formatBytes = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
 
-/** Ví dụ `chunksOf("abcdef", 4)` → `["abcd", "ef"]`; chuỗi rỗng vẫn là một dòng. */
-const chunksOf = (line: string, size: number): string[] =>
-  line.length <= size ? [line] : Array.from({ length: Math.ceil(line.length / size) }, (_, index) => line.slice(index * size, (index + 1) * size));
 
-/** Ví dụ `850` → `850`, `41_200` → `41k`, `1_250_000` → `1.3M`. */
-const formatTokens = (tokens: number) => (tokens < 1000 ? String(tokens) : tokens < 1_000_000 ? `${Math.round(tokens / 1000)}k` : `${(tokens / 1_000_000).toFixed(1)}M`);
 
 /** Lời của người như đã ghi trong sổ cái: các tin, cũ trước, và số tin cũ hơn đã không giữ. */
 /**
@@ -552,34 +161,9 @@ const configHash = (spec: { systemPrompt?: string; thinking?: string | null; cap
     .digest("hex")
     .slice(0, 12);
 
-/**
- * Một lời của người trong bản ghi của cây: tin nhắn cho phiên gốc (chuỗi trần), hoặc lời gõ ở dòng lệnh kèm việc nó được gõ để làm,
- * ví dụ `{ text: "Use spaces.", via: "an answer to a question from scout-1" }`. `via` do tropero viết, không chứa chữ nào của agent.
- */
-type Said = string | { text: string; via: string };
-const saidText = (entry: Said) => (typeof entry === "string" ? entry : entry.text);
-const withText = (entry: Said, text: string): Said => (typeof entry === "string" ? text : { ...entry, text });
-/** `sealed`: số tin đứng đầu `messages` thuộc về các phiên host trước của phiên gốc (D50); chúng không còn so được với transcript. */
-const parseIntent = (row: IntentRow) => JSON.parse(row.body) as { messages: Said[]; dropped: number; sealed?: number };
 
-/** In các tin từ vị trí `from`. Nhiều tin thì mỗi tin mang số thứ tự trong cả chuỗi, ví dụ `[message 2 of 3]`. */
-function renderIntent(messages: Said[], from = 0): string {
-  const only = messages[0];
-  if (messages.length === 1 && typeof only === "string") return only;
-  return messages
-    .slice(from)
-    .map((entry, index) => `[message ${from + index + 1} of ${messages.length}${typeof entry === "string" ? "" : `, typed at the command line as ${entry.via}`}]\n${saidText(entry)}`)
-    .join("\n\n");
-}
 
-/** Ví dụ `16.0M of the 20.0M tokens allowed for this tree`. */
-const spent = (budget: TreeBudget) => (budget.limit === null ? `${formatTokens(budget.used)} tokens` : `${formatTokens(budget.used)} of the ${formatTokens(budget.limit)} tokens allowed for this tree`);
 
-/** Agent kết thúc sạch: tự báo cáo, bị chính chủ dừng, hoặc bị dừng vì cây chạm trần. Chỉ khi đó phiên của nó mới tiếp tục được. */
-const endedCleanly = (result: ResultRow) =>
-  AGENT_OUTCOMES.includes(result.status as AgentOutcome) || (result.status === "canceled" && (result.reason === "stopped" || result.reason === "tree_budget_exceeded"));
-
-const isRunning = (status: string) => status === "running" || status === "initializing";
 
 /**
  * Luật uỷ quyền và đường đi của kết quả.
@@ -602,6 +186,12 @@ export class Orchestrator implements ToolSurface {
   private readonly host: HostAdapter;
   private readonly ledger: Ledger;
   private readonly outbox: Outbox;
+  private readonly intents: Intents;
+  private readonly evidence: Evidence;
+  private readonly budgets: TreeBudgets;
+  private readonly roots: RootHealth;
+  private readonly models: Models;
+  private readonly views: Views;
   private readonly options: OrchestratorOptions;
   private readonly clock: Clock;
   private readonly limits: OrchestratorLimits;
@@ -611,15 +201,9 @@ export class Orchestrator implements ToolSurface {
   private readonly neverStartedGraceMs: number;
   private readonly transcriptLimit: number;
   private readonly modelChoices: readonly string[];
-  /** Theo provider (`claude`, `pi`): số khoá bằng số provider trong cấu hình và trong các định nghĩa. */
-  private readonly modelLists = new Map<string, { at: number; models: HostModel[] }>();
 
-  /** Lượt của phiên gốc mà host vừa báo hỏng. Mất khi khởi động lại; khi đó `mendRoot` đọc lượt cuối trong transcript. */
-  private readonly cutTurns = new Map<SessionId, string>();
   /** Phiên gốc đang được đổi phiên host: mỗi phiên một lần đổi tại một thời điểm. */
   private readonly renewing = new Set<SessionId>();
-  /** Phiên gốc mà `mendRoot` đang gửi lại hộp thư, sau khi đã đọc xong lượt bị cắt của nó. */
-  private mending: SessionId | null = null;
   /** Phiên đã được cấp token nhưng chưa có bản ghi trong sổ cái. */
   private readonly starting = new Map<SessionId, Starting>();
   /** Dấu tiến triển gần nhất của từng agent đang chạy, và kích thước context lần đo trước. Mất khi khởi động lại: đồng hồ đứng lâu tính lại từ đầu. */
@@ -642,7 +226,6 @@ export class Orchestrator implements ToolSurface {
     recoveredStops: 0,
     pruned: 0,
     orphansStopped: 0,
-    redeliveries: 0,
   };
   private lastPrunedAt = 0;
   private lastHealthAt = 0;
@@ -659,7 +242,10 @@ export class Orchestrator implements ToolSurface {
     this.host = options.host;
     this.ledger = options.ledger;
     this.outbox = options.outbox;
-    this.outbox.holdWhile((recipient) => this.mailHeld(recipient));
+    // Hộp thư đi giữ tin của một phiên đang đổi phiên host (tin gửi lúc này tới phiên sắp bị dừng), và của một Lead có lượt bị cắt chưa được xét.
+    this.outbox.holdWhile((recipient) =>
+      this.renewing.has(recipient.id) ? "recipient is moving to a new host session" : this.roots.awaitsMending(recipient) ? "the turn of the recipient was cut short and has not been looked at yet" : null,
+    );
     this.clock = options.clock ?? systemClock;
     this.limits = { ...DEFAULT_LIMITS, ...options.limits };
     this.sweepMs = options.sweepMs ?? 15_000;
@@ -669,6 +255,37 @@ export class Orchestrator implements ToolSurface {
     this.transcriptLimit = options.transcriptLimit ?? 500;
     this.modelChoices = [...new Set(options.modelChoices ?? [])];
     this.healthEveryMs = options.healthEveryMs ?? DEFAULT_HEALTH_EVERY_MS;
+    this.models = new Models({ host: this.host, clock: this.clock, modelChoices: this.modelChoices, onUnsupported: options.onUnsupported ?? "drop" });
+    this.roots = new RootHealth({
+      host: this.host,
+      ledger: this.ledger,
+      outbox: this.outbox,
+      limits: this.limits,
+      clock: this.clock,
+      transcriptLimit: this.transcriptLimit,
+      onNeedsHuman: (item) => this.options.onNeedsHuman?.(item),
+    });
+    this.budgets = new TreeBudgets({
+      ledger: this.ledger,
+      limits: this.limits,
+      clock: this.clock,
+      onNeedsHuman: (item) => this.options.onNeedsHuman?.(item),
+      touch: (id) => this.touch(id),
+      fullPump: () => this.schedule(this.debounceMs, true),
+      stopTree: (rootId, end) => this.stopTree(rootId, end),
+      guarded: (step) => this.guarded(step),
+    });
+    this.views = new Views({
+      host: this.host,
+      ledger: this.ledger,
+      clock: this.clock,
+      budgets: this.budgets,
+      roots: this.roots,
+      hasTools: (role, provider) => this.hasTools(role, provider),
+      toolsFor: (id) => this.toolsFor(id),
+    });
+    this.evidence = new Evidence({ ledger: this.ledger, limits: this.limits, modelChoices: this.modelChoices });
+    this.intents = new Intents({ host: this.host, ledger: this.ledger, limits: this.limits, transcriptLimit: this.transcriptLimit });
   }
 
   // --- Vòng đời ---
@@ -759,23 +376,23 @@ export class Orchestrator implements ToolSurface {
     if (this.renewing.has(root.id)) throw new TroperoError({ category: "agent_busy", operation, message: `${handle} is already being renewed.`, nextAction: "Wait for that renewal to finish." });
     const setup = this.leadSetup(root.provider, root.cwd, input.mode ?? root.mode ?? "flexible", operation);
 
-    // Từ đây hộp thư đi giữ tin của phiên này (`mailHeld`): tin giao lúc này sẽ tới phiên host sắp bị dừng.
+    // Từ đây hộp thư đi giữ tin của phiên này (xem constructor): tin giao lúc này sẽ tới phiên host sắp bị dừng.
     this.renewing.add(root.id);
     try {
       const note = input.note === false ? { text: null, why: "not asked for" } : await this.askHandoffNote(root);
       // Lời người nói sau lần giao gần nhất chỉ nằm trong transcript của phiên cũ: chép vào sổ cái trước khi phiên đó mất.
-      const intent = await this.intentFor(root, null, null, { always: true }).catch(() => this.ledger.latestIntent(root.id));
+      const intent = await this.intents.capture(root, null, null, { always: true }).catch(() => this.ledger.latestIntent(root.id));
       // Provider chỉ báo tổng theo phiên: đọc số cuối của phiên cũ, vì phiên mới đếm lại từ 0.
       const last = await this.host.getSession(root.hostSessionId).catch(() => null);
       if (last) this.meter(root, last, null);
 
       const prompt = handoffPrompt({
         handle,
-        intent: intent ? this.wholeIntent(intent) : null,
-        agents: describeAgents(this.listAgents(root.id)),
+        intent: intent ? this.intents.whole(intent) : null,
+        agents: describeAgents(this.views.listAgents(root.id)),
         // Kết quả chưa tới được phiên cũ không nằm ở đây: nó tới phiên mới bằng tin, như mọi kết quả.
         results: this.ledger.latestResultsOwnedBy(root.id, HANDOFF_RESULTS).filter((result) => result.messageId !== null && this.ledger.getMessage(result.messageId)?.state === "confirmed").map((result) => {
-          const { ref, handle: agent, definition, title, status } = this.viewOf(result);
+          const { ref, handle: agent, definition, title, status } = this.evidence.view(result);
           return { ref, handle: agent, definition, title, status };
         }),
         note: note.text,
@@ -788,7 +405,7 @@ export class Orchestrator implements ToolSurface {
         mode: setup.mode,
         definitionHash: setup.definitionHash,
         tokenHash: token ? this.ledger.tokenHash(token) : null,
-        onMove: () => this.sealIntent(root.id),
+        onMove: () => this.intents.seal(root.id),
       });
       // Mọi thứ trong bộ nhớ về phiên này là của phiên host cũ.
       this.forget(root.id);
@@ -800,7 +417,7 @@ export class Orchestrator implements ToolSurface {
         generation: renewed.generation,
         hostSessionId: renewed.hostSessionId,
         replaced: root.hostSessionId,
-        agents: this.openAgents(root.id).length,
+        agents: this.views.openAgents(root.id).length,
         note: note.text !== null,
         noteMissing: note.why,
       };
@@ -855,7 +472,7 @@ export class Orchestrator implements ToolSurface {
     const caller = this.requireCaller(callerId, operation);
     const own = this.requireDelegator(caller, operation);
     const definition = this.resolveDefinition(caller, input.agentType, operation);
-    const plan = await this.planFor(caller, definition, input, operation);
+    const plan = await this.models.plan(caller, definition, input, operation);
     // Từ đây tới lúc giữ chỗ không có lần `await` nào: sức chứa và làn được xét rồi giữ trong cùng một nhịp.
     this.requireSettledHost(caller, operation);
     this.requireCapacity(caller, own, operation);
@@ -870,8 +487,8 @@ export class Orchestrator implements ToolSurface {
     try {
       // Agent có tool của tropero thì phải kết thúc bằng `report_result` kèm ticket; không có thì tin cuối là kết quả.
       const ticket = this.hasTools("agent", plan.spec.provider) ? newTicket() : null;
-      const attached = this.attach(caller, input.files ?? [], operation, ticket !== null);
-      const intent = await this.intentFor(caller, own);
+      const attached = this.evidence.attach(caller, input.files ?? [], operation, ticket !== null);
+      const intent = await this.intents.capture(caller, own);
       // Loại chỉ đọc mà provider không giới hạn được tool: lời dặn là thứ duy nhất còn lại.
       const unenforced = writes === null && plan.unsupported.some((field) => field.field === "capabilities") ? [READ_ONLY_LIMIT] : [];
       const terms: Brief = { acceptance: input.acceptance, constraints: this.limitsFor(own, [...unenforced, ...(input.constraints ?? [])]), writes };
@@ -884,7 +501,7 @@ export class Orchestrator implements ToolSurface {
         ticket,
         attachments: attached.text,
         ...terms,
-        intent: intent ? this.viewOfIntent(intent) : null,
+        intent: intent ? this.intents.view(intent) : null,
         delegates: ticket ? this.delegatesOf(identity) : [],
       });
 
@@ -932,197 +549,38 @@ export class Orchestrator implements ToolSurface {
     return { handle, definition: definition.name, provider: plan.spec.provider, thinking: input.thinking ?? null, unsupported: plan.unsupported, writes };
   }
 
-  /**
-   * Cấu hình sẽ thật sự chạy cho một lần giao: model và mức suy luận người giao chọn (D52) đè lên của loại agent,
-   * rồi cả hai được đối chiếu với host. Pi nhận mức suy luận sai thì lặng lẽ chạy `medium`, nên phải hỏi trước khi tạo.
-   */
-  private async planFor(caller: SessionRow, definition: AgentDefinition, chosen: { model?: string; thinking?: string }, operation: string) {
-    const choosing = chosen.model !== undefined || chosen.thinking !== undefined;
-    if (choosing && this.modelChoices.length === 0) {
-      throw new TroperoError({ category: "invalid_request", operation, message: "Choosing a model or a reasoning level per agent is turned off.", nextAction: 'Leave "model" and "thinking" out.' });
-    }
-    if (chosen.model !== undefined && !this.modelChoices.includes(chosen.model)) {
-      throw new TroperoError({
-        category: "invalid_request",
-        operation,
-        message: `"${chosen.model}" is not a model you may choose.`,
-        nextAction: `Use one of: ${this.modelChoices.join(", ")}; or leave "model" out.`,
-      });
-    }
-    const [chosenFamily = "", ...chosenModel] = (chosen.model ?? "").split("/");
-    const effective: AgentDefinition = {
-      ...definition,
-      ...(chosen.model !== undefined ? { provider: chosenFamily, model: chosenModel.join("/") } : {}),
-      ...(chosen.thinking !== undefined ? { thinking: chosen.thinking } : {}),
-    };
-    const [family = "", ...model] = caller.provider.split("/");
-    const onUnsupported = this.options.onUnsupported ?? "drop";
-    const plan = planLaunch(effective, { provider: family, model: model.join("/") || null }, (provider) => this.host.capabilities(provider), { onUnsupported });
-    if (!choosing && !plan.spec.thinking) return plan;
+  // --- Khung nhìn và trần của cây: phần làm việc nằm ở `Views`, `Models`, `TreeBudgets` ---
 
-    const [planFamily = "", ...planModel] = plan.spec.provider.split("/");
-    const id = planModel.join("/");
-    let listed: HostModel | undefined;
-    try {
-      listed = (await this.modelsOf(planFamily)).find((candidate) => candidate.id === id || candidate.aliases.includes(id));
-    } catch (error) {
-      // Loại agent tự khai mức suy luận mà host không liệt kê được model: chạy như trước nay, host tự xét lúc tạo.
-      if (choosing || (isTroperoError(error) && error.category === "host_unavailable")) throw error;
-      return plan;
-    }
-    if (!listed) {
-      if (chosen.model === undefined) return plan;
-      throw new TroperoError({ category: "host_unsupported", operation, message: `The agent host has no model "${chosen.model}".`, nextAction: 'Use another model, or leave "model" out.' });
-    }
-    const level = plan.spec.thinking;
-    if (!level || listed.thinking.includes(level)) return plan;
-    const has = listed.thinking.length > 0 ? `it has: ${listed.thinking.join(", ")}` : "it has none to choose from";
-    if (chosen.thinking !== undefined || onUnsupported === "fail") {
-      throw new TroperoError({
-        category: "invalid_request",
-        operation,
-        message: `Model ${plan.spec.provider} has no reasoning level "${level}" (${has}).`,
-        nextAction:
-          chosen.thinking !== undefined
-            ? 'Use one of those, or leave "thinking" out.'
-            : caller.role === "lead"
-              ? `Use another agent type for now, and tell the user that the "${definition.name}" agent type asks for a reasoning level its model does not have.`
-              : `Use another agent type, and say in your report that the "${definition.name}" agent type asks for a reasoning level its model does not have.`,
-      });
-    }
-    // Mức suy luận sai nằm trong file định nghĩa: bỏ nó, chạy với mức mặc định của model, và nói rõ với người giao.
-    const { thinking: _dropped, ...spec } = plan.spec;
-    return { spec, unsupported: [...plan.unsupported, { field: "thinking", reason: `model ${plan.spec.provider} has no reasoning level "${level}"; ${has}` }] };
+  /** Các agent đang mở của `callerId`. */
+  listAgents(callerId: SessionId): AgentView[] {
+    return this.views.listAgents(callerId);
   }
 
-  private async modelsOf(provider: string): Promise<HostModel[]> {
-    const cached = this.modelLists.get(provider);
-    if (cached && this.clock.now() - cached.at < MODEL_LIST_TTL_MS) return cached.models;
-    const models = await this.host.listModels(provider);
-    this.modelLists.set(provider, { at: this.clock.now(), models });
-    return models;
+  /** Mỗi cây một mục, cho người đứng ngoài. */
+  trees(options: { root?: string; closed?: boolean } = {}): TreeView[] {
+    return this.views.trees(options);
+  }
+
+  /** Thứ đang chờ người dùng: trần của cây, phiên gốc nên đổi, câu hỏi và cảnh báo đang mở. */
+  inbox(): InboxItem[] {
+    return this.views.inbox();
   }
 
   /** Các model trong `modelChoices` mà host không chạy được, kèm lý do: để báo cho người lúc khởi động. */
-  async unusableModelChoices(): Promise<Array<{ model: string; reason: string }>> {
-    const unusable: Array<{ model: string; reason: string }> = [];
-    for (const choice of this.modelChoices) {
-      const [family = "", ...model] = choice.split("/");
-      const id = model.join("/");
-      try {
-        if (!(await this.modelsOf(family)).some((candidate) => candidate.id === id || candidate.aliases.includes(id))) unusable.push({ model: choice, reason: "the agent host does not list it" });
-      } catch (error) {
-        unusable.push({ model: choice, reason: error instanceof Error ? error.message : String(error) });
-      }
-    }
-    return unusable;
+  unusableModelChoices(): Promise<Array<{ model: string; reason: string }>> {
+    return this.models.unusable();
   }
 
-  /** Các agent đang làm việc cho `callerId`, đang chờ trả lời, hoặc đang chờ giao kết quả. */
-  listAgents(callerId: SessionId): AgentView[] {
-    const connected = this.host.isConnected();
-    const now = this.clock.now();
-    const views: AgentView[] = [];
-    for (const childId of this.ledger.childrenOf(callerId)) {
-      const child = this.ledger.getSession(childId);
-      const request = this.ledger.latestRequestFor(childId);
-      if (!child || child.closedAt !== null || !request) continue;
-      const question = this.ledger.openQuestion(childId);
-      views.push({
-        handle: child.handle ?? child.id,
-        definition: child.definition,
-        provider: child.provider,
-        title: request.title ?? "",
-        state: this.stateOf(child, request, question, connected),
-        ageMs: now - (question?.createdAt ?? request.taskAt),
-        ...(question ? { question: question.body } : {}),
-      });
-    }
-    return views;
+  // Trần token của cây (D35): xem `TreeBudgets`.
+
+  /** Mức dùng và trần của cây chứa `handle`. */
+  budgetOfTree(handle: string): { root: string; budget: TreeBudget } {
+    return this.budgets.ofTree(handle);
   }
 
-  private stateOf(agent: SessionRow, request: RequestRow, question: NoticeRow | null, connected: boolean): AgentState {
-    if (request.state !== "accepted") return "settling";
-    if (question) return "blocked";
-    if (agent.attention === "turn_lost" || agent.attention === "session_missing") return "lost";
-    if (!connected) return "unknown";
-    return this.openAgents(agent.id).length > 0 ? "waiting" : "working";
-  }
-
-  /**
-   * Khung nhìn của người đứng ngoài: mỗi cây một mục, từng phiên kèm trạng thái, việc đang làm và mức đã dùng.
-   * `root`: chỉ cây chứa phiên mang tên này (kể cả cây đã đóng). `closed`: kể cả các phiên đã đóng, cho thống kê.
-   */
-  trees(options: { root?: string; closed?: boolean } = {}): TreeView[] {
-    let roots: SessionRow[];
-    if (options.root === undefined) {
-      // Cây nào còn một phiên mở thì được in, kể cả khi phiên gốc của nó đã đóng.
-      const ids = new Set(this.ledger.listOpenSessions().map((session) => session.treeId));
-      roots = [...ids].flatMap((id) => this.ledger.getSession(id) ?? []);
-    } else {
-      const named = this.ledger.findSessionByHandle(options.root);
-      const root = named && this.ledger.getSession(named.treeId);
-      if (!root) {
-        throw new TroperoError({ category: "invalid_request", operation: "orchestrator.trees", message: `No session is called "${options.root}".`, nextAction: 'Run "tropero status" to see the sessions.' });
-      }
-      roots = [root];
-    }
-    const connected = this.host.isConnected();
-    const now = this.clock.now();
-    const alerts = new Map<SessionId, string[]>();
-    for (const item of this.ledger.openLadder()) if (item.kind === "alert") alerts.set(item.sessionId, [...(alerts.get(item.sessionId) ?? []), item.subject ?? "alert"]);
-
-    return roots.map((root) => {
-      const shown = this.ledger.sessionsOfTree(root.id).filter((session) => session.id !== root.id && (session.closedAt === null || options.closed));
-      const ids = new Set<SessionId>([root.id, ...shown.map((session) => session.id)]);
-      const children = new Map<SessionId, SessionRow[]>();
-      for (const session of shown) {
-        // Chủ đã đóng và không được in thì phiên này treo dưới tổ tiên gần nhất còn in: một agent đang chạy không bao giờ biến mất khỏi cây.
-        let owner = this.ledger.everOwnerOf(session.id);
-        while (owner && !ids.has(owner)) owner = this.ledger.everOwnerOf(owner);
-        children.set(owner ?? root.id, [...(children.get(owner ?? root.id) ?? []), session]);
-      }
-      const nodes: TreeNodeView[] = [];
-      const visit = (session: SessionRow, depth: number): void => {
-        const open = session.closedAt === null;
-        const request = session.role === "agent" ? this.ledger.latestRequestFor(session.id) : null;
-        const question = open ? this.ledger.openQuestion(session.id) : null;
-        nodes.push({
-          handle: session.handle ?? session.id,
-          role: session.role,
-          definition: session.definition,
-          provider: session.provider,
-          depth,
-          owner: session.id === root.id ? null : (this.ledger.getSession(this.ledger.everOwnerOf(session.id) ?? root.id)?.handle ?? null),
-          state: !open ? "closed" : request ? this.stateOf(session, request, question, connected) : (session.attention ?? session.observedStatus ?? "unknown"),
-          title: request?.title ?? null,
-          ageMs: open && request ? now - request.taskAt : null,
-          turns: session.turns,
-          tokens: session.tokens,
-          cacheTokens: session.cacheTokens,
-          writes: open && request?.state === "accepted" ? (request.brief?.writes ?? null) : null,
-          question: question?.body ?? null,
-          alerts: alerts.get(session.id) ?? [],
-          hostSessionId: session.hostSessionId,
-          definitionHash: session.definitionHash,
-          toolTokens: !open ? null : this.hasTools(session.role, session.provider) ? Math.ceil(JSON.stringify(this.toolsFor(session.id)).length / 4) : 0,
-        });
-        for (const child of children.get(session.id) ?? []) visit(child, depth + 1);
-      };
-      visit(root, 0);
-      const tree = this.ledger.getTree(root.id);
-      const { turns, tokens, cacheTokens, nudges, rejections, alerts: alerted, budgetStops, reanchors } = tree;
-      return {
-        root: root.handle ?? root.id,
-        mode: root.mode,
-        generation: root.generation,
-        cwd: root.cwd,
-        nodes,
-        total: { turns, tokens, cacheTokens },
-        budget: this.budgetView(tree),
-        counters: { nudges, rejections, alerts: alerted, budgetStops, reanchors },
-      };
-    });
+  /** Người cho cây chứa `session` thêm token. */
+  addBudget(input: { session: string; tokens: number }): { root: string; budget: TreeBudget } {
+    return this.budgets.add(input);
   }
 
   // --- Agent hỏi chủ ---
@@ -1206,7 +664,7 @@ export class Orchestrator implements ToolSurface {
    */
   private pendingFromAgents(id: SessionId): { message: string; nextAction: string } | null {
     const open = [
-      ...this.openAgents(id).map((agent) => `${agent.handle} ("${agent.title}")`),
+      ...this.views.openAgents(id).map((agent) => `${agent.handle} ("${agent.title}")`),
       ...[...this.starting.values()].filter((entry) => entry.ownerId === id).map((entry) => `${entry.handle} (still starting)`),
     ];
     if (open.length > 0) {
@@ -1248,7 +706,7 @@ export class Orchestrator implements ToolSurface {
       for (const ref of new Set(claim.evidence.match(RESULT_REFS) ?? [])) {
         let cited: ResultRow;
         try {
-          cited = this.resolveResult(callerId, ref, "orchestrator.reportResult").result;
+          cited = this.evidence.resolve(callerId, ref, "orchestrator.reportResult").result;
         } catch {
           problems.push(`${claim.id} cites ${ref}, which is not a result you were given.`);
           continue;
@@ -1278,73 +736,15 @@ export class Orchestrator implements ToolSurface {
         nextAction: "End your turn now. The new assignment will arrive as a message.",
       });
     }
-    const results = [...new Set(refs)].map((ref) => this.resolveResult(caller.id, ref, operation));
+    const results = [...new Set(refs)].map((ref) => this.evidence.resolve(caller.id, ref, operation));
     this.ledger.setHandoff(request.id, results.map((entry) => entry.result.id));
     return { refs: results.map((entry) => entry.ref) };
   }
 
-  /**
-   * Đọc một trang của thứ đứng sau một tham chiếu: báo cáo của một agent kèm lời khai theo tiêu chí, hoặc lời của người
-   * đã được chép cho một cây. Đọc được cả khi agent viết ra nó đã bị dọn.
-   */
+  /** Đọc một trang của thứ đứng sau một tham chiếu; xem `Evidence.read`. */
   readEvidence(callerId: SessionId, input: { ref: string; offset: number; limit: number }): string {
-    const operation = "orchestrator.readEvidence";
-    this.requireCaller(callerId, operation);
-    const intent = INTENT_REF.exec(input.ref.trim());
-    if (intent) {
-      const row = this.ledger.getIntent(Number(intent[1]));
-      if (!row || !this.ledger.canReadIntent(callerId, row.id)) {
-        throw new TroperoError({
-          category: "target_not_found",
-          operation,
-          message: `You have no "${input.ref}".`,
-          nextAction: "Use the ref exactly as it appears in the message that assigned your task.",
-        });
-      }
-      const { messages, dropped } = parseIntent(row);
-      const older = dropped > 0 ? ` ${dropped} older ${dropped === 1 ? "message was" : "messages were"} not kept.` : "";
-      const head = `intent:${row.id}: the user's own messages to ${this.ledger.getSession(row.sessionId)?.handle ?? "the lead"}, copied unchanged by tropero.${older}`;
-      return this.page(head, renderIntent(messages), input, operation, "End of the user's messages.");
-    }
-    const { result, ref } = this.resolveResult(callerId, input.ref, operation);
-    const session = this.ledger.getSession(result.sessionId);
-    const request = this.ledger.getRequest(result.requestId);
-    const cause = result.reason ? `, cause ${result.reason}` : "";
-    const head = `${ref}: report of ${session?.handle ?? result.sessionId} on "${request?.title ?? ""}", status ${result.status}${cause}${result.detail ? ` (${result.detail})` : ""}.`;
-    const handoff = this.ledger.handoffOf(result.requestId).map((id) => this.refOf(this.ledger.getResult(id) as ResultRow));
-    const attached = handoff.length > 0 ? `\nResults attached to it: ${handoff.join(", ")}.` : "";
-    // Bằng chứng ở đây không cắt: đây là nơi đọc bản đầy đủ.
-    const claims = renderClaims(this.criteriaOf(result, request), result.claims?.gaps ?? null, Number.MAX_SAFE_INTEGER);
-    const body = result.body.trim() === "" ? "" : quoteAgentText(result.body);
-    if (claims === "" && body === "") return `${head} The agent left no report.${attached}`;
-    return this.page(`${head}${attached}`, `${claims}${body}`, input, operation, "End of the report.");
-  }
-
-  /** Một trang của `text`: dừng ở số dòng xin đọc hoặc ở trần ký tự, cái nào tới trước. */
-  private page(head: string, text: string, input: { ref: string; offset: number; limit: number }, operation: string, closing: string): string {
-    // Một dòng rất dài được chia thành nhiều dòng, để không phần nào nằm ngoài tầm của `offset`.
-    const lines = text.trimEnd().split("\n").flatMap((line) => chunksOf(line, EVIDENCE_LINE_CHARS));
-    if (input.offset >= lines.length) {
-      throw new TroperoError({
-        category: "invalid_request",
-        operation,
-        message: `${input.ref.trim()} has ${lines.length} lines; offset ${input.offset} is past the end.`,
-        nextAction: `Call read_evidence again with an offset below ${lines.length}, or without one to start from the top.`,
-      });
-    }
-    const page: string[] = [];
-    let size = 0;
-    let end = input.offset;
-    while (end < lines.length && page.length < input.limit) {
-      const line = lines[end] as string;
-      if (page.length > 0 && size + line.length > this.limits.transcriptMaxChars) break;
-      page.push(line);
-      size += line.length + 1;
-      end++;
-    }
-    const more = end < lines.length ? `More follows: call read_evidence again with offset ${end}.` : closing;
-    const [first = "", ...rest] = head.split("\n");
-    return `${first} Lines ${input.offset + 1}-${end} of ${lines.length}.${rest.length > 0 ? `\n${rest.join("\n")}` : ""}\n\n${page.join("\n")}\n\n${more}`;
+    this.requireCaller(callerId, "orchestrator.readEvidence");
+    return this.evidence.read(callerId, input);
   }
 
   /** Ghi một ghi chú một chiều của agent gửi chủ. */
@@ -1420,7 +820,7 @@ export class Orchestrator implements ToolSurface {
     const operation = "orchestrator.callAsUser";
     const session = this.requireNamed(input.session, operation);
     // Tool của agent (báo cáo, hỏi chủ, ghi chú) là lời của chính agent: không ai nói thay nó được.
-    const offered = this.toolsOf(this.identityOf(session), this.openAgents(session.id).length > 0)
+    const offered = this.toolsOf(this.identityOf(session), this.views.openAgents(session.id).length > 0)
       .map((tool) => tool.name)
       .filter((name) => !WORKER_TOOLS.has(name));
     if (!offered.includes(input.tool)) {
@@ -1517,287 +917,6 @@ export class Orchestrator implements ToolSurface {
     return session;
   }
 
-  /**
-   * Hàng chờ của người (D39): mọi câu hỏi và cảnh báo đang mở, và các cây gần chạm hoặc đã chạm trần token.
-   * Mục cần người (`needsYou`) đứng trước, cũ trước; mục còn nằm ở chủ của agent đứng sau.
-   */
-  inbox(): InboxItem[] {
-    const items: InboxItem[] = [];
-    for (const tree of this.ledger.flaggedTrees()) {
-      const root = this.ledger.getSession(tree.id);
-      // Phiên gốc đã đóng thì không còn ai để giao thêm: trần của cây đó không còn là việc phải quyết.
-      if (root && root.closedAt === null) items.push(this.budgetItem(root, tree));
-    }
-    for (const root of this.ledger.renewAdvised()) items.push(this.renewItem(root));
-    for (const item of this.ledger.openLadder()) items.push(this.ladderItem(item));
-    return items.sort((a, b) => Number(b.needsYou) - Number(a.needsYou) || a.since - b.since);
-  }
-
-  // --- Trần token của cây (D35) ---
-
-  /** Mức dùng và trần của cây chứa `handle`. */
-  budgetOfTree(handle: string): { root: string; budget: TreeBudget } {
-    const root = this.requireRoot(handle, "orchestrator.budgetOfTree");
-    return { root: root.handle ?? root.id, budget: this.budgetView(this.ledger.getTree(root.id)) };
-  }
-
-  /**
-   * Người cho cây chứa `session` thêm token. Cây đang bị dừng mà trần mới cao hơn mức đã dùng thì giao được tiếp;
-   * các agent đã bị dừng không tự chạy lại: phiên gốc quyết tiếp tục agent nào bằng `resume_agent`.
-   */
-  addBudget(input: { session: string; tokens: number }): { root: string; budget: TreeBudget } {
-    const operation = "orchestrator.addBudget";
-    if (!Number.isSafeInteger(input.tokens) || input.tokens <= 0) {
-      throw new TroperoError({ category: "invalid_request", operation, message: "The number of tokens to add must be a whole number above 0.", nextAction: 'For example: tropero budget lead-1 --add 5000000' });
-    }
-    const root = this.requireRoot(input.session, operation);
-    const handle = root.handle ?? root.id;
-    if (this.limits.treeMaxTokens <= 0) {
-      throw new TroperoError({ category: "invalid_request", operation, message: "Trees have no token limit (limits.treeMaxTokens is 0), so there is nothing to add to.", nextAction: 'Set one with "tropero config set limits.treeMaxTokens <tokens>" and restart the daemon.' });
-    }
-    const before = this.budgetView(this.ledger.getTree(root.id));
-    this.ledger.addTreeTokens(root.id, input.tokens);
-    const budget = this.budgetView(this.syncTree(root.id, { quiet: true }));
-    // Phiên gốc chỉ biết tới trần khi đã được báo gần chạm hoặc đã bị từ chối: chưa từng thì việc nới không liên quan tới nó.
-    if (root.closedAt === null && before.state !== "open") {
-      this.tellRoot(root, budgetRaisedMessage({ added: formatTokens(input.tokens), spent: spent(budget), was: before.state, now: budget.state }));
-    }
-    return { root: handle, budget };
-  }
-
-  private budgetView(tree: TreeRow): TreeBudget {
-    const limit = this.limits.treeMaxTokens > 0 ? this.limits.treeMaxTokens + tree.tokensAdded : null;
-    return { limit, added: tree.tokensAdded, used: tree.tokens, state: limit === null ? "open" : tree.stoppedAt !== null ? "stopped" : tree.warnedAt !== null ? "warned" : "open" };
-  }
-
-  /**
-   * Đưa các mốc của một cây về đúng với mức dùng và trần hiện tại, và báo khi một mốc đổi. Gọi sau mỗi lần cộng usage,
-   * sau khi người nới trần, và ở mỗi vòng quét cho cây đang mang mốc (trần trong cấu hình có thể đã đổi qua một lần khởi động lại).
-   * `quiet`: người gọi tự báo cho phiên gốc.
-   */
-  private syncTree(treeId: SessionId, options: { quiet?: boolean } = {}): TreeRow {
-    const tree = this.ledger.getTree(treeId);
-    const cap = this.limits.treeMaxTokens;
-    const allowed = cap + tree.tokensAdded;
-    const over = cap > 0 && tree.tokens >= allowed;
-    const near = cap > 0 && tree.tokens >= allowed * this.limits.budgetWarnRatio;
-    if (over === (tree.stoppedAt !== null) && near === (tree.warnedAt !== null)) return tree;
-
-    const root = this.ledger.getSession(treeId);
-    const live = root !== null && root.closedAt === null ? root : null;
-    if (over && tree.stoppedAt === null) {
-      // Cây nhảy thẳng qua ngưỡng cảnh báo thì mốc `warned` vẫn được ghi: nới trần xong không báo "gần chạm" cho một cây vừa được nới.
-      this.ledger.transaction(() => {
-        this.ledger.markTree(treeId, "warned");
-        this.ledger.markTree(treeId, "stopped");
-      });
-      // Việc dừng agent chạm host nên thuộc về vòng xử lý: `holdTrees` ở vòng đầy đủ kế tiếp.
-      this.schedule(this.debounceMs, true);
-    } else if (!over && tree.stoppedAt !== null) {
-      this.ledger.unmarkTree(treeId, "stopped");
-      if (!near) this.ledger.unmarkTree(treeId, "warned");
-      const now = this.ledger.getTree(treeId);
-      if (live && !options.quiet) this.tellRoot(live, budgetRaisedMessage({ added: null, spent: spent(this.budgetView(now)), was: "stopped", now: "open" }));
-      return now;
-    } else if (near && tree.warnedAt === null) {
-      this.ledger.markTree(treeId, "warned");
-      if (live) this.tellRoot(live, budgetWarningMessage({ root: live.handle ?? live.id, spent: spent(this.budgetView(this.ledger.getTree(treeId))) }));
-    } else if (!near && tree.warnedAt !== null) {
-      this.ledger.unmarkTree(treeId, "warned");
-      return this.ledger.getTree(treeId);
-    }
-    const now = this.ledger.getTree(treeId);
-    if (live) this.options.onNeedsHuman?.(this.budgetItem(live, now));
-    return now;
-  }
-
-  /**
-   * Giữ các cây đã chạm trần ở trạng thái dừng: mọi agent còn mở trong cây bị dừng với mã `tree_budget_exceeded`.
-   * Chạy ở mỗi vòng đầy đủ chứ không chỉ lúc chạm trần: tiến trình chết giữa chừng, một agent không dừng được trên host,
-   * hay một agent được tạo xong đúng lúc cây dừng, đều được xử lý ở vòng sau.
-   */
-  private async holdTrees(): Promise<void> {
-    for (const flagged of this.ledger.flaggedTrees()) {
-      const tree = this.syncTree(flagged.id);
-      if (tree.stoppedAt === null) continue;
-      const detail = `Stopped by tropero: ${this.ledger.getSession(tree.id)?.handle ?? tree.id} and its agents have used ${spent(this.budgetView(tree))}.`;
-      for (const child of this.ledger.childrenOf(tree.id)) {
-        if (!this.ledger.openRequestOf(child)) continue;
-        // Người dùng vừa nới trần trong lúc agent trước đang được dừng: các agent còn lại chạy tiếp.
-        if (this.ledger.getTree(tree.id).stoppedAt === null) break;
-        await this.guarded(async () => {
-          const report = await this.stopTree(child, { status: "canceled", reason: "tree_budget_exceeded", detail, inline: false, whole: true });
-          if (report.stopped.length > 0) this.ledger.countTree(tree.id, "budgetStops", report.stopped.length);
-        });
-      }
-    }
-  }
-
-  /** Cây đã chạm trần thì không ai trong cây khởi động hay tiếp tục được agent nào. */
-  private requireOpenTree(caller: SessionRow, operation: string): void {
-    if (this.limits.treeMaxTokens <= 0) return;
-    const tree = this.ledger.getTree(caller.treeId);
-    if (tree.stoppedAt === null) return;
-    const root = this.ledger.getSession(caller.treeId)?.handle ?? caller.treeId;
-    throw new TroperoError({
-      category: "agent_busy",
-      operation,
-      message: `${root} and its agents have used ${spent(this.budgetView(tree))}, so no agent can be started or continued.`,
-      nextAction:
-        caller.role === "agent"
-          ? "tropero is stopping every agent in this tree, you included. End your turn."
-          : `Only the user can raise the limit, with "tropero budget ${root} --add <tokens>". Tell the user what is left to do.`,
-    });
-  }
-
-  /** Một tin của tropero gửi thẳng cho phiên gốc, ngoài tin gom kết quả. Vòng xử lý kế tiếp gửi nó đi. */
-  private tellRoot(root: SessionRow, body: string): void {
-    this.ledger.enqueueMessage({ recipientId: root.id, kind: BUDGET_KIND, body, behavior: "queue", refId: null });
-    this.touch(root.id);
-  }
-
-  /**
-   * Lời khuyên đổi phiên vì context lớn là trạng thái suy ra (D50): có khi context của phiên gốc
-   * từ `retireContextTokens` trở lên, mất khi nó tụt xuống dưới hoặc khi phiên đã được đổi.
-   * Lý do nặng hơn (`failing`, `gone`) do `mendRoot` đặt và không bị lý do này đè lên.
-   */
-  private adviseRenew(root: SessionRow, contextTokens: number): void {
-    if (root.renewReason !== null && root.renewReason !== "large") return;
-    const large = contextTokens >= this.limits.retireContextTokens;
-    if (large !== (root.renewReason === "large")) this.adviseRoot(root.id, large ? "large" : null);
-  }
-
-  /** Đặt hoặc gỡ lời khuyên đổi phiên; người chỉ được báo lúc một lý do mới xuất hiện. */
-  private adviseRoot(id: SessionId, reason: RenewReason | null): void {
-    if (this.ledger.adviseRenew(id, reason) && reason) this.options.onNeedsHuman?.(this.renewItem(this.ledger.getSession(id) as SessionRow));
-  }
-
-  /**
-   * Xét một phiên gốc mang cờ, hoặc đã bị báo là mất khỏi host (D40, D51).
-   * Lượt bị host cắt: mỗi tin của tropero đã vào lượt đó được xếp gửi lại, một lần trong đời tin.
-   * Lượt bị cắt là lượt đọc một bản gửi lại, hoặc phiên host không còn: người được khuyên đổi phiên.
-   * Cờ luôn được gỡ ở đây; lý do của lời khuyên là thứ ở lại.
-   */
-  private async mendRoot(id: SessionId): Promise<void> {
-    const root = this.ledger.getSession(id);
-    if (!root || root.closedAt !== null) return;
-    const live = await this.host.getSession(root.hostSessionId);
-    if (!live) {
-      this.ledger.clearAttention(root.id);
-      this.cutTurns.delete(root.id);
-      return this.adviseRoot(root.id, "gone");
-    }
-    if (root.renewReason === "gone") this.ledger.adviseRenew(root.id, null);
-    const known = this.cutTurns.get(root.id);
-    this.cutTurns.delete(root.id);
-    if (root.attention === null) return;
-    if (root.attention !== "turn_failed" && root.attention !== "turn_lost") {
-      // Lượt kết thúc lúc tropero không nghe, hoặc phiên đã có lại trên host: không có gì để giao lại.
-      return this.ledger.clearAttention(root.id);
-    }
-
-    // Lượt bị cắt được xác định trước khi hộp thư đi gửi gì thêm: một tin gửi lại mở ra lượt mới, và lượt cuối không còn là lượt bị cắt.
-    let cut = known ? (await this.host.readTranscript(root.hostSessionId, { limit: this.transcriptLimit })).filter((entry) => entry.turnId === known) : [];
-    // Không chỉ ra được lượt bị cắt: lượt cuối là nó, trừ khi phiên đang chạy một lượt mới hơn.
-    if (cut.length === 0 && !isRunning(live.status)) cut = await this.host.readLastTurn(root.hostSessionId);
-    // Rồi tới hộp thư đi: tin chưa vào lượt nào thì nó tự gửi lại, cùng id. Chỉ tin nó coi là giao xong mới thuộc về bước này.
-    this.mending = root.id;
-    await this.outbox.flush(root.id).finally(() => (this.mending = null));
-    const ids = new Set(cut.filter((entry) => entry.role === "user").flatMap((entry) => [...entry.text.matchAll(MESSAGE_MARKS)].map((match) => match[1] as MessageId)));
-    const read = [...ids].flatMap((messageId) => this.ledger.getMessage(messageId) ?? []).filter((message) => message.recipientId === root.id && message.state === "confirmed");
-    this.ledger.transaction(() => {
-      for (const message of read) {
-        // Bản gửi lại, tin đã bị dọn thân, hoặc tin đã được gửi lại một lần: không gửi nữa.
-        if (message.kind === REDELIVERY_KIND || message.body === "" || this.ledger.messagesByRef(message.id).some((other) => other.kind === REDELIVERY_KIND)) continue;
-        this.ledger.enqueueMessage({ recipientId: root.id, kind: REDELIVERY_KIND, body: redeliveryMessage({ error: root.attentionNote, body: message.body }), behavior: "queue", refId: message.id });
-        this.counters.redeliveries++;
-      }
-      this.ledger.clearAttention(root.id);
-    });
-    if (read.some((message) => message.kind === REDELIVERY_KIND)) this.adviseRoot(root.id, "failing");
-  }
-
-  /**
-   * Lý do hộp thư đi phải giữ tin của một phiên, hoặc `null`.
-   * - Đang đổi phiên host: tin gửi lúc này tới phiên sắp bị dừng.
-   * - Lead có lượt vừa bị host cắt mà `mendRoot` chưa đọc: tin gửi lúc này mở ra lượt mới, và không còn chỉ ra được
-   *   lượt bị cắt để giao lại thứ Lead đang đọc dở.
-   */
-  private mailHeld(recipient: SessionRow): string | null {
-    if (this.renewing.has(recipient.id)) return "recipient is moving to a new host session";
-    const cut = recipient.role === "lead" && (recipient.attention === "turn_lost" || recipient.attention === "turn_failed");
-    return cut && this.mending !== recipient.id ? "the turn of the recipient was cut short and has not been looked at yet" : null;
-  }
-
-  private renewItem(root: SessionRow): InboxItem {
-    const handle = root.handle ?? root.id;
-    const since = root.renewAdvisedAt ?? this.clock.now();
-    const why = root.renewReason ?? "large";
-    const words = {
-      large: {
-        what: `The session of ${handle} has grown very large`,
-        text: `${handle} holds ${formatTokens(this.limits.retireContextTokens)} tokens of context or more. A session this large tends to lose track of what it was told early on, and every turn of it costs more.`,
-        done: `Nothing, and ${handle} was not told: tropero never replaces a Lead's session on its own. ${handle} and its agents keep working.`,
-      },
-      failing: {
-        what: `The turns of ${handle} keep failing on the agent host`,
-        text: `The agent host cut short a turn in which ${handle} was reading a message from tropero, and then the turn in which it read that message again. ${handle} may not have acted on it.`,
-        done: `Delivered the message a second time, and will not deliver it a third. The agents of ${handle} keep working and their results are kept. This item goes away once ${handle} completes a turn.`,
-      },
-      gone: {
-        what: `The session of ${handle} is gone from the agent host`,
-        text: `tropero can no longer find the session of ${handle} on the agent host, so nothing can be delivered to it.`,
-        done: `tropero can deliver nothing to it. The agents of ${handle} keep working and their results are kept; a fresh session starts from them.`,
-      },
-    }[why];
-    return {
-      kind: "renew",
-      subject: why,
-      session: handle,
-      tree: handle,
-      owner: null,
-      title: "",
-      ...words,
-      next: [`tropero renew ${handle}`],
-      since,
-      waitingMs: this.clock.now() - since,
-      needsYou: true,
-    };
-  }
-
-  private budgetItem(root: SessionRow, tree: TreeRow): InboxItem {
-    const handle = root.handle ?? root.id;
-    const stopped = tree.stoppedAt !== null;
-    const since = tree.stoppedAt ?? tree.warnedAt ?? this.clock.now();
-    return {
-      kind: "budget",
-      subject: stopped ? "stopped" : "warned",
-      session: handle,
-      tree: handle,
-      owner: null,
-      title: "",
-      what: stopped ? `The tree of ${handle} has reached its token limit` : `The tree of ${handle} is close to its token limit`,
-      text: `${handle} and its agents have used ${spent(this.budgetView(tree))}.`,
-      done: stopped
-        ? `tropero stops every agent in the tree. ${handle} itself keeps running, but cannot start or continue agents until you raise the limit.`
-        : `Told ${handle}. Nothing is stopped yet; at the limit every agent in the tree is stopped.`,
-      next: [`tropero budget ${handle} --add <tokens>`, `tropero stats ${handle}`],
-      since,
-      waitingMs: this.clock.now() - since,
-      needsYou: true,
-    };
-  }
-
-  /** Phiên gốc của cây chứa phiên mang tên `handle`. */
-  private requireRoot(handle: string, operation: string): SessionRow {
-    const named = this.ledger.findSessionByHandle(handle);
-    const root = named && this.ledger.getSession(named.treeId);
-    if (!root) {
-      throw new TroperoError({ category: "target_not_found", operation, message: `No session is called "${handle}".`, nextAction: 'Run "tropero status" to see the sessions.' });
-    }
-    return root;
-  }
-
   private async deliverAnswer(
     question: NoticeRow,
     target: SessionRow,
@@ -1879,9 +998,9 @@ export class Orchestrator implements ToolSurface {
     const operation = "orchestrator.interrupt";
     const caller = this.requireCaller(callerId, operation);
     const target = this.resolveAgent(caller, input.agent, operation);
-    const attached = this.attach(caller, input.files ?? [], operation, this.requireOpenTask(target, operation).reportMode === "tool");
+    const attached = this.evidence.attach(caller, input.files ?? [], operation, this.requireOpenTask(target, operation).reportMode === "tool");
     const own = this.ledger.openRequestOf(caller.id);
-    const intent = await this.intentFor(caller, own);
+    const intent = await this.intents.capture(caller, own);
     // Mọi thứ có thể từ chối lời gọi được kiểm trước khi đụng tới agent con của nó: một lời gọi sai không được làm mất việc đang chạy.
     this.claimLane(caller, own, target.definition, input.writes ?? null, target.id, operation);
     const { stopped, left } = await this.exclusive(() => this.stopOrphans(target, "was given a different task"));
@@ -1909,7 +1028,7 @@ export class Orchestrator implements ToolSurface {
         attachments: attached.text,
         ...terms,
         // Lời của người chỉ in lại khi nó đã đổi; không đổi thì agent vẫn giữ bản cũ.
-        intent: intent && intent.id !== request.intentId ? this.viewOfIntent(intent) : null,
+        intent: intent && intent.id !== request.intentId ? this.intents.view(intent) : null,
         delegates: ticket ? this.delegatesOf(this.identityOf(target)) : [],
         stopped,
         byUser: input.by === "human",
@@ -1997,7 +1116,7 @@ export class Orchestrator implements ToolSurface {
         const request = this.ledger.openRequestOf(id);
         // Agent đã kịp báo cáo trước khi bị dừng thì giữ báo cáo đó, vẫn với trạng thái của lần dừng.
         const result = request ? this.endBySystem(request, request.report?.body ?? lastMessage, how, request.report ? { criteria: request.report.criteria, gaps: request.report.gaps } : null, contextTokens) : null;
-        if (id === rootId && result) report.ref = this.refOf(result);
+        if (id === rootId && result) report.ref = this.evidence.refOf(result);
         this.ledger.closeSession(id);
         this.ledger.closeOwnership(id);
       });
@@ -2073,7 +1192,7 @@ export class Orchestrator implements ToolSurface {
   ): Promise<{ handle: string; title: string; generation: number }> {
     const operation = "orchestrator.resume";
     const caller = this.requireCaller(callerId, operation);
-    const { result, ref } = this.resolveResult(caller.id, input.ref, operation);
+    const { result, ref } = this.evidence.resolve(caller.id, input.ref, operation);
     const previous = this.ledger.getRequest(result.requestId) as RequestRow;
     const target = this.ledger.getSession(result.sessionId) as SessionRow;
     const handle = target.handle ?? target.id;
@@ -2112,7 +1231,7 @@ export class Orchestrator implements ToolSurface {
         category: "invalid_request",
         operation,
         message: `${ref} is not the latest result of ${handle}: it has worked on "${latest?.title ?? ""}" since.`,
-        nextAction: `Continue it from its latest result, ${this.refOf(newest)}, or delegate a new agent and pass a ref in "files".`,
+        nextAction: `Continue it from its latest result, ${this.evidence.refOf(newest)}, or delegate a new agent and pass a ref in "files".`,
       });
     }
     if (target.generation > this.limits.maxResumes) {
@@ -2135,9 +1254,9 @@ export class Orchestrator implements ToolSurface {
 
     // Cấu hình MCP của phiên đã cố định từ lúc tạo: cách báo cáo đi theo lần giao trước.
     const ticket = previous.reportMode === "tool" ? newTicket() : null;
-    const attached = this.attach(caller, input.files ?? [], operation, ticket !== null);
+    const attached = this.evidence.attach(caller, input.files ?? [], operation, ticket !== null);
     const title = input.title ?? previous.title ?? "Follow-up";
-    const intent = await this.intentFor(caller, own);
+    const intent = await this.intents.capture(caller, own);
     // Từ đây không còn `await`: việc kiểm sức chứa, giữ làn và ghi nhiệm vụ mới không bị lần giao nào khác chen vào giữa.
     this.requireSettledHost(caller, operation);
     this.requireCapacity(caller, own, operation);
@@ -2154,7 +1273,7 @@ export class Orchestrator implements ToolSurface {
       ticket,
       attachments: attached.text,
       ...terms,
-      intent: intent && intent.id !== previous.intentId ? this.viewOfIntent(intent) : null,
+      intent: intent && intent.id !== previous.intentId ? this.intents.view(intent) : null,
       delegates: ticket ? this.delegatesOf({ ...this.identityOf(target), depth: this.depthOf(caller.id) + 1 }) : [],
     });
     const message = this.ledger.transaction(() => {
@@ -2192,14 +1311,14 @@ export class Orchestrator implements ToolSurface {
     if (target.closedAt !== null || result) {
       lines.push(
         result
-          ? `State: finished with status "${result.status}"${result.detail ? ` (${result.detail})` : ""}; ${target.closedAt !== null ? "its session is closed" : "its result is about to be delivered"}. Result ref: ${this.refOf(result)}.`
+          ? `State: finished with status "${result.status}"${result.detail ? ` (${result.detail})` : ""}; ${target.closedAt !== null ? "its session is closed" : "its result is about to be delivered"}. Result ref: ${this.evidence.refOf(result)}.`
           : "State: closed without a result.",
       );
       return lines.join("\n");
     }
     const question = this.ledger.openQuestion(target.id);
     const age = describeAge(this.clock.now() - (question?.createdAt ?? request?.createdAt ?? this.clock.now()));
-    const agents = this.openAgents(target.id);
+    const agents = this.views.openAgents(target.id);
     lines.push(
       question
         ? `State: paused for ${age}, waiting for your answer. Answer with reply_agent.`
@@ -2263,14 +1382,14 @@ export class Orchestrator implements ToolSurface {
 
   toolsFor(caller: SessionId): ToolDefinition[] {
     const who = this.identify(caller);
-    return who ? this.toolsOf(who, this.openAgents(caller).length > 0) : [];
+    return who ? this.toolsOf(who, this.views.openAgents(caller).length > 0) : [];
   }
 
   async call(caller: SessionId, name: string, args: unknown): Promise<ToolResult> {
     let session: SessionRow | null = null;
     try {
       session = await this.awaitSession(caller);
-      if (!this.toolsOf(this.identityOf(session), this.openAgents(session.id).length > 0).some((tool) => tool.name === name)) {
+      if (!this.toolsOf(this.identityOf(session), this.views.openAgents(session.id).length > 0).some((tool) => tool.name === name)) {
         throw new TroperoError({
           category: "not_authorized",
           operation: `tool.${name}`,
@@ -2311,10 +1430,10 @@ export class Orchestrator implements ToolSurface {
             ...(chosen.model !== undefined ? { model: chosen.model } : {}),
             ...(chosen.thinking !== undefined ? { thinking: chosen.thinking } : {}),
           });
-          return { text: this.describeDelegation(delegation, title) };
+          return { text: describeDelegation(delegation, title) };
         }
         case "list_agents":
-          return { text: describeAgents(this.listAgents(session.id)) };
+          return { text: describeAgents(this.views.listAgents(session.id)) };
         case "reply_agent": {
           const { handle, writes } = await this.reply(session.id, { agent: text("agent"), answer: text("answer"), writes: optionalList(input, name, "writes", 20), by });
           const lane = writes ? ` Its lane is now ${describeLane(writes)}.` : "";
@@ -2443,13 +1562,13 @@ export class Orchestrator implements ToolSurface {
     this.dirty.clear();
 
     if (full) await this.recoverStops();
-    if (full) await this.guarded(() => this.holdTrees());
+    if (full) await this.guarded(() => this.budgets.hold());
     for (const request of this.ledger.openRequests()) {
       if (!full && !targets.has(request.targetId)) continue;
       await this.guarded(() => this.settle(request));
     }
     for (const id of [...this.compacted]) await this.guarded(() => this.reanchor(id));
-    for (const root of this.ailingRoots(full, targets)) await this.guarded(() => this.mendRoot(root));
+    for (const root of this.roots.ailing(full, targets)) await this.guarded(() => this.roots.mend(root));
     if (full && this.clock.now() - this.lastHealthAt >= this.healthEveryMs) {
       this.lastHealthAt = this.clock.now();
       await this.guarded(() => this.checkHealth());
@@ -2488,6 +1607,7 @@ export class Orchestrator implements ToolSurface {
     const behaviour = this.ledger.treeTotals();
     return {
       ...this.counters,
+      redeliveries: this.roots.redeliveries,
       nudges: behaviour.nudges,
       reportRejections: behaviour.rejections,
       alerts: behaviour.alerts,
@@ -2500,7 +1620,7 @@ export class Orchestrator implements ToolSurface {
       watched: this.watch.size,
       repeats: this.repeats.size,
       compacted: this.compacted.size,
-      cutTurns: this.cutTurns.size,
+      cutTurns: this.roots.cutTurnCount,
     };
   }
 
@@ -2512,7 +1632,7 @@ export class Orchestrator implements ToolSurface {
     this.watch.delete(id);
     this.repeats.delete(id);
     this.compacted.delete(id);
-    this.cutTurns.delete(id);
+    this.roots.forget(id);
   }
 
   /** Giữ các bảng trong bộ nhớ và sổ cái ở kích thước của việc đang chạy, không phải của mọi việc đã từng chạy. */
@@ -2522,20 +1642,13 @@ export class Orchestrator implements ToolSurface {
     // Hai bảng này chỉ có nghĩa với agent đang làm việc; bảng lặp còn dùng cho phiên gốc nên giữ tới khi phiên đóng.
     for (const id of [...this.watch.keys(), ...this.compacted]) if (!this.ledger.openRequestOf(id)) this.forgetHealth(id);
     for (const id of this.repeats.keys()) if (this.ledger.getSession(id)?.closedAt !== null) this.repeats.delete(id);
-    for (const id of this.cutTurns.keys()) if (this.ledger.getSession(id)?.closedAt !== null) this.cutTurns.delete(id);
+    this.roots.prune();
     const now = this.clock.now();
     if (now - this.lastPrunedAt < 60 * 60_000) return;
     this.lastPrunedAt = now;
     const pruned = this.ledger.prune(this.options.retentionMs ?? 7 * 24 * 60 * 60_000);
     this.counters.pruned += pruned.messageBodies + pruned.operations;
     this.ledger.maintain();
-  }
-
-  /** Phiên gốc cần `mendRoot` xét ở vòng này: phiên mang cờ; ở vòng đầy đủ thêm phiên đã bị báo là mất khỏi host. */
-  private ailingRoots(full: boolean, targets: ReadonlySet<SessionId>): SessionId[] {
-    const flagged = this.ledger.sessionsNeedingAttention().filter((row) => row.role === "lead" && (full || targets.has(row.id)));
-    const gone = full ? this.ledger.renewAdvised().filter((row) => row.renewReason === "gone") : [];
-    return [...new Set([...flagged, ...gone].map((row) => row.id))];
   }
 
   private forgetHealth(id: SessionId): void {
@@ -2563,7 +1676,7 @@ export class Orchestrator implements ToolSurface {
     if (event.type === "session") {
       const context = event.session.usage?.contextWindowUsedTokens;
       if (context !== undefined) this.observeContext(row.id, context);
-      if (context !== undefined && row.role === "lead") this.adviseRenew(row, context);
+      if (context !== undefined && row.role === "lead") this.roots.adviseRenew(row, context);
       // Phiên gốc không có nhiệm vụ nào để vòng xử lý đo giúp: provider chỉ báo tổng phiên thì đo ngay ở đây.
       if (row.role !== "agent") this.meter(row, event.session, null);
       // Host báo cập nhật phiên liên tục trong lúc agent chạy; chỉ lần đổi trạng thái mới có điều đáng xét.
@@ -2580,13 +1693,13 @@ export class Orchestrator implements ToolSurface {
         turns: 1,
         ...(perTurn ? { tokens: (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0), cacheTokens: usage.cachedInputTokens ?? 0 } : {}),
       });
-      if (perTurn) this.syncTree(row.treeId);
+      if (perTurn) this.budgets.sync(row.treeId);
       if (request && usage?.contextWindowUsedTokens !== undefined) this.observeContext(row.id, usage.contextWindowUsedTokens);
       if (row.role === "lead") {
-        if (event.outcome.kind === "failed" && event.turnId !== null) this.cutTurns.set(row.id, event.turnId);
+        if (event.outcome.kind === "failed" && event.turnId !== null) this.roots.noteCut(row.id, event.turnId);
         // Phiên gốc từng bị báo là hỏng hoặc mất, nay chạy xong một lượt: nó sống lại.
         const revived = event.outcome.kind === "completed" && row.renewReason !== null && row.renewReason !== "large" && this.ledger.adviseRenew(row.id, null);
-        if (usage?.contextWindowUsedTokens !== undefined) this.adviseRenew(revived ? { ...row, renewReason: null } : row, usage.contextWindowUsedTokens);
+        if (usage?.contextWindowUsedTokens !== undefined) this.roots.adviseRenew(revived ? { ...row, renewReason: null } : row, usage.contextWindowUsedTokens);
       }
     }
     this.touch(row.id);
@@ -2661,7 +1774,7 @@ export class Orchestrator implements ToolSurface {
         updatesOf().map((message) => `${message.id}:${message.state}`).join(","),
         this.ledger.openQuestion(target.id)?.id ?? "",
         this.ledger.getRequest(request.id)?.report?.at ?? "",
-        this.openAgents(target.id).length,
+        this.views.openAgents(target.id).length,
       ].join("|");
     const stamp = stampOf();
     /** Nhiệm vụ kết thúc theo lời của chính agent. */
@@ -2733,7 +1846,7 @@ export class Orchestrator implements ToolSurface {
     // Một lượt đã kết thúc bằng báo cáo hay bằng câu trả lời cuối thì giữ kết quả, dù nó vừa vượt trần.
     over = budget.find((use) => use.ratio >= 1) ?? null;
     if (!over) this.warnBudget(target, request, budget);
-    if (this.openAgents(target.id).length > 0 || this.updatesInFlight(target.id)) {
+    if (this.views.openAgents(target.id).length > 0 || this.updatesInFlight(target.id)) {
       // Đang chờ agent con (D26). Ngoài trần ra, chỉ một phiên đã hỏng hẳn mới kết thúc nhiệm vụ ở đây.
       this.hints.delete(target.id);
       if (live.status === "error") return conclude(failedTurn(live.lastError ?? "The agent's session ended in an error while its own agents were working."), "");
@@ -2831,7 +1944,7 @@ export class Orchestrator implements ToolSurface {
       this.ledger.addUsage(row.id, requestId, { tokens: since(tokens, row.usageMark), cacheTokens: since(cacheTokens, row.cacheMark) });
       this.ledger.setUsageMark(row.id, { tokens, cacheTokens });
     });
-    this.syncTree(row.treeId);
+    this.budgets.sync(row.treeId);
   }
 
   /** Mức dùng của một nhiệm vụ so với từng trần đang bật. Thời gian là thời gian hoạt động đã cộng dồn (`addActive`). */
@@ -2968,8 +2081,8 @@ export class Orchestrator implements ToolSurface {
     if (!live || !isRunning(live.status)) return;
     const intent = request.intentId === null ? null : this.ledger.getIntent(request.intentId);
     const agents = [
-      ...this.openAgents(id).map((agent) => `${agent.handle} "${agent.title}": still working`),
-      ...this.ledger.resultsOwnedBy(id, request.taskAt).map((result) => `${this.ledger.getSession(result.sessionId)?.handle ?? result.sessionId}: ${result.status}, ${this.refOf(result)}`),
+      ...this.views.openAgents(id).map((agent) => `${agent.handle} "${agent.title}": still working`),
+      ...this.ledger.resultsOwnedBy(id, request.taskAt).map((result) => `${this.ledger.getSession(result.sessionId)?.handle ?? result.sessionId}: ${result.status}, ${this.evidence.refOf(result)}`),
     ];
     const body = reanchorMessage({
       title: request.title ?? "",
@@ -2978,7 +2091,7 @@ export class Orchestrator implements ToolSurface {
       acceptance: request.brief?.acceptance ?? [],
       constraints: request.brief?.constraints ?? [],
       writes: request.brief?.writes ?? null,
-      intent: intent ? this.viewOfIntent(intent) : null,
+      intent: intent ? this.intents.view(intent) : null,
       delegates: this.delegatesOf(this.identityOf(target)),
       agents,
       inputs: this.inputsSince(request),
@@ -3017,7 +2130,7 @@ export class Orchestrator implements ToolSurface {
       if (item.humanAt !== null) {
         if (now - (item.escalatedAt ?? item.humanAt) < this.limits.humanRepeatMs) continue;
         this.ledger.escalateQuestion(item.id, true);
-        this.options.onNeedsHuman?.(this.ladderItem(this.ledger.getNotice(item.id) as NoticeRow));
+        this.options.onNeedsHuman?.(this.views.ladderItem(this.ledger.getNotice(item.id) as NoticeRow));
         continue;
       }
       // Tính từ lần leo trước, không từ lúc mở: sau một quãng tropero tắt, mỗi cấp vẫn có đủ một quãng để xử lý.
@@ -3035,7 +2148,7 @@ export class Orchestrator implements ToolSurface {
         continue;
       }
       this.ledger.escalateQuestion(item.id, true);
-      this.options.onNeedsHuman?.(this.ladderItem(this.ledger.getNotice(item.id) as NoticeRow));
+      this.options.onNeedsHuman?.(this.views.ladderItem(this.ledger.getNotice(item.id) as NoticeRow));
     }
   }
 
@@ -3053,7 +2166,7 @@ export class Orchestrator implements ToolSurface {
     if (owner && owner.closedAt === null) {
       const live = await this.host.getSession(owner.hostSessionId);
       // Phiên của Lead mất khỏi host: ghi chú và kết quả nằm lại trong sổ cái cho phiên thay nó, và người dùng được báo ngay.
-      if (!live && owner.role === "lead") return this.adviseRoot(owner.id, "gone");
+      if (!live && owner.role === "lead") return this.roots.advise(owner.id, "gone");
       if (live && isRunning(live.status)) return;
       const newest = Math.max(...notices.map((notice) => notice.createdAt), ...results.map((result) => result.createdAt));
       const wait = newest + this.coalesceMs - this.clock.now();
@@ -3061,10 +2174,10 @@ export class Orchestrator implements ToolSurface {
     }
 
     const asked = new Set(notices.filter((notice) => notice.kind === "question").map((notice) => notice.sessionId));
-    const open = this.openAgents(ownerId);
+    const open = this.views.openAgents(ownerId);
     const body = formatUpdates(
-      notices.map((notice) => this.viewOfNotice(notice, ownerId)),
-      results.map((result) => this.viewOf(result)),
+      notices.map((notice) => this.views.notice(notice, ownerId)),
+      results.map((result) => this.evidence.view(result)),
       {
         working: open.filter((agent) => !agent.blocked),
         waiting: open.filter((agent) => agent.blocked && !asked.has(agent.id)).map((agent) => agent.handle),
@@ -3191,7 +2304,7 @@ export class Orchestrator implements ToolSurface {
   private resolveAgent(caller: SessionRow, handle: string, operation: string, options: { closed?: boolean } = {}): SessionRow {
     const row = this.ledger.findSessionByHandle(handle);
     if (!row || this.ledger.everOwnerOf(row.id) !== caller.id) {
-      const mine = this.openAgents(caller.id).map((agent) => agent.handle);
+      const mine = this.views.openAgents(caller.id).map((agent) => agent.handle);
       throw new TroperoError({
         category: "target_not_found",
         operation,
@@ -3290,7 +2403,7 @@ export class Orchestrator implements ToolSurface {
    * Agent chỉ giao việc trong lúc đang làm nhiệm vụ của chính nó: agent con luôn thuộc về một nhiệm vụ còn mở.
    */
   private requireDelegator(caller: SessionRow, operation: string): RequestRow | null {
-    this.requireOpenTree(caller, operation);
+    this.budgets.requireOpen(caller, operation);
     if (caller.role !== "agent") return null;
     const own = this.ledger.openRequestOf(caller.id);
     const refuse = (message: string, nextAction: string) => new TroperoError({ category: "invalid_request", operation, message, nextAction });
@@ -3341,7 +2454,7 @@ export class Orchestrator implements ToolSurface {
   private requireCapacity(caller: SessionRow, own: RequestRow | null, operation: string): void {
     const refuse = (message: string, nextAction: string) => new TroperoError({ category: "agent_busy", operation, message, nextAction });
     const reserved = [...this.starting.values()];
-    const active = this.openAgents(caller.id);
+    const active = this.views.openAgents(caller.id);
     const starting = reserved.filter((entry) => entry.ownerId === caller.id).length;
     if (active.length + starting >= this.limits.maxActiveAgents) {
       throw refuse(
@@ -3441,57 +2554,9 @@ export class Orchestrator implements ToolSurface {
     return [...new Set([...(own?.brief?.constraints ?? []), ...written])];
   }
 
-  /**
-   * Lời của người mà một lần giao của `caller` phục vụ (D24). Phiên gốc: chép từ transcript của chính nó, nối vào bản đã ghi lần trước,
-   * để tin cũ không mất khi transcript dài quá tầm đọc. Agent: chuyển tiếp đúng bản mà nhiệm vụ của nó đang mang, không tự chép gì.
-   */
-  private async intentFor(caller: SessionRow, own: RequestRow | null, typed: Said | null = null, options: { always?: boolean } = {}): Promise<IntentRow | null> {
-    // `always`: bản bàn giao của chính phiên gốc cần lời của người kể cả khi việc chép cho agent đang tắt.
-    if (this.limits.intentMaxChars <= 0 && !options.always) return null;
-    if (own) return own.intentId === null ? null : this.ledger.getIntent(own.intentId);
-    let transcript: TranscriptEntry[] = [];
-    try {
-      transcript = await this.host.readTranscript(caller.hostSessionId, { limit: this.transcriptLimit });
-    } catch (error) {
-      // Mất host thì không đọc được gì mới; lời đổi việc và lời tiếp tục vẫn xếp hàng được, với bản đã ghi lần trước.
-      if (!(isTroperoError(error) && error.category === "host_unavailable")) throw error;
-      if (!typed) return this.ledger.latestIntent(caller.id);
-    }
-    // Đọc bản ghi sau lần chờ ở trên: từ đây tới lúc ghi không còn `await`, nên một lần ghi chen giữa (lời gõ ở dòng lệnh) không bị đè mất.
-    const latest = this.ledger.latestIntent(caller.id);
-    // Mọi tin `user` không do tropero hay một agent khác gửi là lời của người.
-    const said = transcript
-      .filter((entry) => entry.role === "user" && !entry.viaAgent && entry.text.trim() !== "" && !entry.text.startsWith(SYSTEM_PREFIX) && !TROPERO_MARK.test(entry.text))
-      .map((entry) => entry.text.trim());
-    const before = latest ? parseIntent(latest) : { messages: [], dropped: 0 };
-    const sealed = before.sealed ?? 0;
-    // Chỉ tin nhắn của phiên host hiện tại so được với transcript: lời gõ ở dòng lệnh không nằm trong đó, tin đã niêm thì thuộc về transcript của phiên host trước.
-    const chat = before.messages.slice(sealed).filter((entry) => typeof entry === "string");
-    const all: Said[] = [...before.messages, ...said.slice(newFrom(chat, said)), ...(typed ? [typed] : [])];
-    if (all.length === 0) return null;
-    let size = 0;
-    let from = all.length;
-    while (from > 0 && size + saidText(all[from - 1] as Said).length <= this.limits.intentStoreChars) size += saidText(all[--from] as Said).length;
-    // Tin mới nhất luôn được giữ, kể cả khi một mình nó đã quá trần.
-    const last = all.at(-1) as Said;
-    const kept = from === all.length ? [withText(last, truncateMiddle(saidText(last), this.limits.intentStoreChars))] : all.slice(from);
-    const cut = all.length - kept.length;
-    const stillSealed = Math.min(kept.length, Math.max(0, sealed - cut));
-    return this.ledger.recordIntent(caller.id, JSON.stringify({ messages: kept, dropped: before.dropped + cut, ...(stillSealed > 0 ? { sealed: stillSealed } : {}) }));
-  }
-
-  /** Niêm bản ghi lời của một phiên gốc lúc nó đổi phiên host: các tin đã ghi không còn được so với transcript. Gọi trong giao dịch chuyển phiên. */
-  private sealIntent(rootId: SessionId): void {
-    const latest = this.ledger.latestIntent(rootId);
-    if (!latest) return;
-    const { messages, dropped } = parseIntent(latest);
-    this.ledger.recordIntent(rootId, JSON.stringify({ messages, dropped, sealed: messages.length }));
-  }
-
-  /** Toàn bộ bản ghi lời của một phiên gốc, cho bản bàn giao của chính nó: không cắt theo `intentMaxChars`. */
-  private wholeIntent(row: IntentRow): IntentView {
-    const { messages, dropped } = parseIntent(row);
-    return { ref: `intent:${row.id}`, to: this.ledger.getSession(row.sessionId)?.handle ?? "the lead", text: renderIntent(messages), shortened: dropped > 0 };
+  /** Lời của người như các agent trong cây chứa `handle` nhận nó; xem `Intents.ofTree`. */
+  intentOf(handle: string): Promise<IntentView | null> {
+    return this.intents.ofTree(handle);
   }
 
   /**
@@ -3500,126 +2565,7 @@ export class Orchestrator implements ToolSurface {
    */
   private async noteTyped(sessionId: SessionId, text: string, via: string): Promise<void> {
     const root = this.ledger.getSession(this.rootOf(sessionId));
-    if (root && root.closedAt === null && text.trim() !== "") await this.intentFor(root, null, { text: text.trim(), via });
-  }
-
-  /**
-   * Lời của người như các agent trong cây chứa `handle` nhận nó, đọc mới từ transcript của phiên gốc.
-   * `null`: người chưa nói gì với phiên gốc, hoặc việc chép lời đang tắt (`intentMaxChars` bằng 0).
-   */
-  async intentOf(handle: string): Promise<IntentView | null> {
-    const named = this.ledger.findSessionByHandle(handle);
-    const root = named && this.ledger.getSession(named.treeId);
-    if (!root) {
-      throw new TroperoError({ category: "invalid_request", operation: "orchestrator.intentOf", message: `No session is called "${handle}".`, nextAction: 'Run "tropero status" to see the sessions.' });
-    }
-    // Phiên gốc đã đóng thì transcript có thể không còn: in bản đã ghi lần cuối.
-    const intent = root.closedAt === null ? await this.intentFor(root, null) : this.limits.intentMaxChars > 0 ? this.ledger.latestIntent(root.id) : null;
-    return intent ? this.viewOfIntent(intent) : null;
-  }
-
-  /** Phần lời của người được chép thẳng vào một lời giao: tin mới trước, tới `intentMaxChars`. Phần còn lại đọc bằng `read_evidence`. */
-  private viewOfIntent(row: IntentRow): IntentView {
-    const { messages, dropped } = parseIntent(row);
-    let size = 0;
-    let from = messages.length;
-    while (from > 0 && size + saidText(messages[from - 1] as Said).length <= this.limits.intentMaxChars) size += saidText(messages[--from] as Said).length;
-    const fits = from < messages.length;
-    const last = messages.at(-1) ?? "";
-    const text = fits ? renderIntent(messages, from) : renderIntent([...messages.slice(0, -1), withText(last, truncateMiddle(saidText(last), this.limits.intentMaxChars))], messages.length - 1);
-    return { ref: `intent:${row.id}`, to: this.ledger.getSession(row.sessionId)?.handle ?? "the lead", text, shortened: dropped > 0 || from > 0 || !fits };
-  }
-
-  /** Ví dụ `result:scout-1#4`: agent viết ra nó và số thứ tự toàn cục, không tái dùng. */
-  private refOf(result: ResultRow): string {
-    return `result:${this.ledger.getSession(result.sessionId)?.handle ?? result.sessionId}#${result.index}`;
-  }
-
-  /** Kết quả đứng sau một tham chiếu mà `callerId` được đọc. Không tồn tại và không được đọc trả cùng một lỗi. */
-  private resolveResult(callerId: SessionId, ref: string, operation: string): { result: ResultRow; ref: string } {
-    const match = RESULT_REF.exec(ref.trim());
-    if (!match) {
-      throw new TroperoError({ category: "invalid_request", operation, message: `"${ref}" is not a result ref.`, nextAction: 'A result ref looks like "result:scout-1#4".' });
-    }
-    const result = this.ledger.findResultByIndex(Number(match[2]));
-    if (!result || this.refOf(result) !== ref.trim() || !this.ledger.canReadResult(callerId, result.id)) {
-      throw new TroperoError({
-        category: "target_not_found",
-        operation,
-        message: `You have no result "${ref}".`,
-        nextAction: "Use a ref exactly as it appears on a result you received or on an attachment of your task.",
-      });
-    }
-    return { result, ref: ref.trim() };
-  }
-
-  /**
-   * Kiểm và dựng phần đính kèm của một lần giao việc. Mỗi mục là một đường dẫn file hoặc một tham chiếu kết quả.
-   * Một mục hỏng thì từ chối cả lần giao, nêu đủ mọi mục hỏng: agent không bao giờ bắt đầu với bộ tài liệu thiếu.
-   */
-  private attach(caller: SessionRow, files: string[], operation: string, canRead: boolean): { items: Attachment[]; text: string } {
-    if (files.length === 0) return { items: [], text: "" };
-    const items: Attachment[] = [];
-    const lines: string[] = [];
-    const problems: string[] = [];
-    for (const entry of [...new Set(files)]) {
-      if (entry.startsWith("result:")) {
-        try {
-          const { result, ref } = this.resolveResult(caller.id, entry, operation);
-          items.push({ kind: "result", target: result.id });
-          lines.push(this.renderAttachedResult(result, ref, canRead));
-        } catch (error) {
-          problems.push(`${entry}: ${error instanceof Error ? error.message : String(error)}`);
-        }
-        continue;
-      }
-      const file = path.resolve(caller.cwd, entry);
-      let stat;
-      try {
-        stat = statSync(file);
-      } catch {
-        problems.push(`${entry}: no such file (looked for ${file})`);
-        continue;
-      }
-      if (!stat.isFile()) problems.push(`${entry}: not a file; name the files one by one`);
-      else if (stat.size > this.limits.attachmentMaxBytes) problems.push(`${entry}: ${formatBytes(stat.size)} is over the ${formatBytes(this.limits.attachmentMaxBytes)} limit`);
-      else {
-        items.push({ kind: "file", target: file });
-        lines.push(`- \`${file}\` (file, ${formatBytes(stat.size)})`);
-      }
-    }
-    if (problems.length > 0) {
-      throw new TroperoError({
-        category: "invalid_request",
-        operation,
-        message: `Nothing was started: ${problems.length} of ${files.length} attachments cannot be used.\n${problems.map((problem) => `- ${problem}`).join("\n")}`,
-        nextAction: 'Fix "files" and call again.',
-      });
-    }
-    return { items, text: `# Attached\nRead these before you start.\n${lines.join("\n")}` };
-  }
-
-  private renderAttachedResult(result: ResultRow, ref: string, canRead: boolean): string {
-    const session = this.ledger.getSession(result.sessionId);
-    const request = this.ledger.getRequest(result.requestId);
-    const body = result.body.trim();
-    const cut = body.length > this.limits.attachmentInlineChars;
-    const claims = renderClaims(this.criteriaOf(result, request), result.claims?.gaps ?? null, this.limits.evidenceMaxChars);
-    // Thân là lời của agent đã viết ra nó: không để nó đóng được khối này hay giả tin hệ thống trong lời giao của agent khác.
-    const shown = body === "" ? "(the agent left no report)" : quoteAgentText(truncateMiddle(body, this.limits.attachmentInlineChars));
-    const more = cut ? (canRead ? `\n[Shortened. Read all of it with read_evidence, ref "${ref}".]` : "\n[Shortened by tropero.]") : "";
-    const cause = result.reason ? `, cause ${result.reason}` : "";
-    return `- \`${ref}\`: the report of ${session?.handle ?? "an agent"} on "${request?.title ?? ""}" (status ${result.status}${cause}). It is that agent's account, not a verified fact.\n<attached-result ref="${ref}">\n${claims}${shown}${more}\n</attached-result>`;
-  }
-
-  /** Lời khai theo tiêu chí của một kết quả, ghép với nguyên văn tiêu chí trong lời giao. `null`: agent không khai theo tiêu chí. */
-  private criteriaOf(result: ResultRow, request: RequestRow | null): CriterionView[] | null {
-    if (!result.claims) return null;
-    const claims = new Map(result.claims.criteria.map((claim) => [claim.id, claim]));
-    return (request?.brief?.acceptance ?? []).map((text, index) => {
-      const claim = claims.get(criterionId(index));
-      return { id: criterionId(index), text, status: claim?.status ?? "not_checked", evidence: claim?.evidence ?? "" };
-    });
+    if (root && root.closedAt === null && text.trim() !== "") await this.intents.capture(root, null, { text: text.trim(), via });
   }
 
   /** Ví dụ `Used so far: 12 of 50 turns; 340k of 2.0M tokens; 14m of 8h. Another 1.2M tokens were read from cache.` */
@@ -3628,35 +2574,6 @@ export class Orchestrator implements ToolSurface {
     const uses = this.budgetOf(request).filter((use) => metered || use.what !== "tokens");
     const cache = request.cacheTokens > 0 ? ` Another ${formatTokens(request.cacheTokens)} tokens were read from cache.` : "";
     return `Used so far: ${uses.length > 0 ? uses.map((use) => use.text).join("; ") : `${request.turns} turns`}.${metered ? cache : " Tokens are not metered for this provider."}`;
-  }
-
-  /** Một câu hỏi hoặc một cảnh báo đang mở, dưới dạng một mục của hàng chờ. */
-  private ladderItem(item: NoticeRow): InboxItem {
-    const session = this.ledger.getSession(item.sessionId);
-    const handle = session?.handle ?? item.sessionId;
-    const owner = this.ledger.getSession(item.ownerId)?.handle ?? null;
-    const asked = item.kind !== "alert";
-    const needsYou = item.humanAt !== null;
-    const told = `Delivered to ${owner ?? "its owner"}${item.reminders > 0 ? ` and repeated ${plural(item.reminders, "time", "times")}` : ""}`;
-    const stop = `tropero stop ${handle}`;
-    return {
-      kind: asked ? "question" : "alert",
-      subject: item.subject,
-      session: handle,
-      tree: (session && this.ledger.getSession(session.treeId)?.handle) ?? handle,
-      owner,
-      title: this.ledger.getRequest(item.requestId)?.title ?? "",
-      what: asked ? `${handle} is waiting for an answer${owner ? ` from ${owner}` : ""}` : `An alert about ${handle} (${item.subject ?? "alert"}) is open`,
-      text: item.body,
-      done: needsYou
-        ? `${told}; nobody ${asked ? "answered" : "acted on it"}, and no level is left below you.`
-        : `${told}${item.escalations > 0 ? ", then raised above it" : ""}. It reaches you only if nobody below deals with it.`,
-      // Cảnh báo do tropero viết: không trả lời được, chỉ xem agent rồi xử lý.
-      next: asked ? [`tropero answer ${handle} "<your answer>"`, stop] : [...(owner ? [`tropero call ${owner} inspect_agent '{"agent":"${handle}"}'`] : []), stop],
-      since: item.createdAt,
-      waitingMs: this.clock.now() - item.createdAt,
-      needsYou,
-    };
   }
 
   /** `rootId` và mọi hậu duệ còn mở, con trước cha sau. */
@@ -3733,137 +2650,4 @@ export class Orchestrator implements ToolSurface {
     return [...own, delegateTool(roster, this.limits.maxActiveAgents, this.modelChoices), ...OWNER_TOOLS.filter((tool) => !names.has(tool.name))];
   }
 
-  /** Agent của một chủ còn nhiệm vụ đang mở. `blocked`: đang chờ chủ trả lời. */
-  private openAgents(ownerId: SessionId): Array<{ id: SessionId; handle: string; title: string; blocked: boolean }> {
-    const open: Array<{ id: SessionId; handle: string; title: string; blocked: boolean }> = [];
-    for (const childId of this.ledger.childrenOf(ownerId)) {
-      const request = this.ledger.openRequestOf(childId);
-      if (!request) continue;
-      open.push({
-        id: childId,
-        handle: this.ledger.getSession(childId)?.handle ?? childId,
-        title: request.title ?? "",
-        blocked: this.ledger.openQuestion(childId) !== null,
-      });
-    }
-    return open;
-  }
-
-  private viewOf(result: ResultRow): ResultView {
-    const session = this.ledger.getSession(result.sessionId);
-    const request = this.ledger.getRequest(result.requestId);
-    return {
-      handle: session?.handle ?? result.sessionId,
-      definition: session?.definition ?? null,
-      model: this.modelChoices.length > 0 ? (session?.provider ?? null) : null,
-      title: request?.title ?? "",
-      status: result.status,
-      body: result.body,
-      detail: result.detail,
-      reason: result.reason,
-      ref: this.refOf(result),
-      handoff: this.ledger.handoffOf(result.requestId).map((id) => this.refOf(this.ledger.getResult(id) as ResultRow)),
-      resumable: endedCleanly(result),
-      contextTokens: result.contextTokens,
-      criteria: this.criteriaOf(result, request),
-      gaps: result.claims?.gaps ?? null,
-    };
-  }
-
-  private viewOfNotice(notice: NoticeRow, recipientId: SessionId): NoticeView {
-    const session = this.ledger.getSession(notice.sessionId);
-    const view: NoticeView = {
-      kind: notice.kind,
-      handle: session?.handle ?? notice.sessionId,
-      definition: session?.definition ?? null,
-      title: this.ledger.getRequest(notice.requestId)?.title ?? "",
-      body: notice.body,
-      ...(notice.subject ? { subject: notice.subject } : {}),
-    };
-    if ((notice.kind === "question" || notice.kind === "alert") && notice.reminders > 0) return { ...view, reminders: notice.reminders, waitingMs: this.clock.now() - notice.createdAt };
-    if (notice.kind !== "escalation") return view;
-    // Người nhận chỉ điều khiển được agent trực tiếp của mình: tìm agent đó trên đường từ agent được nói tới đi lên.
-    const open = notice.subject ? this.ledger.openAlert(notice.sessionId, notice.subject) : this.ledger.openQuestion(notice.sessionId);
-    let via = this.ledger.ownerOf(notice.sessionId);
-    while (via && this.ledger.ownerOf(via) !== recipientId) via = this.ledger.ownerOf(via);
-    return {
-      ...view,
-      waitingMs: this.clock.now() - (open?.createdAt ?? notice.createdAt),
-      owner: this.ledger.getSession(this.ledger.ownerOf(notice.sessionId) ?? notice.sessionId)?.handle ?? "its owner",
-      via: via ? (this.ledger.getSession(via)?.handle ?? via) : "",
-    };
-  }
-
-  private describeDelegation(delegation: Delegation, title: string): string {
-    const lines = [
-      `Accepted: ${delegation.handle} (${delegation.definition} on ${delegation.provider}${delegation.thinking ? `, reasoning ${delegation.thinking}` : ""}) is now working on "${title}".`,
-      "Its result will arrive in this conversation as a message when it finishes. Do not poll or wait in a loop: delegate more work, continue with something else, or end your turn.",
-    ];
-    if (delegation.writes) {
-      lines.push(`It may change files in ${describeLane(delegation.writes)}. Until it finishes, no other agent can be given those files, so do not change them yourself either.`);
-    }
-    for (const field of delegation.unsupported) {
-      lines.push(
-        field.field === "capabilities" && !delegation.writes
-          ? `Note: ${field.reason}, so nothing stops this read-only agent from changing files or running commands, and it holds no lane. It has been told not to change any files.`
-          : `Note: the "${field.field}" setting of this agent type is not enforced for this agent (${field.reason}).`,
-      );
-    }
-    return lines.join("\n");
-  }
-}
-
-const STATE_NOTES: Record<AgentState, string> = {
-  working: "working",
-  waiting: "waiting for the agents it started",
-  blocked: "paused, waiting for your answer",
-  settling: "finished; its result is about to be delivered",
-  lost: "lost; a failure report is about to be delivered",
-  unknown: "unknown; the agent host is unreachable",
-};
-
-/** Ví dụ một dòng: `- scout-3 (scout) "Map the auth module": working, 2m`. */
-export function describeAgents(agents: AgentView[]): string {
-  if (agents.length === 0) return "No agents are working for you.";
-  const lines = agents.map((agent) => {
-    const question = agent.question ? `\n  Its question: ${quoteAgentText(truncateMiddle(agent.question.replaceAll(/\s+/g, " "), 300))}` : "";
-    return `- ${agent.handle} (${agent.definition ?? "agent"}) "${agent.title}": ${STATE_NOTES[agent.state]}, ${describeAge(agent.ageMs)}${question}`;
-  });
-  const blocked = agents.some((agent) => agent.state === "blocked");
-  const footer = blocked
-    ? "Answer a paused agent with reply_agent. Results arrive as messages."
-    : "Results arrive as messages; there is nothing to do until then.";
-  return `${agents.length === 1 ? "1 agent" : `${agents.length} agents`}:\n${lines.join("\n")}\n${footer}`;
-}
-
-/** Biên nhận dừng: nói rõ agent nào đã dừng, agent nào chưa, và agent bị dừng đã nói gì sau cùng. */
-function describeStop(agent: string, report: StopReport, maxChars: number): ToolResult {
-  const lines: string[] = [];
-  if (report.stopped.includes(agent)) {
-    const others = report.stopped.filter((handle) => handle !== agent);
-    lines.push(`Stopped ${agent}${others.length > 0 ? ` and the agents it had started (${others.join(", ")})` : ""}. No result message will arrive for a stopped agent.`);
-    lines.push(report.lastMessage.trim() === "" ? `${agent} had not written a message in its last turn.` : `The last message of ${agent}:\n${quoteAgentText(truncateMiddle(report.lastMessage.trim(), maxChars))}`);
-    if (report.ref) lines.push(`What it had done is kept as ${report.ref}: pass that ref to resume_agent to continue this agent, or put it in "files" of delegate_agent to hand it to another.`);
-    return { text: lines.join("\n") };
-  }
-  lines.push(...stopFailures(report), `${agent} is still running. Try stop_agent again in a moment.`);
-  return { isError: true, text: lines.join("\n") };
-}
-
-/** Một lần dừng không trọn: ai chưa dừng được và vì sao, ai đã dừng. */
-function stopFailures(report: StopReport): string[] {
-  return [
-    ...report.failed.map((failure) => `Could not stop ${failure.handle}: ${failure.reason}`),
-    ...(report.kept.length > 0 ? [`Left running because an agent below it could not be stopped: ${report.kept.join(", ")}.`] : []),
-    ...(report.stopped.length > 0 ? [`Stopped: ${report.stopped.join(", ")}.`] : []),
-  ];
-}
-
-/** Lỗi viết cho agent đọc: chuyện gì xảy ra và nên làm gì tiếp. */
-export function describeError(error: unknown): string {
-  if (isTroperoError(error)) {
-    if (error.category === "internal_failure") return `tropero failed internally: ${error.message}`;
-    return error.nextAction ? `${error.message}\n${error.nextAction}` : error.message;
-  }
-  return `tropero failed internally: ${error instanceof Error ? error.message : String(error)}`;
 }

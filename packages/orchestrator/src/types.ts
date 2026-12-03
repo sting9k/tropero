@@ -1,0 +1,368 @@
+import type { Clock } from "@tropero/core";
+import type { Roster } from "@tropero/definitions";
+import type { HostAdapter } from "@tropero/host";
+import type { LeadMode, Ledger, SessionRole, TreeCounter } from "@tropero/ledger";
+import type { Outbox } from "@tropero/runtime";
+
+/** Các chế độ của Lead. */
+export const LEAD_MODES: readonly LeadMode[] = ["flexible", "orchestrate"];
+
+/**
+ * Vì sao hệ thống tự ghi một kết quả. Tập đóng: chủ dựa vào mã này để quyết giao lại hay không.
+ * - `quota`, `auth`: provider từ chối; giao lại cho cùng provider sẽ hỏng y như cũ.
+ * - `budget_exceeded`: tropero dừng agent ở một trần cứng của nhiệm vụ.
+ * - `tree_budget_exceeded`: cả cây chạm trần token; agent không làm gì sai, và tiếp tục được khi người nới trần.
+ * - `owner_ended`: bị dừng vì chủ của nó kết thúc mà không báo cáo.
+ * - `stopped`: bị chính chủ dừng bằng `stop_agent`.
+ * - `turn_canceled`: lượt bị huỷ ngay trên host (ví dụ người bấm dừng trong giao diện của host), không qua tropero.
+ */
+export type EndReason =
+  | "session_missing"
+  | "session_error"
+  | "turn_failed"
+  | "turn_lost"
+  | "never_started"
+  | "undeliverable"
+  | "no_report"
+  | "quota"
+  | "auth"
+  | "budget_exceeded"
+  | "tree_budget_exceeded"
+  | "owner_gone"
+  | "owner_ended"
+  | "stopped"
+  | "turn_canceled";
+
+/** Ví dụ `"API Error: 429 rate_limit_error"` → `quota`; `"Invalid API key · Please run /login"` → `auth`. */
+export function classifyFailure(error: string): "quota" | "auth" | "turn_failed" {
+  if (/\b429\b|rate.?limit|quota|usage limit|credit balance|overloaded|insufficient.{0,20}(balance|credit)/i.test(error)) return "quota";
+  if (/\b401\b|\b403\b|unauthori[sz]ed|authenticat|not logged in|invalid api key|\/login|oauth/i.test(error)) return "auth";
+  return "turn_failed";
+}
+/** Tên MCP server của tropero trong cấu hình agent; Claude thấy tool dưới dạng `mcp__tropero__delegate_agent`. */
+export const MCP_SERVER_NAME = "tropero";
+
+export interface OrchestratorLimits {
+  /** Số agent một chủ được cho chạy cùng lúc. */
+  maxActiveAgents: number;
+  /** Số ký tự tối đa của một kết quả trong tin gửi chủ. Bản đầy đủ vẫn nằm trong sổ cái. */
+  resultMaxChars: number;
+  /** Số kết quả tối đa trong một tin. */
+  batchMaxResults: number;
+  /** Số câu hỏi một agent được hỏi chủ trong một nhiệm vụ. */
+  maxQuestionsPerTask: number;
+  /** Số ghi chú một agent được gửi chủ trong một nhiệm vụ. */
+  maxNotesPerTask: number;
+  /** Số ký tự tối đa của một câu hỏi hay một ghi chú gửi chủ. */
+  noticeMaxChars: number;
+  /** Số ký tự tối đa của một mục, và của cả lần đọc transcript. */
+  entryMaxChars: number;
+  transcriptMaxChars: number;
+  /** Số lần nhắc một agent kết thúc lượt mà không báo cáo, trước khi nhiệm vụ bị ghi là thất bại. */
+  maxReportNudges: number;
+  /** Quãng chờ trước mỗi lần nhắc chủ về một câu hỏi chưa trả lời. Ví dụ `[5 phút, 10 phút]`: nhắc ở phút 5 và phút 15. */
+  questionRemindAfterMs: number[];
+  /** Cứ chừng này chưa ai trả lời thì câu hỏi leo một bậc: cấp trên của chủ, rồi tới người. `0`: không leo. */
+  questionEscalateAfterMs: number;
+  /** Câu hỏi đã tới người mà vẫn mở thì báo lại sau mỗi quãng này. */
+  humanRepeatMs: number;
+  /** Số thứ đính kèm tối đa của một lần giao việc, và kích thước tối đa của một file đính kèm. */
+  maxAttachments: number;
+  attachmentMaxBytes: number;
+  /** Kết quả đính kèm dài hơn chừng này thì chỉ chép phần đầu và cuối vào lời giao việc. */
+  attachmentInlineChars: number;
+  /** Context của agent lúc xong từ mức này trở lên thì chủ được nhắc: mở agent mới kèm ref thường rẻ hơn tiếp tục. */
+  largeContextTokens: number;
+  /** Độ sâu tối đa của một cây, tính từ phiên gốc (độ sâu 0). `2`: gốc → agent → agent con. */
+  maxAgentDepth: number;
+  /** Số agent cùng mở trong một cây. */
+  maxTreeAgents: number;
+  /** Số lần một agent được giao việc trong một nhiệm vụ của nó. */
+  maxDelegationsPerTask: number;
+  /** Số lần một phiên được tiếp tục bằng `resume_agent`. */
+  maxResumes: number;
+  /** Lời của người chép vào một lời giao: tối đa chừng này ký tự, tin mới trước. `0`: không mang lời của người (D24 tắt). */
+  intentMaxChars: number;
+  /** Lời của người giữ trong sổ cái, đọc được bằng `read_evidence`. */
+  intentStoreChars: number;
+  /** Số ký tự tối đa của bằng chứng cho một tiêu chí trong tin gửi chủ. */
+  evidenceMaxChars: number;
+  /** Trần của một nhiệm vụ: số lượt, số token (vào cộng ra), và thời gian không kể lúc chờ chủ trả lời. `0`: không trần. */
+  taskMaxTurns: number;
+  taskMaxTokens: number;
+  taskMaxWallMs: number;
+  /** Tới phần này của một trần thì chủ được cảnh báo. */
+  budgetWarnRatio: number;
+  /**
+   * Trần của một cây: tổng token (vào cộng ra) của phiên gốc và mọi agent từng làm cho nó. Chạm trần thì mọi agent trong cây
+   * bị dừng và không giao thêm được, tới khi người nới bằng `tropero budget`. `0`: không trần.
+   */
+  treeMaxTokens: number;
+  /** Agent đang chạy mà chừng này không có bước mới nào thì chủ được cảnh báo. `0`: không dò. */
+  stalledAfterMs: number;
+  /** Cùng một lời gọi tool, cùng một kết quả, liên tiếp: tới lần này thì nhắc agent, và tới lần sau thì báo chủ. */
+  repeatNoteAt: number;
+  repeatAlertAt: number;
+  /** Phiên đã có context từ mức này trở lên thì không được tiếp tục bằng `resume_agent`; là phiên gốc thì người được khuyên đổi phiên (D50). */
+  retireContextTokens: number;
+  /** Context tụt quá nửa từ một mức ít nhất chừng này thì coi là vừa bị nén. */
+  compactionMinTokens: number;
+  /** Lúc đổi phiên của một Lead (D50): chờ phiên cũ viết ghi chú bàn giao tối đa chừng này, rồi đổi phiên mà không có ghi chú. */
+  renewNoteWaitMs: number;
+  /**
+   * Thời gian hoạt động của một nhiệm vụ được cộng theo từng vòng xử lý, mỗi lần tối đa chừng này. Một quãng dài hơn
+   * giữa hai vòng nghĩa là máy đã ngủ hoặc tropero đã tắt, không phải agent đã làm việc suốt quãng đó.
+   * Phải dài hơn chu kỳ quét (`sweepMs`), nếu không trần thời gian đếm thiếu.
+   */
+  activeStepMaxMs: number;
+}
+
+/**
+ * Một thứ đang chờ được xử lý, nhìn từ phía người (D39): một câu hỏi hay một cảnh báo trên thang, trần token của một cây, hoặc một Lead nên đổi phiên.
+ * Ví dụ: `{ kind: "question", session: "scout-1", tree: "lead-1", what: "scout-1 is waiting for an answer from lead-1", … }`.
+ */
+export interface InboxItem {
+  /**
+   * `budget`: cây gần chạm trần token (`subject` là `warned`) hoặc đã chạm và bị dừng (`stopped`).
+   * `renew`: context của phiên gốc đã lớn tới mức nên đổi phiên (D50).
+   */
+  kind: "question" | "alert" | "budget" | "renew";
+  /** Cảnh báo: mã của điều được báo, ví dụ `stalled`. */
+  subject: string | null;
+  /** Phiên mà mục này nói về: agent đã hỏi hoặc bị cảnh báo; với `budget` là phiên gốc của cây. */
+  session: string;
+  /** Phiên gốc của cây chứa `session`. */
+  tree: string;
+  /** Phiên bên dưới người đang nợ việc xử lý; `null` với mục của cả cây. */
+  owner: string | null;
+  /** Tên nhiệm vụ của agent; rỗng với mục của cả cây. */
+  title: string;
+  /** Điều cần quyết, một dòng. */
+  what: string;
+  /** Nguyên văn câu hỏi hoặc cảnh báo; với `budget` là mức dùng so với trần. */
+  text: string;
+  /** Việc tropero đã làm về mục này. */
+  done: string;
+  /** Lệnh gõ được ngay; lệnh đầu là lệnh thường dùng nhất. */
+  next: string[];
+  since: number;
+  waitingMs: number;
+  /** `false`: còn ở một cấp bên dưới người, chưa tới lượt người. */
+  needsYou: boolean;
+}
+
+/** Kết quả một lần đổi phiên của Lead. */
+export interface RenewReport {
+  handle: string;
+  provider: string;
+  cwd: string;
+  mode: LeadMode;
+  /** Phiên host thứ mấy của Lead này. */
+  generation: number;
+  hostSessionId: string;
+  /** Phiên host vừa bị thay. */
+  replaced: string;
+  /** Số agent của Lead còn nhiệm vụ đang mở; chúng chạy tiếp và báo kết quả về phiên mới. */
+  agents: number;
+  /** Bản bàn giao có ghi chú của phiên trước không; không thì `noteMissing` nói vì sao. */
+  note: boolean;
+  noteMissing: string | null;
+}
+
+/** Trần token của một cây và mức đã dùng. */
+export interface TreeBudget {
+  /** Trần hiệu lực: trần trong cấu hình cộng phần người cho thêm. `null`: không trần. */
+  limit: number | null;
+  /** Phần người đã cho thêm bằng `tropero budget --add`. */
+  added: number;
+  used: number;
+  /** `warned`: đã qua ngưỡng cảnh báo. `stopped`: đã chạm trần, mọi agent bị dừng và không giao thêm được. */
+  state: "open" | "warned" | "stopped";
+}
+
+export interface OrchestratorOptions {
+  host: HostAdapter;
+  ledger: Ledger;
+  outbox: Outbox;
+  /** Các định nghĩa hiệu lực cho một thư mục làm việc. Được gọi lại mỗi lần cần, nên file sửa xong là có hiệu lực. */
+  rosterFor: (cwd: string) => Roster;
+  /** URL MCP của tropero, ví dụ `http://127.0.0.1:6810/mcp`. Bỏ trống: phiên không được gắn tool. */
+  mcpUrl?: string | null;
+  /** Phần gắn thêm vào mọi phiên của một provider, ví dụ room: thư mục cấu hình riêng của agent. */
+  sessionDefaults?: (provider: string) => SessionDefaults | null | Promise<SessionDefaults | null>;
+  /** Một câu hỏi vừa leo tới người, hoặc vẫn chưa ai trả lời sau một quãng nữa. */
+  onNeedsHuman?: (item: InboxItem) => void;
+  /** Giữ dữ liệu đã xong trong sổ cái chừng này rồi dọn. */
+  retentionMs?: number;
+  clock?: Clock;
+  limits?: Partial<OrchestratorLimits>;
+  /**
+   * Khi provider không thực hiện được một trường của định nghĩa (ví dụ Pi không giới hạn được tool):
+   * `drop` (mặc định) vẫn chạy và báo rõ cho chủ; `fail` từ chối giao việc.
+   */
+  onUnsupported?: "fail" | "drop";
+  /** Model mà Lead và agent được chọn cho từng lần giao, dạng `provider/model` (D52). Rỗng (mặc định): không có lựa chọn nào. */
+  modelChoices?: readonly string[];
+  /** Chu kỳ quét toàn bộ, phòng khi lỡ sự kiện. */
+  sweepMs?: number;
+  /** Gom các sự kiện tới sát nhau vào một lần xử lý. */
+  debounceMs?: number;
+  /** Chờ thêm chừng này sau kết quả mới nhất rồi mới giao, để các agent xong gần nhau đi chung một tin. */
+  coalesceMs?: number;
+  /** Phiên rảnh mà quá hạn này vẫn chưa nhận nhiệm vụ thì coi là không bao giờ bắt đầu. */
+  neverStartedGraceMs?: number;
+  /** Số mục transcript đọc lại khi tìm lượt của một yêu cầu. */
+  transcriptLimit?: number;
+  /** Chu kỳ xét sức khoẻ: agent đứng lâu, context bị nén, agent lạ trên host. */
+  healthEveryMs?: number;
+  onError?: (error: unknown) => void;
+}
+
+export interface SessionDefaults {
+  env?: Record<string, string>;
+  providerSettings?: Record<string, unknown>;
+}
+
+export type AgentState = "working" | "waiting" | "blocked" | "settling" | "lost" | "unknown";
+
+export interface AgentView {
+  handle: string;
+  definition: string | null;
+  provider: string;
+  title: string;
+  /**
+   * - `working`: đang làm nhiệm vụ.
+   * - `waiting`: đang chờ kết quả của các agent do chính nó giao.
+   * - `blocked`: đã hỏi chủ và đang chờ trả lời.
+   * - `settling`: đã có kết quả, đang chờ giao cho chủ.
+   * - `lost`: lượt hoặc phiên biến mất; kết quả thất bại sẽ được giao.
+   * - `unknown`: không nối được host nên không biết.
+   */
+  state: AgentState;
+  ageMs: number;
+  /** Câu hỏi đang chờ trả lời, khi `state` là `blocked`. */
+  question?: string;
+}
+
+/** Một phiên trong khung nhìn của một cây. */
+export interface TreeNodeView {
+  handle: string;
+  role: SessionRole;
+  definition: string | null;
+  /** Provider và model thực chạy, ví dụ `claude/claude-sonnet-5-5`. */
+  provider: string;
+  /** Phiên gốc là 0. */
+  depth: number;
+  /** Chủ của phiên; `null` với phiên gốc. */
+  owner: string | null;
+  /** Agent: như `AgentView.state`. Phiên gốc: trạng thái trên host (`running`, `idle`…) hoặc cờ cần chú ý. Phiên đã đóng: `closed`. */
+  state: string;
+  /** Tên nhiệm vụ đang làm, hoặc nhiệm vụ gần nhất của phiên đã đóng. `null` với phiên gốc. */
+  title: string | null;
+  /** Tuổi của nhiệm vụ đang mở. */
+  ageMs: number | null;
+  /** Lượt và token của cả đời phiên. */
+  turns: number;
+  tokens: number;
+  cacheTokens: number;
+  /** Làn ghi của nhiệm vụ đang mở; `null`: không giữ làn nào. */
+  writes: string[] | null;
+  question: string | null;
+  /** Mã của các cảnh báo còn mở về phiên này, ví dụ `stalled`. */
+  alerts: string[];
+  hostSessionId: string;
+  definitionHash: string | null;
+  /** Cỡ ước lượng, tính bằng token, của lược đồ tool tropero mà phiên này mang theo ở mọi lượt (số ký tự JSON chia 4). `null` với phiên đã đóng. */
+  toolTokens: number | null;
+}
+
+/** Một cây: phiên gốc mà người nói chuyện, và mọi agent làm việc cho nó. */
+export interface TreeView {
+  root: string;
+  mode: LeadMode | null;
+  /** Phiên host thứ mấy của phiên gốc: 1 lúc mở, tăng một sau mỗi lần đổi phiên. */
+  generation: number;
+  cwd: string;
+  /** Cha trước con; phiên gốc đứng đầu. */
+  nodes: TreeNodeView[];
+  /** Tổng của mọi phiên từng thuộc cây, kể cả phiên đã đóng không có trong `nodes`. */
+  total: { turns: number; tokens: number; cacheTokens: number };
+  budget: TreeBudget;
+  counters: Record<TreeCounter, number>;
+}
+
+/** Kết quả của `stopAgent`. */
+export interface StopReport {
+  /** Các agent đã dừng, con trước cha sau. */
+  stopped: string[];
+  /** Agent không dừng được trên host. */
+  failed: Array<{ handle: string; reason: string }>;
+  /** Agent được giữ lại vì một agent con của nó không dừng được. */
+  kept: string[];
+  /** Tin cuối của agent bị dừng, nếu đọc được. */
+  lastMessage: string;
+  /** Tham chiếu tới kết quả `canceled` của agent bị dừng: dùng để tiếp tục nó hoặc chuyển cho agent khác. */
+  ref: string | null;
+}
+
+export interface Delegation {
+  handle: string;
+  definition: string;
+  provider: string;
+  /** Mức suy luận người giao chọn cho lần này; `null`: của loại agent hoặc của model. */
+  thinking: string | null;
+  /** Trường của định nghĩa không được áp dụng trên provider này. */
+  unsupported: Array<{ field: string; reason: string }>;
+  /** Làn ghi agent đang giữ; `null`: agent không ghi file. */
+  writes: string[] | null;
+}
+
+export const DEFAULT_LIMITS: OrchestratorLimits = {
+  maxActiveAgents: 5,
+  resultMaxChars: 30_000,
+  batchMaxResults: 8,
+  maxQuestionsPerTask: 3,
+  maxNotesPerTask: 5,
+  noticeMaxChars: 4_000,
+  entryMaxChars: 2_000,
+  transcriptMaxChars: 20_000,
+  maxReportNudges: 2,
+  questionRemindAfterMs: [5 * 60_000, 10 * 60_000],
+  questionEscalateAfterMs: 30 * 60_000,
+  humanRepeatMs: 30 * 60_000,
+  maxAttachments: 20,
+  attachmentMaxBytes: 10 * 1024 * 1024,
+  attachmentInlineChars: 8_000,
+  largeContextTokens: 80_000,
+  maxAgentDepth: 2,
+  maxTreeAgents: 10,
+  maxDelegationsPerTask: 20,
+  maxResumes: 5,
+  intentMaxChars: 6_000,
+  intentStoreChars: 60_000,
+  evidenceMaxChars: 600,
+  taskMaxTurns: 50,
+  taskMaxTokens: 2_000_000,
+  taskMaxWallMs: 8 * 60 * 60_000,
+  budgetWarnRatio: 0.8,
+  treeMaxTokens: 20_000_000,
+  stalledAfterMs: 20 * 60_000,
+  repeatNoteAt: 3,
+  repeatAlertAt: 5,
+  retireContextTokens: 150_000,
+  compactionMinTokens: 30_000,
+  renewNoteWaitMs: 2 * 60_000,
+  activeStepMaxMs: 5 * 60_000,
+};
+export const DEFAULT_HEALTH_EVERY_MS = 5 * 60_000;
+
+/** Phần có cấu trúc của một lời giao như người gọi tool đưa vào, chưa chuẩn hoá. */
+export interface TermsInput {
+  acceptance: string[];
+  constraints?: string[];
+  writes?: string[] | null;
+}
+
+/** Cách một nhiệm vụ bị hệ thống kết thúc. */
+/** `whole`: mọi agent bên dưới cũng kết thúc với đúng lý do này, thay vì "bị dừng theo chủ". */
+export type SystemEnd = { status: "failed" | "canceled"; reason: EndReason; detail: string; inline: boolean; whole?: boolean };
