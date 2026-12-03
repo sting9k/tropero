@@ -110,6 +110,12 @@ export const SETTINGS: Setting[] = [
     min: 0,
     describe: "Days tropero keeps the text of finished work: each task and its report, questions and notes, messages between sessions, and older records of what you said. After that only the outline stays: who gave what to whom, when, the criteria and the status. 0 keeps the text for good",
   },
+  {
+    key: "attach.providers",
+    kind: "string",
+    fallback: "claude",
+    describe: "With tropero's Paseo plugin installed: providers whose sessions get tropero's tools when you open them yourself in the Paseo app, separated by commas. Such a session becomes a Lead the first time it uses one. Empty: none",
+  },
   { key: "peers.enabled", kind: "boolean", fallback: false, describe: "Let Leads write to other Leads, and Managers to other Managers, with list_peers and message_peer" },
   {
     key: "peers.remote",

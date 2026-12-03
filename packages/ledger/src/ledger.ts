@@ -19,6 +19,7 @@ import {
 } from "@tropero/core";
 import { MIGRATIONS } from "./schema.ts";
 import { RemoteStore } from "./remote.ts";
+import { AttachedStore } from "./attached.ts";
 import { TriggerStore } from "./triggers.ts";
 import { WorkStore, type Sql } from "./work.ts";
 
@@ -663,6 +664,8 @@ export class Ledger {
   readonly remote: RemoteStore;
   /** Trigger từ ngoài: các lần giao đã qua cổng (G11). */
   readonly triggers: TriggerStore;
+  /** Phiên người tự mở trên host mà tropero đã gắn tool (G12). */
+  readonly attached: AttachedStore;
 
   private constructor(db: DatabaseSync, clock: Clock) {
     this.db = db;
@@ -678,6 +681,7 @@ export class Ledger {
     this.work = new WorkStore(sql);
     this.remote = new RemoteStore(sql);
     this.triggers = new TriggerStore(sql);
+    this.attached = new AttachedStore(sql);
   }
 
   /** Mở và nâng cấp sổ cái. Dùng `:memory:` cho kiểm thử. */
@@ -1795,6 +1799,14 @@ export class Ledger {
     const token = `trp_${randomBytes(32).toString("base64url")}`;
     this.run("INSERT INTO tokens (hash, session_id, created_at) VALUES (?, ?, ?)", hashToken(token), sessionId, this.clock.now());
     return token;
+  }
+
+  /**
+   * Nối một token do người gọi tự dựng vào một phiên (D121): token của một phiên mở tay được suy ra từ id của nó, nên mọi lần mở
+   * nhận cùng một chuỗi. Token đã có dòng thì giữ nguyên, kể cả khi đã bị thu hồi.
+   */
+  bindToken(token: string, sessionId: SessionId): void {
+    this.run("INSERT INTO tokens (hash, session_id, created_at) VALUES (?, ?, ?) ON CONFLICT(hash) DO NOTHING", hashToken(token), sessionId, this.clock.now());
   }
 
   /** Phiên sở hữu token; `null` nếu token lạ hoặc đã thu hồi. */

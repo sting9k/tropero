@@ -225,6 +225,7 @@ export class Views {
       since: item.createdAt,
       waitingMs: this.clock.now() - item.createdAt,
       needsYou,
+      act: asked ? { kind: "answer", agent: handle } : null,
     };
   }
 

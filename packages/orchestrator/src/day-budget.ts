@@ -155,6 +155,7 @@ export class DayBudget {
         since,
         waitingMs: this.deps.clock.now() - since,
         needsYou: true,
+        act: null,
       },
     ];
   }

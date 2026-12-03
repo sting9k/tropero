@@ -96,6 +96,7 @@ describe("a lead whose turn the agent host cuts short", () => {
         since: 0,
         waitingMs: 0,
         needsYou: true,
+        act: null,
       },
     );
     await settleTwice(w);
@@ -208,6 +209,7 @@ describe("a lead whose session is gone from the agent host", () => {
         since: 0,
         waitingMs: 0,
         needsYou: true,
+        act: null,
       },
     );
     assert.deepEqual(told.map((entry) => entry.subject), ["gone", "gone"]);

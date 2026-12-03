@@ -1,7 +1,7 @@
 import { isTroperoError, type ToolResult } from "@tropero/core";
 import { describeLane } from "./lanes.ts";
 import { describeAge, plural, quoteAgentText, truncateMiddle } from "./messages.ts";
-import type { AgentState, AgentView, CandidateDelegation, Delegation, Integration, Landing, StopReport, Submitted, WorkEnd } from "./types.ts";
+import type { AgentState, AgentView, CandidateDelegation, Decision, Delegation, Integration, Landing, StopReport, Submitted, WorkEnd } from "./types.ts";
 import type { Delegated } from "./work.ts";
 
 // Câu trả lời của tool, viết cho agent đọc: chuyện gì vừa xảy ra và nên làm gì tiếp.
@@ -192,4 +192,33 @@ export function describeWorkEnd(end: WorkEnd): string {
     case "failed":
       return `${closed} Its worktree could not be removed yet (${outcome.reason}). tropero tries again on its own; there is nothing more for you to do about it.`;
   }
+}
+
+// Câu trả lời cho người sau một việc họ vừa làm trên hàng chờ. Dòng lệnh và mọi giao diện khác in đúng các câu này (D123).
+
+/** Kết cục của `tropero approve` hay `tropero deny`. `reason`: người có kèm lý do khi từ chối không. */
+export function describeDecision(done: Decision, said: { reason: boolean }): string {
+  if (done.kind === "request") {
+    const told = said.reason ? "your reason, in your words" : "that you refused, with no reason given";
+    // Mục tropero tự đặt cho một sự kiện từ ngoài (D115) không có phiên nào chờ kết cục.
+    if (done.state === "denied") return `Denied item ${done.id}: ${done.what} does not happen.${done.askedBy === null ? "" : ` ${done.askedBy} is told ${told}.`}`;
+    if (done.state === "running") {
+      return `Approved item ${done.id}: tropero is ${done.what}, and it is taking a while. ${done.askedBy === null ? "" : `${done.askedBy} is told when it ends; `}"tropero approve ${done.id}" prints the outcome once there is one.`;
+    }
+    return `Approved item ${done.id}. ${done.state === "done" ? "" : "It was not done. "}${done.outcome ?? ""}`.trimEnd();
+  }
+  if (done.kind === "integrate") {
+    return done.approved
+      ? describeLanding(done.landing, done.work, true)
+      : `Denied item ${done.id}: ${done.what} does not happen. ${done.work.handle} and its Manager are told that you declined${said.reason ? ", but not your reason" : ""}; tell the Manager what you want changed.`;
+  }
+  if (!done.approved) return `Denied item ${done.id}: ${done.what} and its branch stay as they are, and tropero does not touch them again.`;
+  const kept = done.outcome.state === "removed" && done.outcome.keptRef ? ` Its commits that were in no other branch are kept under ${done.outcome.keptRef}.` : "";
+  return `Approved item ${done.id}: ${done.what} is removed, with the files that existed only there.${kept}`;
+}
+
+/** Kết cục của `tropero answer`: trả lời thay chủ của một agent, hoặc trả lời một ghế đã hỏi người. */
+export function describeAnswer(done: { handle: string; owner: string | null; closed?: number }): string {
+  if (done.closed) return `Answer sent to ${done.handle}: it reads it at the start of its next turn. ${done.closed === 1 ? "Its question is" : `Its ${done.closed} questions are`} closed.`;
+  return `Answer sent. ${done.handle} continues its task${done.owner ? `; ${done.owner} is told that you answered` : ""}.`;
 }

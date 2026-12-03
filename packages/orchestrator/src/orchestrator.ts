@@ -38,6 +38,7 @@ import {
 } from "@tropero/ledger";
 import { OPERATION_LABEL, createTrackedSession, renewTrackedSession, type FlushReport, type Outbox } from "@tropero/runtime";
 import { Approvals, type DecideInput } from "./approvals.ts";
+import { Attachments, type AttachInput, type AttachReply } from "./attach.ts";
 import { TreeBudgets } from "./budget.ts";
 import { HumanCalls } from "./calls.ts";
 import { Audit } from "./audit.ts";
@@ -62,6 +63,7 @@ import {
   workStandingMessage,
   inputCore,
   interruptBrief,
+  attachedPrompt,
   leadPrompt,
   nudgeMessage,
   operatorMessage,
@@ -81,7 +83,7 @@ import { canonicalPath } from "@tropero/git";
 import { Asks } from "./asks.ts";
 import { PREPARE_KIND, Preparations, describePreparationRequest, planPreparation } from "./prepare.ts";
 import { Requests } from "./requests.ts";
-import { HALT_NOTICE_KIND, Halts, STOP_KIND, StopRequests, describeStopRequest, scopeOf, type HaltScope, type StopPayload } from "./halts.ts";
+import { HALT_NOTICE_KIND, Halts, STOP_KIND, StopRequests, describeStopRequest, haltedAll, scopeOf, type HaltScope, type StopPayload } from "./halts.ts";
 import { DayBudget } from "./day-budget.ts";
 import { Environment, describeEnvironment } from "./environment.ts";
 import { rowOf, toolNames, type Condition } from "./roles.ts";
@@ -271,6 +273,7 @@ export class Orchestrator implements ToolSurface {
   private readonly halts: Halts;
   private readonly remote: Remote;
   private readonly triggers: Triggers;
+  private readonly attachments: Attachments;
   private readonly day: DayBudget;
   private readonly environment: Environment;
   private readonly calls: HumanCalls;
@@ -457,6 +460,31 @@ export class Orchestrator implements ToolSurface {
       onError: (error) => options.onError?.(error),
     });
     this.audit = new Audit({ ledger: this.ledger, evidence: this.evidence });
+    this.attachments = new Attachments({
+      host: this.host,
+      ledger: this.ledger,
+      mcpUrl: options.mcpUrl ?? null,
+      providers: options.attach?.providers ?? [],
+      admit: (operation) => {
+        this.day.requireOpen(null, operation);
+        if (haltedAll(this.ledger)) {
+          throw new TroperoError({
+            category: "agent_busy",
+            operation,
+            message: "The user halted every session, so tropero takes no new one until they let sessions work again.",
+            nextAction: 'Carry on without tropero tools, and tell the user that "tropero resume --all" lets sessions work again.',
+          });
+        }
+      },
+      describe: (cwd) => {
+        const project = projectOf(cwd);
+        return { project, definitionHash: configHash({ systemPrompt: attachedPrompt(), capabilities: null }, this.toolsOf({ role: "lead", cwd, project, definition: null, depth: 0, managed: false })) };
+      },
+      adopted: (seat) => {
+        options.attach?.onAdopted?.({ handle: seat.handle ?? seat.id, cwd: seat.cwd, provider: seat.provider });
+        this.touch(seat.id);
+      },
+    });
     this.remote = new Remote({
       host: this.host,
       ledger: this.ledger,
@@ -1073,7 +1101,8 @@ export class Orchestrator implements ToolSurface {
       };
       // Phiên mới mở trong chính workspace của ghế (D99): một ghế là một dòng trong app của host, đổi phiên bao nhiêu lần cũng vậy.
       // Người đã archive workspace đó thì host mở một workspace mới, và nó được đặt tên như lúc mở ghế.
-      const workspaceId = this.ledger.workspaceOf(root.id) ?? last?.workspaceId ?? null;
+      // Ghế nhận về từ một phiên người mở tay (D122) đang ở workspace của người: phiên tropero mở thay nó có workspace riêng.
+      const workspaceId = this.attachments.handOpened(root) ? null : (this.ledger.workspaceOf(root.id) ?? last?.workspaceId ?? null);
       const renewed = await renew(workspaceId).catch((error: unknown) => {
         if (workspaceId === null || !isTroperoError(error) || error.category !== "target_not_found") throw error;
         return renew(null);
@@ -2363,6 +2392,13 @@ export class Orchestrator implements ToolSurface {
     return frameTranscript({ handle, seat: false, entries, limit, entryMaxChars: this.limits.entryMaxChars, maxChars: this.limits.transcriptMaxChars });
   }
 
+  // --- Phiên người tự mở trên host (D121, D122) ---
+
+  /** Một phiên vừa được mở trên host mà không qua tropero: có gắn tool cho nó không, và gắn bằng gì. */
+  attachSession(input: AttachInput): AttachReply {
+    return this.attachments.attach(input);
+  }
+
   // --- Bề mặt tool ---
 
   toolsFor(caller: SessionId): ToolDefinition[] {
@@ -2388,7 +2424,9 @@ export class Orchestrator implements ToolSurface {
           nextAction: "Use only the tools listed for you.",
         });
       }
-      return this.noteRepeat(session, name, args, await this.run(session, name, args));
+      const result = this.noteRepeat(session, name, args, await this.run(session, name, args));
+      const greeting = this.attachments.greeting(session);
+      return greeting === null ? result : { ...result, text: `${greeting}\n\n${result.text}` };
     } catch (error) {
       if (!isTroperoError(error)) this.options.onError?.(error);
       const failure = { isError: true, text: describeError(error) };
@@ -2758,6 +2796,8 @@ export class Orchestrator implements ToolSurface {
       if (expired.more) this.lastPrunedAt = now - 59 * 60_000;
       await this.work.pruneLogs(expireAfterMs);
     }
+    // Dòng giữ chỗ của một phiên mở tay không phải thứ người bảo giữ: nó được dọn cả khi thân việc được giữ mãi (`expireAfterMs` là 0).
+    this.counters.pruned += this.attachments.prune(now - (expireAfterMs > 0 ? expireAfterMs : DEFAULT_EXPIRE_AFTER_MS));
     this.ledger.maintain();
   }
 
@@ -3404,7 +3444,11 @@ export class Orchestrator implements ToolSurface {
   private identify(caller: SessionId): Identity | null {
     const row = this.ledger.getSession(caller);
     if (row) return row.closedAt === null ? this.identityOf(row) : null;
-    return this.starting.get(caller) ?? null;
+    const starting = this.starting.get(caller);
+    if (starting) return starting;
+    // Phiên người mở tay chưa gọi tool nào (D122): nó thấy bộ tool của Lead mà nó sẽ thành.
+    const pending = this.attachments.pending(caller);
+    return pending ? { role: "lead", cwd: pending.cwd, project: projectOf(pending.cwd), definition: null, depth: 0, managed: false } : null;
   }
 
   private identityOf(row: SessionRow): Identity {
@@ -3431,6 +3475,9 @@ export class Orchestrator implements ToolSurface {
   /** Agent có thể gọi tool trước khi bản ghi phiên của nó kịp vào sổ cái: chờ một chút. */
   private async awaitSession(caller: SessionId): Promise<SessionRow> {
     for (let attempt = 0; attempt < 200 && this.starting.has(caller) && !this.ledger.getSession(caller); attempt++) await sleep(50);
+    // Lời gọi tool đầu tiên của một phiên người mở tay: nó thành một Lead ở đây (D122).
+    const pending = this.ledger.getSession(caller) === null ? this.attachments.pending(caller) : null;
+    if (pending) return this.attachments.adopt(pending);
     return this.requireCaller(caller, "tool.call");
   }
 

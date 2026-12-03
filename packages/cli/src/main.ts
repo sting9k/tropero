@@ -53,6 +53,8 @@ Commands:
                                        With --replace: change a trigger, keeping its secret and every setting you do not name
   trigger list [--json]                Show the triggers, what they took today, and how deliveries were answered
   trigger remove <name>                Remove a trigger and its secret
+  plugin path                          Print the folder of tropero's Paseo plugin: the trees and your inbox inside the Paseo app, and
+                                       tropero's tools in sessions you open there. Install it with: paseo plugin install "$(tropero plugin path)"
   trust [<dir>]                        Trust a project so its definitions load
   untrust [<dir>]                      Stop trusting a project
 
@@ -147,6 +149,16 @@ function describeTrigger(source: import("@tropero/orchestrator").TriggerSource, 
     `  Limits:      ${source.perDay} ${source.perDay === 1 ? "event" : "events"} a day${source.tokensPerDay > 0 ? `; ${tokens(source.tokensPerDay)} tokens a day across the project's sessions, counted from the day's first event` : ""}`,
     `  Manager:     the one open in the project; when none is, tropero opens one on ${source.provider}`,
   ];
+}
+
+/** `tropero plugin path` (D120): thư mục plugin Paseo trong bản cài này. Chỉ in đường dẫn, để dùng được trong `$(…)`. */
+async function plugin(args: Parsed, io: CliIo): Promise<number> {
+  if (args.positional[1] !== "path" || args.positional.length > 2) {
+    throw new Error('plugin has one command, "tropero plugin path": it prints the folder to install with: paseo plugin install "$(tropero plugin path)"');
+  }
+  const { PLUGIN_DIR } = await import("@tropero/host-paseo");
+  io.out(PLUGIN_DIR);
+  return 0;
 }
 
 /**
@@ -375,6 +387,7 @@ async function serve(args: Parsed, io: CliIo, argv: string[]): Promise<number> {
         remote: { enabled: config.get<boolean>("peers.remote"), name: config.get<string>("peers.name") || null },
         expireAfterMs: config.get<number>("retention.days") * 24 * 60 * 60_000,
       },
+      attach: config.get<string>("attach.providers").split(",").map((name) => name.trim()).filter(Boolean),
       lead: { provider: config.get<string>("lead.provider") || null, mode: config.get<import("@tropero/ledger").LeadMode>("lead.mode") },
       onFatal: fatal,
       maxRssMb: config.get<number>("maxRssMb"),
@@ -452,37 +465,20 @@ function workEnded(work: import("@tropero/orchestrator").WorkEnd): string {
 /** `tropero approve 3 tropero/lead-2-retry` và `tropero deny 3`: quyết một mục chờ duyệt (D73). Chỉ người quyết được; không agent nào có tool này. */
 async function decide(args: Parsed, io: CliIo, approve: boolean): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
-  const { describeLanding } = await import("@tropero/orchestrator");
   const verb = approve ? "approve" : "deny";
   const id = Number(args.positional[1]);
   if (!Number.isInteger(id) || id <= 0) throw new Error(`${verb} needs the number of an item, as "tropero inbox" prints it in its commands, for example: tropero ${verb} 3`);
   // Sau số mục: khi duyệt là tên nhánh gõ lại; khi từ chối là lý do, lời của người gửi tới phiên đã xin.
   const rest = args.positional.slice(2).join(" ");
-  const done = await controlRequest<import("@tropero/orchestrator").Decision>(troperoHome(), "POST", "decide", {
+  // Câu in ra do daemon viết (D123): giao diện nào làm việc này cũng nói đúng một câu.
+  const done = await controlRequest<import("@tropero/orchestrator").Decision & { said: string }>(troperoHome(), "POST", "decide", {
     id,
     approve,
     ...(rest !== "" ? (approve ? { confirm: rest } : { note: rest }) : {}),
     ...(args.flags.has("yes") ? { yes: true } : {}),
   });
-  if (done.kind === "request") {
-    const said = rest === "" ? "that you refused, with no reason given" : "your reason, in your words";
-    // Mục tropero tự đặt cho một sự kiện từ ngoài (D115) không có phiên nào chờ kết cục.
-    if (done.state === "denied") io.out(`Denied item ${done.id}: ${done.what} does not happen.${done.askedBy === null ? "" : ` ${done.askedBy} is told ${said}.`}`);
-    else if (done.state === "running") io.out(`Approved item ${done.id}: tropero is ${done.what}, and it is taking a while. ${done.askedBy === null ? "" : `${done.askedBy} is told when it ends; `}"tropero approve ${done.id}" prints the outcome once there is one.`);
-    else io.out(`Approved item ${done.id}. ${done.state === "done" ? "" : "It was not done. "}${done.outcome ?? ""}`.trimEnd());
-    return done.state === "failed" ? 1 : 0;
-  }
-  if (done.kind === "integrate") {
-    io.out(done.approved ? describeLanding(done.landing, done.work, true) : `Denied item ${done.id}: ${done.what} does not happen. ${done.work.handle} and its Manager are told that you declined${rest === "" ? "" : ", but not your reason"}; tell the Manager what you want changed.`);
-    return 0;
-  }
-  if (!done.approved) {
-    io.out(`Denied item ${done.id}: ${done.what} and its branch stay as they are, and tropero does not touch them again.`);
-    return 0;
-  }
-  const kept = done.outcome.state === "removed" && done.outcome.keptRef ? ` Its commits that were in no other branch are kept under ${done.outcome.keptRef}.` : "";
-  io.out(`Approved item ${done.id}: ${done.what} is removed, with the files that existed only there.${kept}`);
-  return 0;
+  io.out(done.said);
+  return done.kind === "request" && done.state === "failed" ? 1 : 0;
 }
 
 /**
@@ -881,9 +877,8 @@ async function answer(args: Parsed, io: CliIo): Promise<number> {
   const agent = args.positional[1];
   const text = args.positional.slice(2).join(" ").trim();
   if (!agent || text === "") throw new Error('answer needs a session and a text, for example: tropero answer scout-1 "Use spaces."');
-  const done = await controlRequest<{ handle: string; owner: string | null; closed?: number }>(troperoHome(), "POST", "answer", { agent, answer: text });
-  if (done.closed) io.out(`Answer sent to ${done.handle}: it reads it at the start of its next turn. ${done.closed === 1 ? "Its question is" : `Its ${done.closed} questions are`} closed.`);
-  else io.out(`Answer sent. ${done.handle} continues its task${done.owner ? `; ${done.owner} is told that you answered` : ""}.`);
+  const done = await controlRequest<{ said: string }>(troperoHome(), "POST", "answer", { agent, answer: text });
+  io.out(done.said);
   return 0;
 }
 
@@ -1074,6 +1069,8 @@ export function run(argv: string[], terminal: CliIo): number | Promise<number> {
         return prepare(args, io).catch(fail);
       case "trigger":
         return trigger(args, io).catch(fail);
+      case "plugin":
+        return plugin(args, io).catch(fail);
       case "trust":
         return trust(args, io, true);
       case "untrust":

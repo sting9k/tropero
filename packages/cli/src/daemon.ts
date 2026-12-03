@@ -10,7 +10,7 @@ import { MIN_GIT, gitVersion } from "@tropero/git";
 import type { HostAdapter } from "@tropero/host";
 import { Ledger, SEAT_ROLES, type LeadMode, type SeatRole } from "@tropero/ledger";
 import { createMcpHandler } from "@tropero/mcp";
-import { MCP_SERVER_NAME, Orchestrator, TRIGGER_BODY_MAX, type DayBudgetView, type InboxItem, type OrchestratorOptions, type ProjectWorkView, type RemoteLinks, type TreeView, type WorkOptions } from "@tropero/orchestrator";
+import { MCP_SERVER_NAME, Orchestrator, TRIGGER_BODY_MAX, describeAnswer, describeDecision, type DayBudgetView, type InboxItem, type OrchestratorOptions, type ProjectWorkView, type RemoteLinks, type TreeView, type WorkOptions } from "@tropero/orchestrator";
 import { Rooms } from "@tropero/rooms";
 import { Runtime } from "@tropero/runtime";
 
@@ -34,6 +34,8 @@ export interface DaemonOptions {
   outbox?: { deliverTimeoutMs?: number; resendGraceMs?: number; confirmGraceMs?: number };
   /** Provider và chế độ của Lead mà tropero mở thay một Manager (G9) hay một Chief (G10). */
   lead?: OrchestratorOptions["lead"];
+  /** Provider mà phiên người tự mở trong app của host được gắn tool (D121), ví dụ `["claude"]`. Bỏ trống: không phiên nào. */
+  attach?: readonly string[];
   /** `false`: agent chạy với cấu hình của máy thay vì trong room. Mặc định: room ở `<home>/rooms`. */
   rooms?: Rooms | false;
   /**
@@ -223,6 +225,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         secretOf: (name) => triggerFiles.secretOf(name),
       },
       ...(options.lead ? { lead: options.lead } : {}),
+      attach: {
+        providers: options.attach ?? [],
+        onAdopted: (seat) => log(`${seat.handle} is a session the user opened themself in ${seat.cwd} (${seat.provider}): it used a tropero tool, and is a Lead from now on`),
+      },
       ...(work ? { work } : {}),
       ...options.orchestrator,
     });
@@ -406,7 +412,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           const decided = await orchestrator.decide({ id: body.id, approve: body.approve, ...(typeof body.confirm === "string" ? { confirm: body.confirm } : {}), ...(body.yes === true ? { yes: true } : {}), ...(typeof body.note === "string" ? { note: body.note } : {}) });
           const did = decided.kind === "integrate" ? `${decided.what} (${decided.landing.state})` : decided.kind === "request" ? `${decided.what}${decided.askedBy === null ? "" : `, asked by ${decided.askedBy}`} (${decided.state})` : `removing ${decided.what} (${decided.outcome.state})`;
           log(`the user ${decided.approved ? "approved" : "denied"} item ${decided.id}: ${did}`);
-          return send(200, decided);
+          return send(200, { ...decided, said: describeDecision(decided, { reason: !decided.approved && typeof body.note === "string" && body.note.trim() !== "" }) });
         }
         if (req.method === "POST" && route === "answer") {
           const body = (await readBody(req)) as { agent?: unknown; answer?: unknown };
@@ -415,7 +421,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           }
           const answered = await orchestrator.answerAsUser({ agent: body.agent, answer: body.answer });
           log(`the user answered ${answered.closed ? `what ${answered.handle} asked them` : `the question of ${answered.handle}`}`);
-          return send(200, answered);
+          return send(200, { ...answered, said: describeAnswer(answered) });
         }
         if (req.method === "POST" && route === "call") {
           const body = (await readBody(req)) as { session?: unknown; tool?: unknown; args?: unknown };
@@ -452,6 +458,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           const report = orchestrator.resumeSeats(target);
           log(`the user resumed ${report.resumed.join(", ")}`);
           return send(200, report);
+        }
+        if (req.method === "POST" && route === "attach") {
+          const body = (await readBody(req)) as { session?: unknown; provider?: unknown; cwd?: unknown };
+          if (typeof body.session !== "string" || typeof body.provider !== "string" || typeof body.cwd !== "string") {
+            throw new TroperoError({ category: "invalid_request", operation: "control.attach", message: '"session", "provider" and "cwd" are required.' });
+          }
+          return send(200, orchestrator.attachSession({ session: body.session, provider: body.provider, cwd: body.cwd }));
         }
         return send(404, { error: { message: `No such control route: ${req.method} ${route}.` } });
       } catch (error) {

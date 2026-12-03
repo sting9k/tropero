@@ -180,6 +180,7 @@ describe("what waits for the user", () => {
           done: "Delivered to lead-1 and repeated 1 time; nobody answered, and no level is left below you.",
           next: ['tropero answer scout-1 "<your answer>"', "tropero stop scout-1"],
           needsYou: true,
+          act: { kind: "answer", agent: "scout-1" },
         },
         {
           kind: "question",
@@ -193,6 +194,7 @@ describe("what waits for the user", () => {
           done: "Delivered to lead-1. It reaches you only if nobody below deals with it.",
           next: ['tropero answer scout-2 "<your answer>"', "tropero stop scout-2"],
           needsYou: false,
+          act: { kind: "answer", agent: "scout-2" },
         },
       ],
     );

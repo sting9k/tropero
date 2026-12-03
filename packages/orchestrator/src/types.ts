@@ -163,6 +163,9 @@ export interface DayBudgetView {
  * Một thứ đang chờ được xử lý, nhìn từ phía người (D39): một câu hỏi hay một cảnh báo trên thang, trần token của một cây, hoặc một Lead nên đổi phiên.
  * Ví dụ: `{ kind: "question", session: "scout-1", tree: "lead-1", what: "scout-1 is waiting for an answer from lead-1", … }`.
  */
+/** Việc làm được ngay trên một mục của hàng chờ mà không cần gõ lệnh (D123). `confirm`: chuỗi người phải gõ lại để duyệt. */
+export type InboxAct = { kind: "decide"; id: number; confirm: string | null } | { kind: "answer"; agent: string };
+
 export interface InboxItem {
   /**
    * `budget`: cây gần chạm trần token (`subject` là `warned`) hoặc đã chạm và bị dừng (`stopped`); hoặc cả môi trường gần chạm
@@ -197,6 +200,8 @@ export interface InboxItem {
   waitingMs: number;
   /** `false`: còn ở một cấp bên dưới người, chưa tới lượt người. */
   needsYou: boolean;
+  /** Duyệt hay từ chối, hoặc trả lời, dưới dạng dữ liệu cho một giao diện có nút; `null`: mục này chỉ làm được bằng lệnh trong `next`. */
+  act: InboxAct | null;
 }
 
 /** Kết quả một lần đổi phiên của Lead. */
@@ -412,6 +417,11 @@ export interface OrchestratorOptions {
    * từ chối mọi lần giao.
    */
   triggers?: { sources(): TriggerSource[]; secretOf(name: string): string | null };
+  /**
+   * Phiên người tự mở trong app của host (D121, D122): provider mà phiên như vậy được gắn tool, theo tên host gọi, ví dụ `claude`.
+   * Bỏ trống hoặc rỗng: không phiên nào được gắn. `onAdopted`: một phiên như vậy vừa thành Lead.
+   */
+  attach?: { providers: readonly string[]; onAdopted?: (seat: { handle: string; cwd: string; provider: string }) => void };
   /** Model mà Lead và agent được chọn cho từng lần giao, dạng `provider/model` (D52). Rỗng (mặc định): không có lựa chọn nào. */
   modelChoices?: readonly string[];
   /** Số agent nhiều nhất mà một lần giao được mở cho cùng một việc (D79): 1 (mặc định, tắt), 2 hoặc 3. */

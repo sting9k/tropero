@@ -170,6 +170,7 @@ export class Requests {
       since: approval.createdAt,
       waitingMs: now - approval.createdAt,
       needsYou: true,
+      act: { kind: "decide", id: approval.id, confirm: approval.confirm },
     };
   }
 

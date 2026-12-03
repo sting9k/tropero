@@ -196,6 +196,7 @@ export class RootHealth {
       since,
       waitingMs: this.clock.now() - since,
       needsYou: true,
+      act: null,
     };
   }
 

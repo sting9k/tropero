@@ -173,6 +173,7 @@ export class TreeBudgets {
       since,
       waitingMs: this.clock.now() - since,
       needsYou: true,
+      act: null,
     };
   }
 

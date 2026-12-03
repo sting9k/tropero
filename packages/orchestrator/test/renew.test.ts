@@ -225,6 +225,7 @@ describe("renewing a lead", () => {
         since: 0,
         waitingMs: 0,
         needsYou: true,
+        act: null,
       },
     );
     assert.deepEqual(told.map((entry) => entry.kind), ["renew"], "the user is told once, not at every reading");

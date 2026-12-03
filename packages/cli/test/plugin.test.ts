@@ -1,0 +1,230 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { pathToFileURL } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { asHostSessionId } from "@tropero/core";
+import type { StatusReport } from "../src/daemon.ts";
+import { sandbox, textOf, until } from "./sandbox.ts";
+
+type Sandbox = Awaited<ReturnType<typeof sandbox>>;
+interface Schema {
+  parse(value: unknown): unknown;
+}
+type Contract = { name: string; input: Schema; output?: Schema; event?: Schema };
+type Handler = (input: unknown, context: { push?: (event: unknown) => void; signal?: AbortSignal }) => unknown;
+type Opening = Record<string, unknown> & { mcpServers: Record<string, { type: string; url: string; headers?: Record<string, string> }>; appendSystemPrompt?: string[] };
+
+/**
+ * Nửa server của plugin, nạp từ đúng thư mục `tropero plugin path` in ra, trong một daemon Paseo giả chỉ ghi lại thứ plugin đăng ký.
+ * Mọi câu trả lời đi qua schema của chính plugin, như app của Paseo làm trước khi đưa cho màn hình.
+ */
+async function plugin(s: Sandbox) {
+  const dir = (await s.cli("plugin", "path")).out;
+  const { default: contribute } = (await import(pathToFileURL(path.join(dir, "index.server.ts")).href)) as { default: (server: unknown) => unknown };
+  const handlers = new Map<string, { contract: Contract; handler: Handler }>();
+  const hooks = new Map<string, (event: { request: Opening }, context: unknown) => Promise<Opening | undefined>>();
+  const previous = process.env.TROPERO_HOME;
+  process.env.TROPERO_HOME = s.home;
+  try {
+    contribute({
+      handle: (contract: Contract, handler: Handler) => void handlers.set(contract.name, { contract, handler }),
+      addHook: (name: string, hook: (event: { request: Opening }, context: unknown) => Promise<Opening | undefined>) => void hooks.set(name, hook),
+    });
+  } finally {
+    if (previous === undefined) delete process.env.TROPERO_HOME;
+    else process.env.TROPERO_HOME = previous;
+  }
+  const entry = (name: string) => handlers.get(name) ?? assert.fail(`the plugin registered no "${name}"`);
+  return {
+    dir,
+    rpc: async <T>(name: string, input: unknown = {}): Promise<T> => {
+      const { contract, handler } = entry(name);
+      return (contract.output as Schema).parse(await handler(contract.input.parse(input), {})) as T;
+    },
+    /** Một màn hình bắt đầu xem; `stop()`: người rời màn hình. */
+    watch: <T>(name: string) => {
+      const { contract, handler } = entry(name);
+      const events: T[] = [];
+      const leave = new AbortController();
+      void handler(contract.input.parse({}), { push: (event) => void events.push((contract.event as Schema).parse(event) as T), signal: leave.signal });
+      return { events, stop: () => leave.abort() };
+    },
+    /** Paseo sắp mở một phiên: hook của plugin trả lại lần mở đã đổi, hoặc `undefined` khi nó không đổi gì. */
+    opening: (request: Partial<Opening> & { agentId: string; provider: string; cwd: string }) =>
+      (hooks.get("agent.open.before") ?? assert.fail("the plugin registered no hook"))(
+        { request: { workspaceId: null, reason: "create", purpose: "interactive", title: null, background: false, labels: {}, metadata: {}, tools: [], env: {}, mcpServers: {}, ...request } },
+        {},
+      ),
+  };
+}
+
+type Listed = { ok: true; items: Array<{ what: string; text: string; needsYou: boolean; next: string[]; act: unknown }> } | { ok: false; why: string };
+type Trees = { ok: true; trees: Array<{ root: string; nodes: Array<{ handle: string; hostSessionId: string }> }>; waiting: number } | { ok: false; why: string };
+const NOT_RUNNING = 'The tropero daemon is not running on this machine. Start it with "tropero serve".';
+
+describe("tropero's Paseo plugin, against a running tropero", () => {
+  it("is the folder that \"tropero plugin path\" prints, with the manifest and the two halves Paseo compiles", async () => {
+    const s = await sandbox();
+    try {
+      const printed = await s.cli("plugin", "path");
+      assert.equal(printed.code, 0, printed.err);
+      assert.equal(path.isAbsolute(printed.out), true, printed.out);
+      const manifest = JSON.parse(readFileSync(path.join(printed.out, "paseo-plugin.json"), "utf8")) as { id: string; requirements: { paseo: string } };
+      assert.deepEqual([manifest.id, manifest.requirements.paseo], ["tropero", ">=0.18.2"]);
+      assert.deepEqual([existsSync(path.join(printed.out, "index.server.ts")), existsSync(path.join(printed.out, "index.client.tsx"))], [true, true]);
+
+      const other = await s.cli("plugin", "install");
+      assert.equal(other.code, 1);
+      assert.equal(other.err, 'error: plugin has one command, "tropero plugin path": it prints the folder to install with: paseo plugin install "$(tropero plugin path)"');
+    } finally {
+      await s.cleanup();
+    }
+  });
+
+  it("shows the trees and the inbox the command line shows, and approves, denies and answers in the words the command line prints", async () => {
+    const s = await sandbox();
+    try {
+      const repo = path.join(s.home, "repo");
+      mkdirSync(repo);
+      const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+      git(repo, "init", "-q", "-b", "main");
+      writeFileSync(path.join(repo, "README.md"), "# A project\n");
+      git(repo, "add", "-A");
+      git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "first commit");
+      await s.start();
+      await s.cli("manager", "--provider", "fake/model", "--cwd", repo);
+      await s.host.deliver(asHostSessionId("fake_1"), { messageId: "user-1", text: "Make the login retry three times.", behavior: "queue" });
+      await s.host.waitForTurn(asHostSessionId("fake_1"), 2_000);
+      await s.cli("call", "manager-1", "delegate_work", JSON.stringify({ title: "Retry the login", goal: "Start in src/auth.", acceptance: ["The login retries three times."] }));
+      const branch = "tropero/lead-1-retry-the-login";
+      const status = async () => JSON.parse((await s.cli("status", "--json")).out) as StatusReport;
+      let [worktree, session] = ["", ""];
+      await until(async () => {
+        const now = await status();
+        worktree = now.trees.find((tree) => tree.root === "lead-1")?.cwd ?? "";
+        session = now.sessions.find((entry) => entry.handle === "lead-1")?.hostSessionId ?? "";
+        return worktree !== "";
+      }, "lead-1 to open in its worktree");
+      const p = await plugin(s);
+
+      // Màn hình cây: đúng các cây của `tropero status`, mỗi nút kèm phiên host để app mở được nó.
+      const first = p.watch<Trees>("tree.watch");
+      await until(() => first.events.length > 0, "the tree screen gets its first picture");
+      const shown = first.events[0] as Extract<Trees, { ok: true }>;
+      assert.equal(shown.ok, true);
+      assert.deepEqual(shown.trees.map((tree) => tree.root), (await status()).trees.map((tree) => tree.root));
+      assert.deepEqual(
+        shown.trees.map((tree) => [tree.nodes[0]?.handle, tree.nodes[0]?.hostSessionId]),
+        [
+          ["manager-1", "fake_1"],
+          ["lead-1", session],
+        ],
+      );
+      assert.equal(shown.waiting, 0);
+
+      // Hai mục chờ người: một mục duyệt phải gõ lại tên nhánh, và một câu hỏi.
+      writeFileSync(path.join(worktree, "notes.txt"), "what I found\n");
+      await s.host.waitForTurn(asHostSessionId(session), 2_000);
+      await s.cli("close", "lead-1");
+      const manager = await s.mcpFor("fake_1");
+      await manager.callTool({ name: "ask_user", arguments: { question: "Staging or production first?" } });
+      const listed = await p.rpc<Listed>("inbox.list");
+      assert.equal(listed.ok, true);
+      const items = (listed as Extract<Listed, { ok: true }>).items;
+      const told = (await s.cli("inbox")).out;
+      for (const item of items) assert.ok(told.includes(item.what), `the command line shows "${item.what}" too`);
+      assert.deepEqual(
+        items.map((item) => [item.needsYou, item.act]),
+        [
+          [true, { kind: "decide", id: 1, confirm: branch }],
+          [true, { kind: "answer", agent: "manager-1" }],
+        ],
+      );
+      assert.match(items[0]?.what ?? "", /^Removing the worktree of lead-1 would delete files that exist nowhere else/);
+      assert.match(items[1]?.text ?? "", /Staging or production first\?/);
+
+      // Duyệt mà chưa gõ lại tên nhánh: tropero từ chối, và plugin đưa đúng câu đó.
+      assert.deepEqual(await p.rpc("inbox.decide", { id: 1, approve: true }), {
+        ok: false,
+        said: `Approving item 1 deletes files that exist nowhere else. Repeat the branch name to confirm. tropero approve 1 ${branch}`,
+      });
+      assert.equal(existsSync(path.join(worktree, "notes.txt")), true);
+      assert.deepEqual(await p.rpc("inbox.decide", { id: 1, approve: true, confirm: branch }), { ok: true, said: `Approved item 1: the worktree at ${worktree} is removed, with the files that existed only there.` });
+      assert.equal(existsSync(worktree), false);
+      assert.deepEqual(await p.rpc("inbox.decide", { id: 1, approve: false, note: "Too late." }), { ok: false, said: 'Item 1 was already approved. Run "tropero inbox" to see what is still waiting.' });
+
+      assert.deepEqual(await p.rpc("inbox.answer", { agent: "manager-1", answer: "Staging first." }), { ok: true, said: "Answer sent to manager-1: it reads it at the start of its next turn. Its question is closed." });
+      await until(async () => (await s.received("fake_1")).some((text) => text.includes("<user-answer>\nStaging first.\n</user-answer>")), "the answer reaches the Manager in the user's words");
+      assert.deepEqual(await p.rpc("inbox.list"), { ok: true, items: [] });
+
+      // Người rời màn hình cây rồi quay lại: bức tranh được đọc lại từ tropero, không lấy bản cũ.
+      first.stop();
+      const second = p.watch<Trees>("tree.watch");
+      await until(() => second.events.length > 0, "the tree screen gets a fresh picture");
+      assert.deepEqual((second.events[0] as Extract<Trees, { ok: true }>).trees.map((tree) => tree.root), ["manager-1"]);
+      second.stop();
+      await manager.close();
+      assert.deepEqual(s.log.filter((line) => line.startsWith("error")), []);
+    } finally {
+      await s.cleanup();
+    }
+  });
+
+  it("gives a session the user opened tropero's tools through its hook, so that the session becomes a Lead at its first call; a session tropero opened, and any session when tropero is off or stopped, opens unchanged", async () => {
+    const s = await sandbox();
+    try {
+      const daemon = await s.start(0, { attach: ["fake"] });
+      const p = await plugin(s);
+      const hand = await s.host.createSession({ provider: "fake/model", cwd: s.home });
+      const opened = await p.opening({ agentId: hand.id, provider: "fake", cwd: s.home, mcpServers: { notes: { type: "http", url: "http://127.0.0.1:1/notes" } }, appendSystemPrompt: ["Be brief."] });
+      assert.ok(opened, "the opening is changed");
+      assert.deepEqual(Object.keys(opened.mcpServers), ["notes", "tropero"], "the servers the session had stay");
+      assert.equal(opened.appendSystemPrompt?.[0], "Be brief.");
+      assert.match(opened.appendSystemPrompt?.[1] ?? "", /^The user opened this session directly, and tropero's tools are available in it\./);
+      assert.equal(JSON.stringify(opened).includes(daemon.info.adminToken), false, "the admin token never leaves the plugin's server half");
+
+      const server = opened.mcpServers.tropero as Opening["mcpServers"][string];
+      const client = new Client({ name: "hand-opened", version: "0.0.0" });
+      await client.connect(new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: server.headers ?? {} } }));
+      assert.ok((await client.listTools()).tools.some((tool) => tool.name === "delegate_agent"));
+      assert.deepEqual((JSON.parse((await s.cli("status", "--json")).out) as StatusReport).trees, [], "listing the tools makes no Lead");
+      assert.match(textOf(await client.callTool({ name: "list_agents", arguments: {} })), /^This session is now lead-1, a Lead in tropero\. /);
+      assert.deepEqual((JSON.parse((await s.cli("status", "--json")).out) as StatusReport).trees.map((tree) => [tree.root, tree.cwd]), [["lead-1", s.home]]);
+      assert.ok(s.log.some((line) => line.startsWith("lead-1 is a session the user opened themself in ")), s.log.join("\n"));
+      await client.close();
+
+      // Mở lại cùng phiên: cấu hình y hệt, nên Paseo không coi phiên là đã đổi.
+      assert.deepEqual((await p.opening({ agentId: hand.id, provider: "fake", cwd: s.home, reason: "resume" }))?.mcpServers.tropero, server);
+
+      // Phiên tropero tự mở đã mang server tên `tropero`: hook không đụng tới nó.
+      await s.cli("lead", "--provider", "fake/model", "--cwd", path.dirname(s.home));
+      const own = s.host.specOf(asHostSessionId("fake_2"));
+      assert.ok(own?.mcpServers?.tropero, "tropero gave its own Lead its tools");
+      assert.equal(await p.opening({ agentId: "fake_2", provider: "fake", cwd: own.cwd, labels: own.labels ?? {}, mcpServers: own.mcpServers as Opening["mcpServers"] }), undefined);
+
+      // Tropero dừng: mọi phiên mở như chưa có plugin, và màn hình nói vì sao nó trống.
+      await daemon.close();
+      const later = await s.host.createSession({ provider: "fake/model", cwd: s.home });
+      assert.equal(await p.opening({ agentId: later.id, provider: "fake", cwd: s.home }), undefined);
+      assert.deepEqual(await p.rpc("inbox.list"), { ok: false, why: NOT_RUNNING });
+      assert.deepEqual(await p.rpc("inbox.answer", { agent: "lead-1", answer: "Yes." }), { ok: false, said: NOT_RUNNING });
+
+      // Tropero chạy mà không bật việc gắn (mặc định của daemon trong kiểm thử): không phiên nào được gắn.
+      const off = await sandbox();
+      try {
+        await off.start();
+        const q = await plugin(off);
+        const plain = await off.host.createSession({ provider: "fake/model", cwd: off.home });
+        assert.equal(await q.opening({ agentId: plain.id, provider: "fake", cwd: off.home }), undefined);
+      } finally {
+        await off.cleanup();
+      }
+    } finally {
+      await s.cleanup();
+    }
+  });
+});

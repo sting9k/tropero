@@ -927,4 +927,21 @@ export const MIGRATIONS: readonly string[] = [
   -- Dự án mà mốc token của ngày được chụp: nguồn đổi dự án giữa ngày thì mốc được chụp lại.
   ALTER TABLE trigger_sources ADD COLUMN day_project TEXT;
   `,
+  // 30: phiên người tự mở trên host được gắn tool (D121, D122).
+  `
+  -- Một phiên host mà tropero không tạo nhưng đã gắn tool cho. Dòng phiên của nó chỉ có từ lời gọi tool đầu tiên.
+  CREATE TABLE attached_sessions (
+    host            TEXT NOT NULL,
+    host_session_id TEXT NOT NULL,
+    -- Id tropero giữ chỗ: token của phiên trỏ vào id này. Không là khoá ngoại, vì dòng phiên có thể chưa có.
+    session_id      TEXT NOT NULL UNIQUE,
+    -- Đời của id giữ chỗ: tăng khi ghế cũ đã đóng hoặc đã sang phiên host khác.
+    generation      INTEGER NOT NULL,
+    provider        TEXT NOT NULL,
+    cwd             TEXT NOT NULL,
+    attached_at     INTEGER NOT NULL,
+    PRIMARY KEY (host, host_session_id)
+  ) STRICT, WITHOUT ROWID;
+  CREATE INDEX attached_sessions_by_time ON attached_sessions(attached_at);
+  `,
 ];

@@ -546,6 +546,7 @@ export class Triggers {
         since: held.first,
         waitingMs: now - held.first,
         needsYou: true,
+        act: null,
       };
     });
   }

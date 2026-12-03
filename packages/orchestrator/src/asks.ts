@@ -87,6 +87,7 @@ export class Asks {
         since: ask.createdAt,
         waitingMs: now - ask.createdAt,
         needsYou: true,
+        act: { kind: "answer", agent: handle },
       };
     });
   }

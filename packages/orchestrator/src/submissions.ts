@@ -701,6 +701,7 @@ export class Submissions {
       since: approval.createdAt,
       waitingMs: this.clock.now() - approval.createdAt,
       needsYou: true,
+      act: { kind: "decide", id: approval.id, confirm: approval.confirm },
     };
   }
 
