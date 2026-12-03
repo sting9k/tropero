@@ -406,6 +406,8 @@ export interface LedgerCounts {
   outbox: number;
   operations: number;
   tokens: number;
+  /** Chỗ các dòng đang chiếm trong file, tính bằng kB: số trang đang dùng nhân kích thước trang. Trang trống chờ dùng lại không tính. */
+  usedKb: number;
 }
 
 export interface PruneReport {
@@ -2166,6 +2168,7 @@ export class Ledger {
       outbox: count("SELECT COUNT(*) AS n FROM outbox"),
       operations: count("SELECT COUNT(*) AS n FROM operations"),
       tokens: count("SELECT COUNT(*) AS n FROM tokens"),
+      usedKb: Math.round(((count("SELECT page_count AS n FROM pragma_page_count") - count("SELECT freelist_count AS n FROM pragma_freelist_count")) * count("SELECT page_size AS n FROM pragma_page_size")) / 1024),
     };
   }
 

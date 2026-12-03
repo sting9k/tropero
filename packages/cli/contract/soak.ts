@@ -35,6 +35,8 @@ interface Sample {
   rssMb: number;
   heapMb: number;
   ledgerKb: number;
+  /** Chỗ các dòng của sổ cái đang chiếm: không tính trang trống và file WAL, hai thứ làm kích thước file nhảy theo nhịp dọn. */
+  usedKb: number;
   given: number;
   done: number;
   openSessions: number;
@@ -103,6 +105,7 @@ try {
         rssMb: status.memory.rssMb,
         heapMb: status.memory.heapUsedMb,
         ledgerKb: Math.round(ledgerBytes() / 1024),
+        usedKb: status.counters["ledger.usedKb"] ?? 0,
         given: given.length,
         done: given.filter((entry) => entry.done).length,
         openSessions: status.counters["ledger.openSessions"] ?? 0,
@@ -126,7 +129,8 @@ try {
   for (const task of given.filter((entry) => !entry.done)) problem(`${task.agent} had no result in the Lead's session at the end`);
   const status = await h.status();
   const baseline = samples.find((sample) => sample.minute * MINUTE >= baselineAt) ?? (samples[0] as Sample);
-  const last = { rssMb: status.memory.rssMb, ledgerKb: Math.round(ledgerBytes() / 1024) };
+  const last = { rssMb: status.memory.rssMb, usedKb: status.counters["ledger.usedKb"] ?? 0 };
+  const first = samples[0]?.usedKb ?? 0;
   const peak = Math.max(...samples.map((sample) => sample.rssMb), last.rssMb);
   if (last.rssMb > baseline.rssMb * RSS_GROWTH_MAX) problem(`memory grew from ${baseline.rssMb} MB at minute ${baseline.minute} to ${last.rssMb} MB at the end, more than ${Math.round((RSS_GROWTH_MAX - 1) * 100)}%`);
   const errors = readFileSync(path.join(h.home, "daemon.log"), "utf8").split("\n").filter((line) => /^(\[tropero\] )?error\b/i.test(line));
@@ -134,7 +138,7 @@ try {
   if (status.openRequests !== 0) problem(`${status.openRequests} task(s) still open at the end`);
   console.log(
     `[measure] soak: ${minutes} min on a real Paseo daemon, ${given.length} tasks given, ${given.filter((entry) => entry.done).length} with a result read by the Lead; ` +
-      `daemon memory ${baseline.rssMb} MB at minute ${baseline.minute}, ${last.rssMb} MB at the end, peak ${peak} MB; ledger ${samples[0]?.ledgerKb ?? 0} kB at the start, ${last.ledgerKb} kB at the end; ` +
+      `daemon memory ${baseline.rssMb} MB at minute ${baseline.minute}, ${last.rssMb} MB at the end, peak ${peak} MB; ledger rows ${first} kB at the start, ${last.usedKb} kB at the end, ${given.length > 0 ? Math.round((last.usedKb - first) / given.length) : 0} kB a task; ` +
       `report reminders ${status.counters.nudges ?? 0}; problems ${failures}`,
   );
 } finally {
