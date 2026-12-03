@@ -16,6 +16,7 @@ import { Runtime } from "@tropero/runtime";
 
 import { DEFAULT_MAX_RSS_MB, DEFAULT_PORT } from "./config.ts";
 import { TriggerFiles } from "./triggers.ts";
+import { VERSION } from "./version.ts";
 
 const LEASE_KEY = "daemon";
 const LEASE_TTL_MS = 30_000;
@@ -56,6 +57,8 @@ export interface DaemonInfo {
   port: number;
   adminToken: string;
   startedAt: number;
+  /** Bản tropero của daemon: một lệnh của bản khác không nói chuyện với nó (D125). */
+  version: string;
 }
 
 export interface Daemon {
@@ -526,7 +529,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       runtime.stop();
     });
 
-    const info: DaemonInfo = { pid: process.pid, port, adminToken, startedAt: Date.now() };
+    const info: DaemonInfo = { pid: process.pid, port, adminToken, startedAt: Date.now(), version: VERSION };
     writeFileSync(infoFile(options.home), `${JSON.stringify(info, null, 2)}\n`, { mode: 0o600 });
     closers.push(() => rmSync(infoFile(options.home), { force: true }));
     log(`listening on http://127.0.0.1:${port} (host ${options.host.info().host} ${options.host.info().version ?? "unknown"})`);
@@ -544,7 +547,7 @@ export function readDaemonInfo(home: string): DaemonInfo {
   try {
     info = JSON.parse(readFileSync(infoFile(home), "utf8")) as DaemonInfo;
   } catch {
-    info = { pid: 0, port: 0, adminToken: "", startedAt: 0 };
+    info = { pid: 0, port: 0, adminToken: "", startedAt: 0, version: VERSION };
   }
   if (!info.pid || !pidAlive(info.pid)) {
     throw new TroperoError({
@@ -552,6 +555,15 @@ export function readDaemonInfo(home: string): DaemonInfo {
       operation: "daemon.connect",
       message: "The tropero daemon is not running.",
       nextAction: 'Start it with "tropero serve".',
+    });
+  }
+  // Sau một lần nâng cấp, daemon cũ còn chạy: nó có thể lặng lẽ bỏ qua điều một lệnh mới gửi. Không nói chuyện nửa chừng.
+  if (info.version !== VERSION) {
+    throw new TroperoError({
+      category: "host_unavailable",
+      operation: "daemon.connect",
+      message: `The running daemon is ${info.version ? `tropero ${info.version}` : "an earlier tropero"}, and this command is tropero ${VERSION}.`,
+      nextAction: 'Stop the daemon (Ctrl-C where "tropero serve" runs) and start it again with "tropero serve". Sessions and their work are kept.',
     });
   }
   return info;

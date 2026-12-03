@@ -19,6 +19,8 @@ export const url = process.env.TROPERO_PASEO_URL;
 export const providers = (process.env.TROPERO_PASEO_PROVIDERS ?? "").split(",").map((p) => p.trim()).filter(Boolean);
 export const daemonHome = process.env.TROPERO_PASEO_HOME ?? null;
 export const paseoBin = process.env.TROPERO_PASEO_BIN ?? path.join(repoRoot, "node_modules/.bin/paseo");
+/** CLI của tropero mà bộ kiểm chạy: nguồn trong repo, hoặc `main.js` của một bản đã cài (D125). */
+export const troperoCli = process.env.TROPERO_PASEO_CLI ?? path.join(repoRoot, "packages/cli/src/main.ts");
 export const skip = !url ? "set TROPERO_PASEO_URL to run" : providers.length === 0 ? "set TROPERO_PASEO_PROVIDERS to run" : false;
 
 export const family = (provider: string) => provider.split("/")[0] as string;
@@ -156,7 +158,7 @@ export function createHarness(name: string, env: Record<string, string> = {}, se
     /** Chạy `tropero serve` thành tiến trình riêng và chờ nó sẵn sàng. */
     async startTropero(): Promise<void> {
       const mode = setup.supervise ? [] : ["--no-supervise"];
-      const child = spawn(process.execPath, [path.join(repoRoot, "packages/cli/src/main.ts"), "serve", ...mode, "--paseo", paseo, "--port", String(port)], {
+      const child = spawn(process.execPath, [troperoCli, "serve", ...mode, "--paseo", paseo, "--port", String(port)], {
         env: { ...process.env, TROPERO_HOME: home, ...env },
         stdio: ["ignore", "pipe", "pipe"],
       });
@@ -195,7 +197,7 @@ export function createHarness(name: string, env: Record<string, string> = {}, se
     /** Chạy CLI thật thành tiến trình riêng, trỏ vào thư mục dữ liệu của bài kiểm thử. */
     cli: (...argv: string[]) =>
       new Promise<{ code: number; out: string; err: string }>((resolve) => {
-        execFile(process.execPath, [path.join(repoRoot, "packages/cli/src/main.ts"), ...argv], { env: { ...process.env, TROPERO_HOME: home, ...env }, timeout: 300_000 }, (error, out, err) =>
+        execFile(process.execPath, [troperoCli, ...argv], { env: { ...process.env, TROPERO_HOME: home, ...env }, timeout: 300_000 }, (error, out, err) =>
           resolve({ code: error ? (typeof error.code === "number" ? error.code : 1) : 0, out, err }),
         );
       }),

@@ -5,6 +5,8 @@ import { isTroperoError, printable } from "@tropero/core";
 import { TrustStore, keyOf, loadRoster, locateProject, projectRoot, resolveRosterDirs, troperoHome, type AgentDefinition } from "@tropero/definitions";
 import { Rooms, loginCommand } from "@tropero/rooms";
 
+import { VERSION } from "./version.ts";
+
 const USAGE = `Usage: tropero <command> [options]
 
 Commands:
@@ -57,6 +59,7 @@ Commands:
                                        tropero's tools in sessions you open there. Install it with: paseo plugin install "$(tropero plugin path)"
   trust [<dir>]                        Trust a project so its definitions load
   untrust [<dir>]                      Stop trusting a project
+  version                              Print the version of this tropero; a command refuses to talk to a daemon of another version
 
 Environment:
   TROPERO_HOME            Data directory (default ~/.tropero); settings live in its config.json
@@ -1021,7 +1024,7 @@ export function run(argv: string[], terminal: CliIo): number | Promise<number> {
     return 1;
   };
   try {
-    const args = parseArgs(argv, ["cwd", "paseo", "port", "provider", "title", "notify", "add", "mode", "clone", "repo", "project", "on", "say", "from", "per-day", "tokens-per-day"]);
+    const args = parseArgs(argv[0] === "--version" ? ["version"] : argv, ["cwd", "paseo", "port", "provider", "title", "notify", "add", "mode", "clone", "repo", "project", "on", "say", "from", "per-day", "tokens-per-day"]);
     switch (args.positional[0]) {
       case "serve":
         return serve(args, io, argv).catch(fail);
@@ -1075,6 +1078,9 @@ export function run(argv: string[], terminal: CliIo): number | Promise<number> {
         return trust(args, io, true);
       case "untrust":
         return trust(args, io, false);
+      case "version":
+        io.out(VERSION);
+        return 0;
       case undefined:
       case "help":
         io.out(USAGE);

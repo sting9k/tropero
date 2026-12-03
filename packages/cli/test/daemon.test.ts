@@ -1261,3 +1261,30 @@ describe("tropero prepare, typed by the user", () => {
     }
   });
 });
+
+describe("a tropero command and a daemon of another version", () => {
+  it("refuses to talk to a daemon of another version, naming both versions and how to restart it; printing the version needs no daemon", async () => {
+    const s = await sandbox();
+    try {
+      const version = (JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8")) as { version: string }).version;
+      assert.deepEqual([await s.cli("version"), await s.cli("--version")], [{ code: 0, out: version, err: "" }, { code: 0, out: version, err: "" }]);
+      await s.start();
+      const file = path.join(s.home, "daemon.json");
+      const info = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+      assert.deepEqual([info.version, (await s.cli("status")).code], [version, 0]);
+
+      writeFileSync(file, JSON.stringify({ ...info, version: "0.9.0" }));
+      const restart = 'Stop the daemon (Ctrl-C where "tropero serve" runs) and start it again with "tropero serve". Sessions and their work are kept.';
+      assert.deepEqual(await s.cli("status"), { code: 1, out: "", err: `error: The running daemon is tropero 0.9.0, and this command is tropero ${version}.\n${restart}` });
+      // Một daemon dựng trước khi có số bản.
+      writeFileSync(file, JSON.stringify({ ...info, version: undefined }));
+      assert.deepEqual(await s.cli("lead", "--provider", "fake/model", "Fix the login."), { code: 1, out: "", err: `error: The running daemon is an earlier tropero, and this command is tropero ${version}.\n${restart}` });
+      assert.deepEqual(await s.host.listSessions(), [], "nothing was asked of the daemon");
+
+      writeFileSync(file, JSON.stringify(info));
+      assert.equal((await s.cli("status")).code, 0);
+    } finally {
+      await s.cleanup();
+    }
+  });
+});

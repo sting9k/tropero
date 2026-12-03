@@ -1,6 +1,6 @@
 {
   "name": "tropero",
-  "version": "0.0.0",
+  "version": "1.0.0-rc.1",
   "private": true,
   "type": "module",
   "description": "Multi-tier orchestration (Agent, Lead, Manager, Chief) for coding agents, running next to the Paseo daemon.",
@@ -16,7 +16,8 @@
     "test": "node --test \"packages/*/test/**/*.test.ts\"",
     "test:paseo": "node --test --test-concurrency=1 \"packages/*/contract/*.contract.ts\"",
     "check": "npm run typecheck && npm test",
-    "tropero": "node packages/cli/src/main.ts"
+    "tropero": "node packages/cli/src/main.ts",
+    "pack": "node scripts/pack.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

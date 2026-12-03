@@ -2,22 +2,38 @@
 
 Multi-tier orchestration (Agent → Lead → Manager → Chief) for coding agents, running as its own process next to the [Paseo](https://paseo.sh) daemon.
 
-The project is at an early stage. What works today: a Lead session can delegate tasks to agents on Claude Code and Pi, keep talking while they work, answer their questions, steer, redirect or stop them, and receive each result exactly once, across restarts of either tropero or Paseo. It can hand a finished agent's report to another agent, or bring the same agent back for a follow-up task. A Manager for a project and a Chief above the Managers can watch over several Leads: they read tropero's records and write messages, and they do not take over anyone's agents. See [ROADMAP.md](ROADMAP.md) for the full plan.
+A Lead session delegates tasks to agents on Claude Code and Pi, keeps talking while they work, answers their questions, steers, redirects or stops them, and receives each result exactly once, across restarts of either tropero or Paseo. It can hand a finished agent's report to another agent, or bring the same agent back for a follow-up task. A Manager gives the Leads of a project their work, each on a branch of its own, and decides what is integrated; a Chief above the Managers is where you ask for work without choosing who does it. Sessions on two machines can write to each other, events of a GitHub repository can reach a Manager, and a plugin shows all of it inside the Paseo app. Everything that decides what happens is in tropero's own records, not in an agent's memory, and you can read and override it from the command line. See [ROADMAP.md](ROADMAP.md) for the design and its decisions.
 
 Supported agents: Claude Code and Pi.
+
+## Install
+
+tropero is not published yet. Build the package from a clone of this repository and install that file:
+
+```bash
+npm install --omit=optional && npm run pack
+```
+
+```bash
+npm install -g ./dist/tropero-*.tgz
+```
+
+That puts the `tropero` command on your PATH, with four dependencies and none of what the repository needs for its tests. Inside a clone, `npm run tropero -- <command>` runs the same commands from source, with no build step.
+
+`tropero version` prints what is installed. To upgrade, see [Upgrading](#upgrading).
 
 ## Usage
 
 Start the daemon next to a running Paseo daemon. It stays in the foreground, and restarts itself if it crashes:
 
 ```bash
-npm run tropero -- serve
+tropero serve
 ```
 
 Open a Lead in the project you want to work on:
 
 ```bash
-npm run tropero -- lead --provider claude/claude-sonnet-5-5 --cwd /path/to/project
+tropero lead --provider claude/claude-sonnet-5-5 --cwd /path/to/project
 ```
 
 A Lead runs in one of two modes, fixed when it is opened:
@@ -46,9 +62,9 @@ A Lead and every agent under it form a tree. Three commands show a tree without 
 You can act in a session's place without going through it:
 
 ```bash
-npm run tropero -- call lead-1 delegate_agent '{"agent_type":"scout","title":"Map the callers","task":"List every caller of parseConfig.","acceptance":["Every caller is listed with file and line"]}'
-npm run tropero -- call lead-1 steer_agent '{"agent":"builder-1","message":"Leave the tests alone."}'
-npm run tropero -- stop builder-1 wrong branch
+tropero call lead-1 delegate_agent '{"agent_type":"scout","title":"Map the callers","task":"List every caller of parseConfig.","acceptance":["Every caller is listed with file and line"]}'
+tropero call lead-1 steer_agent '{"agent":"builder-1","message":"Leave the tests alone."}'
+tropero stop builder-1 wrong branch
 ```
 
 `call` runs one of the tools that session has for its agents (`delegate_agent`, `steer_agent`, `interrupt_agent`, `reply_agent`, `resume_agent`, `list_agents`, ...) exactly as if the session had called it. `stop` stops an agent and every agent it started; with a Lead's name it stops all of that Lead's agents. Either way the session whose agents you touched is told what you did, so it does not repeat or undo it, and the text you typed for an agent becomes part of your words on record, which later assignments in that tree carry too.
@@ -58,9 +74,9 @@ npm run tropero -- stop builder-1 wrong branch
 Settings live in `config.json` in the data directory (`~/.tropero`, or `TROPERO_HOME`):
 
 ```bash
-npm run tropero -- config                               # every setting, its value, and where the value comes from
-npm run tropero -- config set limits.taskMaxTurns 80
-npm run tropero -- config unset limits.taskMaxTurns
+tropero config                               # every setting, its value, and where the value comes from
+tropero config set limits.taskMaxTurns 80
+tropero config unset limits.taskMaxTurns
 ```
 
 A setting can also come from an environment variable or a flag of `serve`; `tropero config` names the variable for each setting that has one, and shows which source is in effect: a flag wins over a variable, and a variable over the file. The daemon reads its settings when it starts. A setting it does not know, or a value of the wrong kind, stops it from starting, with the name of the setting in the message.
@@ -84,7 +100,7 @@ An agent that asks its owner a question is paused until it gets an answer. trope
 You can answer any open question at any time, without waiting for it to reach you:
 
 ```bash
-npm run tropero -- answer scout-1 "Compare against main."
+tropero answer scout-1 "Compare against main."
 ```
 
 The agent continues its task, and its owner is told that you answered.
@@ -98,7 +114,7 @@ Whatever enters that list is brought to you at once, by a `needs you:` line in t
 To be notified, give `serve` a shell command. It runs at each of those calls, with the details in `TROPERO_EVENT` (`question`, `alert`, `budget`, `renew`, `approval` or `ask`), `TROPERO_SUBJECT` (what kind of alert, budget or renew entry it is), `TROPERO_SESSION`, `TROPERO_TREE`, `TROPERO_OWNER`, `TROPERO_TITLE`, `TROPERO_WHAT`, `TROPERO_TEXT`, `TROPERO_NEXT` and `TROPERO_WAITING_SECONDS`:
 
 ```bash
-npm run tropero -- serve --notify "osascript -e 'display notification (system attribute \"TROPERO_TEXT\") with title (system attribute \"TROPERO_WHAT\")'"
+tropero serve --notify "osascript -e 'display notification (system attribute \"TROPERO_TEXT\") with title (system attribute \"TROPERO_WHAT\")'"
 ```
 
 ### The token limit of a tree
@@ -113,7 +129,7 @@ A Lead and every agent working for it, at any depth, form one tree. The tree has
 Raise the limit of one tree with `budget`, naming any session in it:
 
 ```bash
-npm run tropero -- budget lead-1 --add 5M
+tropero budget lead-1 --add 5M
 ```
 
 The Lead is told, and can start agents again. The agents that were stopped stay stopped, with their work kept: the Lead continues one with `resume_agent` and the reference of its result.
@@ -130,8 +146,8 @@ The limit of a tree does not limit how many trees there are. All sessions troper
 Each refusal says when work is taken again. To allow more for today only:
 
 ```bash
-npm run tropero -- budget --environment            # what was used today, against the limit
-npm run tropero -- budget --environment --add 20M
+tropero budget --environment            # what was used today, against the limit
+tropero budget --environment --add 20M
 ```
 
 When work is taken again, at midnight or because you allowed more, each Lead, Manager or Chief that was refused is told once. What was refused is not kept: the session gives it again if it is still needed.
@@ -141,7 +157,7 @@ When work is taken again, at midnight or because you allowed more, each Lead, Ma
 A Lead that has worked for a long time carries a large context: it loses track of what it was told early on, and each turn costs more. When a Lead's context passes `limits.retireContextTokens`, an entry appears in `tropero inbox`. tropero never replaces a Lead's session on its own; you do:
 
 ```bash
-npm run tropero -- renew lead-1
+tropero renew lead-1
 ```
 
 `lead-1` stays the same Lead, with the same agents, results and counters; only the session on the agent host is new. The new session starts from tropero's own records, not from the earlier session's memory: your messages word for word, the agents still working, the references of the latest results, and its recent messages with other sessions. The earlier session is asked once for a handoff note (its plan, what you decided in conversation, what it found out), which is passed on marked as that session's own account. Agents that are working keep working, and their results arrive in the new session. On the agent host they are cut loose from the earlier session before it is stopped, so in the Paseo app they no longer appear under the Lead.
@@ -155,8 +171,8 @@ The same command is the way out when a Lead's session breaks. If the agent host 
 A Lead answers to you. When several Leads work at once, you can open sessions that watch over them:
 
 ```bash
-npm run tropero -- manager --provider claude/claude-sonnet-5-5 --cwd /path/to/project
-npm run tropero -- chief --provider claude/claude-sonnet-5-5
+tropero manager --provider claude/claude-sonnet-5-5 --cwd /path/to/project
+tropero chief --provider claude/claude-sonnet-5-5
 ```
 
 - A Manager supervises the Leads of one project. A project is a Git repository with all of its worktrees, or a directory that is not in one. A project has at most one Manager.
@@ -197,10 +213,10 @@ What a session asks you to approve follows the same rules whatever it asks for. 
 `tropero stop` ends agents. `tropero halt` holds whole sessions still, and deletes nothing:
 
 ```bash
-npm run tropero -- halt manager-1     # that session and every session under it
-npm run tropero -- halt --staff       # every session under the Chief
-npm run tropero -- halt --all         # every session, the Chief included
-npm run tropero -- resume manager-1   # or: resume --all
+tropero halt manager-1     # that session and every session under it
+tropero halt --staff       # every session under the Chief
+tropero halt --all         # every session, the Chief included
+tropero resume manager-1   # or: resume --all
 ```
 
 A halt cancels the turn each of those sessions is in, stops their agents from the innermost outwards, and stops the gate commands running for them. Each stopped agent is recorded as `canceled`, and what it had done is kept as a result. The sessions stay open, and so do their assignments, branches, worktrees and uncommitted files. The command prints one line per session. When the agent host would not stop an agent or cancel a turn, the line says so and the command ends with exit code 1: the sessions are halted all the same, and running the command again stops what was left.
@@ -263,15 +279,15 @@ A project with no gates can still be worked on this way; every report then says 
 tropero removes a worktree on its own only when nothing would be lost: no file is modified or untracked, ignored files lie only under `worktree.rebuildable`, and its commits are either in the target branch or saved under `refs/tropero/kept/<name>`. Otherwise the removal becomes an item in `tropero inbox`, which lists exactly what would be lost:
 
 ```bash
-npm run tropero -- inbox
+tropero inbox
 ```
 
 ```bash
-npm run tropero -- approve 3 tropero/lead-2-retry-the-login
+tropero approve 3 tropero/lead-2-retry-the-login
 ```
 
 ```bash
-npm run tropero -- deny 3
+tropero deny 3
 ```
 
 Approving an item that deletes files needs the branch name typed again. If you deny it, the directory and the branch stay and tropero leaves them alone. No tool of any agent can decide an item.
@@ -296,9 +312,9 @@ With `peers.remote` on as well, on both machines, a Lead can write to the Leads 
 
 ```bash
 paseo host add <connection>                      # on one machine: connect its Paseo with the other machine's Paseo
-npm run tropero -- config set peers.enabled true
-npm run tropero -- config set peers.remote true
-npm run tropero -- config set peers.name laptop  # how this machine is called on the other one
+tropero config set peers.enabled true
+tropero config set peers.remote true
+tropero config set peers.name laptop  # how this machine is called on the other one
 ```
 
 - One connection is enough, in either direction: the machine whose Paseo is connected with the other one carries the messages both ways. tropero opens no port of its own for this. It keeps a workspace without agents on its Paseo, named `tropero · mail`, as its mailbox; leave it there.
@@ -316,9 +332,9 @@ npm run tropero -- config set peers.name laptop  # how this machine is called on
 A trigger lets an event in a GitHub repository start work without you typing anything: an issue is opened, and the Manager of a project is told about it, together with an instruction you wrote once.
 
 ```bash
-npm run tropero -- trigger add issues --repo acme/shop --on issues.opened --say "Reproduce each new issue and propose a fix as a pull request."
-npm run tropero -- trigger list
-npm run tropero -- trigger remove issues
+tropero trigger add issues --repo acme/shop --on issues.opened --say "Reproduce each new issue and propose a fix as a pull request."
+tropero trigger list
+tropero trigger remove issues
 ```
 
 `trigger add` runs in the folder of the project (or takes `--project <dir>`), prints the address `http://127.0.0.1:<port>/hooks/issues` and a secret, once. tropero listens on this machine only. What carries GitHub's deliveries to that address is yours to run, in one of two ways:
@@ -355,7 +371,7 @@ tropero comes with one plugin for Paseo. It changes nothing about how sessions a
 - **tropero's tools in a session you open yourself.** A Claude session you start in the app gets tropero's tools and the rules of a Lead. The tools are optional. The first time the session calls one, it becomes a Lead: it gets a name (`lead-3`), which the result of that call tells it, and from then on it is in `tropero status` and behaves like a Lead you opened with `tropero lead`: token limits, `halt`, `resume`, `renew` and `close` apply to it.
 
 ```bash
-paseo plugin install "$(npm run --silent tropero -- plugin path)"
+paseo plugin install "$(tropero plugin path)"
 ```
 
 Paseo keeps plugins off until its `config.json` has `"pluginsEnabled": true` at the top level and its daemon is restarted. Paseo runs the server half of a plugin without a sandbox, and says so when you install one. After you update tropero, run `paseo plugin reload tropero`: the plugin is a folder of the tropero you installed, and the two are of one version.
@@ -383,9 +399,9 @@ Text is never dropped while something still needs it: an open task, a result tha
 `tropero audit` traces one piece of work through those records, without asking any agent:
 
 ```bash
-npm run tropero -- audit result:scout-3#12     # from your words down to that result
-npm run tropero -- audit builder-2             # the latest task of an agent, and its earlier ones
-npm run tropero -- audit lead-1                # a session: its host sessions, your words, the tasks it gave, its messages
+tropero audit result:scout-3#12     # from your words down to that result
+tropero audit builder-2             # the latest task of an agent, and its earlier ones
+tropero audit lead-1                # a session: its host sessions, your words, the tasks it gave, its messages
 ```
 
 For a result it prints, level by level: your words that tropero passed down with the task, the messages its giver had read from other sessions before giving it, the task each owner wrote for its agent with the criteria, constraints and attachments, what was sent or asked during the task, the result with its claims, and whether it reached its owner. Your words go with every task, so they do not show who asked for one; tropero does not know whether a message led to a task, and says so. `--json` gives the same as data.
@@ -404,7 +420,7 @@ Every result has a reference, such as `result:scout-1#4`, shown on the result me
 Every agent runs on the model of its type or, when the type names none, on the model of the session that delegated it. To let a Lead pick another model for a single delegation, list the models it may pick:
 
 ```bash
-npm run tropero -- config set delegate.models claude/claude-opus-5-5,pi/zai/glm-5.3-flash
+tropero config set delegate.models claude/claude-opus-5-5,pi/zai/glm-5.3-flash
 ```
 
 `delegate_agent` then takes `model`, limited to that list, and `thinking`, a reasoning level of the chosen model. Each result names the model it came from. A model the agent host cannot run, or a reasoning level the model does not have, is refused before anything starts, with the levels that exist; the daemon also warns at start about a listed model the host does not know. With the list empty, which is the default, neither parameter exists and nothing about models is added to any agent's context. Two more playbooks, for comparing models and for running several attempts, are installed only when the list is not empty.
@@ -421,7 +437,7 @@ In a Git repository, `delegate_agent` takes `isolation: "worktree"`. The agent t
 For a hard change with more than one sound approach, a Lead can also start two or three agents on the same task and compare what they commit. That costs a full agent per candidate, so it is off until you allow it:
 
 ```bash
-npm run tropero -- config set delegate.candidates 3
+tropero config set delegate.candidates 3
 ```
 
 `delegate_agent` of a Lead then takes `candidates` (2 or 3); an agent below a Lead is never offered it. Each candidate gets the same brief and a worktree from the same commit, and none sees another's work. Their results are held until all of them have ended. tropero then runs the project's gates on what each one committed, once for each distinct content, and sends the owner one comparison: for every candidate that passed, its branch, the size of its change, the files, the outcome of each gate and what the agent claims for each criterion. The agents' reports are left out, so that the work decides and not its description; labels are shuffled.
@@ -484,11 +500,11 @@ The one thing a room may borrow from your machine is the login:
 - A room with its own login uses it. Create one with the agent's own login command, run inside the room:
 
   ```bash
-  npm run tropero -- room login claude
+  tropero room login claude
   ```
 
   ```bash
-  npm run tropero -- room login pi zai
+  tropero room login pi zai
   ```
 
 - A room without one uses this machine's login. For Pi the room links to your `auth.json` and `models.json`. For Claude Code it relies on a variable that Claude Code does not document (`CLAUDE_SECURESTORAGE_CONFIG_DIR`), checked on Claude Code 2.1.317 on macOS only; if a later version drops it, `tropero room` reports the login as missing and `tropero room login claude` fixes it.
@@ -520,10 +536,22 @@ The daemon stops itself, to be restarted clean, when it loses its lock on the le
 | `TROPERO_QUESTION_REMIND_SECONDS` | Waits before each reminder of an unanswered question | `300,600` |
 | `TROPERO_QUESTION_ESCALATE_SECONDS` | Wait before an unanswered question moves one level up; `0` turns that off | `1800` |
 
+### Upgrading
+
+1. Stop the daemon: Ctrl-C where `tropero serve` runs. Agents that are working keep working in Paseo; what they report while tropero is down is picked up when it is back.
+2. Install the new version (the two commands of [Install](#install), in an updated clone).
+3. Start `tropero serve` again. It brings the ledger to the new version's format by itself, one step at a time, each in a transaction; a step that would leave a broken reference is not applied, and the daemon says so and does not start. An older tropero refuses to open a ledger a newer one has upgraded, and there is no way back to the older format: to be able to return, copy `ledger.db` together with `ledger.db-wal` before step 2, while the daemon is stopped.
+4. If you use the plugin, make Paseo compile it again from the new folder: `paseo plugin install "$(tropero plugin path)"`.
+
+A `tropero` command refuses to talk to a daemon of another version and says so, so a daemon that was left running across an upgrade cannot quietly ignore what a newer command asks. Sessions opened before the upgrade keep the tools they were created with until `tropero renew` gives them a fresh session; a Lead opened by an older version does not see a tool the new version added until then.
+
+Paseo itself can be upgraded independently. tropero is tested against Paseo 0.18.2 and talks to it only through the public client SDK; everything that knows about Paseo is in one package (`@tropero/host-paseo`).
+
 ## Requirements
 
-- Node 24 or newer. The code uses `node:sqlite` and runs TypeScript directly, with no build step.
-- Paseo 0.18.2 or newer, only for the tests that run against a real daemon.
+- Node 24 or newer. tropero uses `node:sqlite`; from a clone it runs its TypeScript directly, with no build step.
+- A Paseo daemon, 0.18.2 or newer, that tropero can reach, with Claude Code or Pi set up in it.
+- Git 2.38 or newer, only for the work a Manager gives (worktrees and integration).
 
 ## Packages
 
@@ -563,5 +591,7 @@ TROPERO_PASEO_URL=ws://127.0.0.1:6790/ws TROPERO_PASEO_PROVIDERS=claude/claude-h
 ```
 
 `TROPERO_PASEO_PROVIDERS` takes several `provider/model` values separated by commas; the first one plays the Lead in the delegation and control cases. Without `TROPERO_PASEO_HOME`, the daemon-restart cases are skipped. The suite of two machines needs a second daemon that the first one is connected with (`paseo host add`): `TROPERO_PASEO_PEER_URL` is its address and `TROPERO_PASEO_PEER_HOME` its home, which one case stops and starts. The suite of the plugin needs a third daemon whose `config.json` has `"pluginsEnabled": true`, started with `TROPERO_HOME` set to an empty folder of your choice: `TROPERO_PASEO_PLUGIN_URL` is its address and `TROPERO_PASEO_PLUGIN_TROPERO_HOME` that folder, which the suite empties. `TROPERO_ASK_WAIT_MS` sets how long an agent is left waiting for an answer in the control cases (default 45 seconds). Waits of minutes or more are never run for real: they are simulated with a fake clock on the fake host, and shortened to tens of seconds on the real daemon.
+
+To run those suites against an installed build instead of the source, set `TROPERO_PASEO_CLI` to its `packages/cli/src/main.js`.
 
 `npm install` also installs the Paseo CLI (about 700 MB) as an optional dependency, for the real-daemon suite. Use `npm install --omit=optional` to skip it.

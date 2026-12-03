@@ -138,7 +138,9 @@ describe("the tool surface", () => {
 
   it("is what the playbooks are written against: every tool, parameter, result state and agent type they name exists", async () => {
     const tools = await surfaces();
-    const known = new Set([...vocabulary([...tools.lead, ...tools.delegating]), ...BUNDLED.definitions.keys()]);
+    // Một playbook được nói tới tham số chỉ có khi người bật nó: bề mặt rộng nhất là của một Lead trong repo Git, với `delegate.candidates` bật.
+    const widest = (await workSeats(3)).plainLead;
+    const known = new Set([...vocabulary([...tools.lead, ...tools.delegating, ...widest]), ...BUNDLED.definitions.keys()]);
     for (const playbook of bundledPlaybooks()) {
       const text = readFileSync(path.join(playbook.dir, "SKILL.md"), "utf8");
       // Chỉ xét định danh trong dấu `…`: `resume_agent`, `writes`, `validator`. Đường dẫn ví dụ như `attempts/a` thì bỏ qua.

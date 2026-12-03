@@ -1,5 +1,6 @@
 .g0/
 node_modules/
+dist/
 *.tsbuildinfo
 spikes/g0/out-*.json
 spikes/g0/ev-*.jsonl
