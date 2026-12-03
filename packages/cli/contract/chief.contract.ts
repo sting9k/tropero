@@ -7,7 +7,7 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { asHostSessionId, sleep, type HostSessionId } from "@tropero/core";
@@ -45,7 +45,9 @@ describe("a Chief and many projects, on a real Paseo daemon", { skip: skip || (c
   after(() => h.stop({ measure: true }));
 
   it("a real Chief sets up a project from nothing: the user approves the repository, the Manager the Chief opens and the Lead that Manager gives the work to both read the user's words unchanged, and the whole tree halts and runs again", async () => {
-    const there = path.join(path.dirname(h.repoPath), "bakery");
+    // Ngoài thư mục của bộ kiểm: nó tên `.tropero-test`, và tropero không dựng repo trong một thư mục có tên bắt đầu bằng dấu
+    // chấm theo lời xin của một phiên (D101).
+    const there = path.join(realpathSync(h.newPlainDirectory("chief")), "bakery");
     const word = `LOAF-${nonce()}`;
     const wish = `Add the file parts/loaf.txt whose only line is ${word}, and bring it into main.`;
     const chief = await h.openSeat("chief", null, { provider: claude as string, cwd: path.dirname(h.repoPath) });
