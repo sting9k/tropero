@@ -658,3 +658,15 @@ export function parseCriteria(input: Record<string, unknown>, tool: string): Cri
     return { id: entry.id.trim().toUpperCase(), status: entry.status as CriterionStatus, evidence: typeof entry.evidence === "string" ? entry.evidence.trim() : "" };
   });
 }
+
+/**
+ * Định nghĩa của các tool không đổi theo phiên, tra theo tên (D106). Ba tool dựng theo phiên không nằm ở đây: `delegate_agent`,
+ * `delegate_work`, và `read_evidence` (ghế giám sát thấy một lời mô tả khác).
+ */
+export const FIXED_TOOLS: ReadonlyMap<string, ToolDefinition> = new Map(
+  [...AGENT_TOOLS, ...OWNER_TOOLS, LIST_STAFF, INSPECT_STAFF, READ_STAFF_TRANSCRIPT, MESSAGE_STAFF, INTEGRATE_BRANCH, STOP_LEAD, END_WORK, SUBMIT_WORK, MESSAGE_SUPERVISOR, LIST_PEERS, MESSAGE_PEER]
+    .filter((tool) => tool.name !== READ_EVIDENCE.name)
+    .map((tool) => [tool.name, tool]),
+);
+
+export const AGENT_EVIDENCE: ToolDefinition = READ_EVIDENCE;

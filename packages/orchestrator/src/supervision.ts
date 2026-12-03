@@ -8,7 +8,7 @@ import { formatTokens, spent } from "./format.ts";
 import type { Intents } from "./intent.ts";
 import { describeLane } from "./lanes.ts";
 import { SEAT_TITLE, criterionId, describeAge, expiredOn, plural, quoteAgentText, truncateMiddle, type HandoffMail, type MailView } from "./messages.ts";
-import { INSPECT_STAFF, LIST_PEERS, LIST_STAFF, MESSAGE_PEER, MESSAGE_STAFF, MESSAGE_SUPERVISOR, READ_STAFF_TRANSCRIPT, STAFF_EVIDENCE } from "./tools.ts";
+import { INSPECT_STAFF, MESSAGE_PEER, MESSAGE_STAFF, MESSAGE_SUPERVISOR, READ_STAFF_TRANSCRIPT } from "./tools.ts";
 import { frameTranscript } from "./transcript.ts";
 import type { CloseReport, OrchestratorLimits, TreeNodeView } from "./types.ts";
 import type { Views } from "./views.ts";
@@ -98,15 +98,14 @@ export class Supervision {
     this.limits = deps.limits;
   }
 
-  /**
-   * Tool thư và tool giám sát của một ghế. Thư hướng lên chỉ có khi ghế đang có cấp trên; tool peer chỉ có khi kênh peer bật,
-   * và Chief không có peer; agent không có tool nào ở đây. Quyền được kiểm lại lúc gọi: danh sách này chỉ là thứ phiên thấy lúc nó hỏi.
-   */
-  tools(seat: Pick<SessionRow, "role" | "project">): ToolDefinition[] {
-    if (seat.role === "agent") return [];
-    const up = supervisorOf(seat, this.ledger.openSeats()) ? [MESSAGE_SUPERVISOR] : [];
-    const across = this.deps.peers && seat.role !== "chief" ? [LIST_PEERS, MESSAGE_PEER] : [];
-    return seat.role === "lead" ? [...up, ...across] : [LIST_STAFF, INSPECT_STAFF, READ_STAFF_TRANSCRIPT, STAFF_EVIDENCE, MESSAGE_STAFF, ...up, ...across];
+  /** Ghế này đang có cấp trên, nên có thư hướng lên (D59). Quyền được kiểm lại lúc gọi: danh sách tool chỉ là thứ phiên thấy lúc nó hỏi. */
+  supervised(seat: Pick<SessionRow, "role" | "project">): boolean {
+    return seat.role !== "agent" && supervisorOf(seat, this.ledger.openSeats()) !== null;
+  }
+
+  /** Kênh peer có bật không (D61). Vai nào có tool peer thì bảng tool × vai nói. */
+  get peersOn(): boolean {
+    return this.deps.peers;
   }
 
   /** `callerId` có giám sát trực tiếp ghế gốc của cây `treeId` không: khi đó nó đọc được bằng chứng trong cây ấy (D60). */
@@ -208,10 +207,8 @@ export class Supervision {
       throw new TroperoError({
         category: "target_not_found",
         operation,
-        message:
-          sender.role === "chief"
-            ? "No session supervises the Chief: you answer to the user."
-            : `No session supervises you right now: there is no ${sender.role === "lead" ? "Manager for this project and no Chief" : "Chief"}.`,
+        // Chief không tới được đây: bảng tool × vai không cho nó `message_supervisor` (D106).
+        message: `No session supervises you right now: there is no ${sender.role === "lead" ? "Manager for this project and no Chief" : "Chief"}.`,
         // Người chỉ đọc phiên của một ghế giám sát khi ghé qua: nói thật, để nó viết cho đọc được về sau.
         nextAction: sender.role === "lead" ? "What you wanted to write, say to the user in your reply." : "Say it to the user in your reply; they read it when they next come to this session.",
       });

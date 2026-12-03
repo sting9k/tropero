@@ -74,7 +74,7 @@ export interface AssignmentRow {
   expiredAt: number | null;
 }
 
-export type ApprovalState = "open" | "approved" | "denied" | "canceled";
+export type ApprovalState = "open" | "approved" | "denied" | "canceled" | "expired";
 
 /** Một mục chờ người duyệt (D73). Ví dụ: `{ id: 4, kind: "remove_worktree", subject: "worktree:12", confirm: "tropero/lead-3-retry-login", … }`. */
 export interface ApprovalRow {
@@ -86,13 +86,20 @@ export interface ApprovalRow {
   body: string;
   /** Chữ người phải gõ lại khi duyệt một việc làm mất dữ liệu. */
   confirm: string | null;
+  /** Bản ghi lời người mà phiên xin đang mang lúc xin (D103); `null` với mục do tropero tự đặt. */
+  intentId: number | null;
+  /** Đúng thứ sẽ được làm khi người duyệt, đã phân tích từ JSON; `null` với loại đọc lại mọi thứ từ sổ cái lúc duyệt. */
+  payload: unknown;
   state: ApprovalState;
   decidedBy: string | null;
   note: string | null;
   createdAt: number;
-  /** Lần gần nhất người được báo về mục này. */
-  toldAt: number | null;
+  /** Mục do một phiên xin: quá mốc này mà chưa ai quyết thì hết hạn (D103). */
+  expiresAt: number | null;
   decidedAt: number | null;
+  /** Việc người đã duyệt làm xong lúc nào, và kết cục một dòng. */
+  finishedAt: number | null;
+  outcome: string | null;
 }
 
 export type SubmissionState = "queued" | "checking" | "waiting" | "returned" | "integrating" | "integrated" | "withdrawn";
@@ -207,7 +214,7 @@ export interface WorkReportRow {
 const WORKTREE_COLUMNS = "id, project, name, path, branch, base, target, session_id, state, kept_ref, note, created_at, removed_at";
 const ASSIGNMENT_COLUMNS =
   "id, project, worktree_id, handle, lead_id, delegated_by, delegated_generation, provider, mode, cwd, title, body, brief, intent_id, state, note, returns, created_at, opened_at, ended_at, expired_at";
-const APPROVAL_COLUMNS = "id, kind, project, subject, asked_by, body, confirm, state, decided_by, note, created_at, told_at, decided_at";
+const APPROVAL_COLUMNS = "id, kind, project, subject, asked_by, intent_id, body, confirm, payload, state, decided_by, note, created_at, expires_at, decided_at, finished_at, outcome";
 const REPORT_COLUMNS = "id, assignment_id, event, detail, message_id, created_at";
 const SUBMISSION_COLUMNS = "id, assignment_id, head, target_at, candidate, claims, state, reason, detail, decided_by, integrated_as, created_at, checked_at, decided_at, settled_at";
 const GATE_RUN_COLUMNS = "id, project, submission_id, request_id, gate, gate_hash, required, commit_sha, attempt, exit_code, verdict, duration_ms, excerpt, log_path, created_at";
@@ -271,12 +278,16 @@ function toApproval(row: Row): ApprovalRow {
     askedBy: session(row.asked_by),
     body: String(row.body),
     confirm: text(row.confirm),
+    intentId: count(row.intent_id),
+    payload: row.payload === null ? null : JSON.parse(String(row.payload)),
     state: row.state as ApprovalState,
     decidedBy: text(row.decided_by),
     note: text(row.note),
     createdAt: Number(row.created_at),
-    toldAt: count(row.told_at),
+    expiresAt: count(row.expires_at),
     decidedAt: count(row.decided_at),
+    finishedAt: count(row.finished_at),
+    outcome: text(row.outcome),
   };
 }
 
@@ -766,25 +777,25 @@ export class WorkStore {
   // --- Hàng chờ duyệt (D73) ---
 
   /**
-   * Thêm một mục chờ người duyệt. Mỗi thứ (`kind` và `subject`) có nhiều nhất một mục đang mở: xin lại thì nhận lại mục cũ,
-   * với nội dung mới nhất.
+   * Thêm một mục chờ người duyệt. Mỗi thứ (`kind` và `subject`) có nhiều nhất một mục đang mở, và một mục không đổi sau khi viết
+   * (D95): xin lại thì nhận lại đúng mục cũ. Nội dung đã khác thì bên xin rút mục cũ trước.
    */
-  askApproval(input: { kind: string; project: string | null; subject: string; askedBy: SessionId | null; body: string; confirm: string | null }): ApprovalRow {
+  askApproval(input: { kind: string; project: string | null; subject: string; askedBy: SessionId | null; body: string; confirm: string | null; intentId?: number | null; payload?: unknown; expiresAt?: number | null }): ApprovalRow {
     return this.sql.transaction(() => {
-      const open = this.sql.get(`SELECT ${APPROVAL_COLUMNS} FROM approvals WHERE kind = ? AND subject = ? AND state = 'open'`, input.kind, input.subject);
-      if (open) {
-        this.sql.run("UPDATE approvals SET body = ?, confirm = ? WHERE id = ?", input.body, input.confirm, Number(open.id));
-        return this.getApproval(Number(open.id)) as ApprovalRow;
-      }
+      const open = this.openApprovalFor(input.kind, input.subject);
+      if (open) return open;
       const id = this.sql.insert(
-        "INSERT INTO approvals (kind, project, subject, asked_by, body, confirm, state, created_at) VALUES (?, ?, ?, ?, ?, ?, 'open', ?)",
+        "INSERT INTO approvals (kind, project, subject, asked_by, intent_id, body, confirm, payload, state, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)",
         input.kind,
         input.project,
         input.subject,
         input.askedBy,
+        input.intentId ?? null,
         input.body,
         input.confirm,
+        input.payload === undefined || input.payload === null ? null : JSON.stringify(input.payload),
         this.sql.now(),
+        input.expiresAt ?? null,
       );
       return this.getApproval(id) as ApprovalRow;
     });
@@ -821,8 +832,29 @@ export class WorkStore {
     this.sql.run("UPDATE approvals SET state = 'open', decided_by = NULL, decided_at = NULL, note = ? WHERE id = ? AND state = 'approved'", note, id);
   }
 
-  noteApprovalTold(id: number): void {
-    this.sql.run("UPDATE approvals SET told_at = ? WHERE id = ?", this.sql.now(), id);
+  /** Các mục đang mở đã quá hạn: chuyển sang `expired` và trả về. Không gì được làm cho một mục hết hạn. */
+  expireApprovals(): ApprovalRow[] {
+    return this.sql.transaction(() => {
+      const now = this.sql.now();
+      const due = this.sql.all(`SELECT ${APPROVAL_COLUMNS} FROM approvals WHERE state = 'open' AND expires_at IS NOT NULL AND expires_at <= ? ORDER BY id`, now).map(toApproval);
+      for (const approval of due) this.sql.run("UPDATE approvals SET state = 'expired', decided_by = 'tropero', decided_at = ? WHERE id = ? AND state = 'open'", now, approval.id);
+      return due.map((approval) => this.getApproval(approval.id) as ApprovalRow);
+    });
+  }
+
+  /** Việc người đã duyệt đã làm xong. Trả `false` khi đã ghi rồi: làm nốt sau một lần chết không ghi kết cục hai lần. */
+  finishApproval(id: number, outcome: string): boolean {
+    return this.sql.run("UPDATE approvals SET finished_at = ?, outcome = ? WHERE id = ? AND state = 'approved' AND finished_at IS NULL", this.sql.now(), outcome, id) === 1;
+  }
+
+  /** Mục mang sẵn việc phải làm (`payload`) mà người đã duyệt nhưng việc chưa xong: tropero chết giữa chừng. Cũ trước. */
+  unfinishedApprovals(): ApprovalRow[] {
+    return this.sql.all(`SELECT ${APPROVAL_COLUMNS} FROM approvals WHERE state = 'approved' AND finished_at IS NULL AND payload IS NOT NULL ORDER BY id`).map(toApproval);
+  }
+
+  /** Số mục đang mở do một phiên xin. */
+  countOpenApprovalsBy(askedBy: SessionId): number {
+    return Number(this.sql.get("SELECT COUNT(*) AS n FROM approvals WHERE state = 'open' AND asked_by = ?", askedBy)?.n ?? 0);
   }
 
   // --- Báo cáo lên Manager (D76) ---

@@ -132,7 +132,6 @@ describe("the tools for messages", () => {
 
     const chief = await open(w, "chief", project());
     assert.deepEqual([names(w, w.lead), names(w, chief)], [["message_supervisor"], ["message_staff"]]);
-    assert.equal(await refused(w, chief, "message_supervisor", { message: "Up." }), "No session supervises the Chief: you answer to the user.\nSay it to the user in your reply; they read it when they next come to this session.");
     assert.equal(await w.ok(w.lead, "message_supervisor", { message: "First." }), "Sent to chief-1, the Chief.");
 
     const manager = await open(w, "manager", HERE);

@@ -678,4 +678,51 @@ export const MIGRATIONS: readonly string[] = [
   ) STRICT;
   CREATE INDEX contest_entries_by_contest ON contest_entries(contest_id);
   `,
+  // 20: luồng duyệt chung (D103): thứ sẽ được làm nằm trong mục, mục do một phiên xin thì hết hạn, và lời gọi người thưa dần.
+  // Bảng được dựng lại vì SQLite không sửa được ràng buộc CHECK tại chỗ.
+  `
+  CREATE TABLE approvals_v20 (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind        TEXT NOT NULL,
+    project     TEXT,
+    subject     TEXT NOT NULL,
+    asked_by    TEXT REFERENCES sessions(id),
+    -- Bản ghi lời người mà phiên xin đang mang lúc xin. Bị từ chối rồi thì chỉ xin lại được khi bản ghi đó đã có thêm lời.
+    intent_id   INTEGER REFERENCES intents(id),
+    body        TEXT NOT NULL,
+    confirm     TEXT,
+    -- JSON: đúng thứ sẽ được làm khi người duyệt. NULL với loại đọc lại mọi thứ từ sổ cái lúc duyệt.
+    payload     TEXT,
+    state       TEXT NOT NULL CHECK (state IN ('open', 'approved', 'denied', 'canceled', 'expired')),
+    decided_by  TEXT,
+    note        TEXT,
+    created_at  INTEGER NOT NULL,
+    -- Mục do một phiên xin thì hết hạn. NULL: chờ tới khi người quyết.
+    expires_at  INTEGER,
+    decided_at  INTEGER,
+    -- Việc người đã duyệt làm xong lúc nào, và kết cục một dòng. Đã duyệt mà còn NULL: chưa làm xong, lần khởi động sau làm nốt.
+    finished_at INTEGER,
+    outcome     TEXT
+  ) STRICT;
+  INSERT INTO approvals_v20 (id, kind, project, subject, asked_by, body, confirm, state, decided_by, note, created_at, decided_at)
+    SELECT id, kind, project, subject, asked_by, body, confirm, state, decided_by, note, created_at, decided_at FROM approvals;
+  -- Số của một mục không bao giờ được dùng lại, kể cả khi các mục cũ đã bị dọn: bảng mới đếm tiếp từ số lớn nhất bảng cũ từng cấp.
+  DELETE FROM sqlite_sequence WHERE name = 'approvals_v20';
+  INSERT INTO sqlite_sequence (name, seq) SELECT 'approvals_v20', seq FROM sqlite_sequence WHERE name = 'approvals';
+
+  -- Mỗi thứ đang chờ người (một mục của "tropero inbox") đã được gọi mấy lần, lần cuối lúc nào. Mục rời hàng chờ thì dòng bị xoá.
+  CREATE TABLE human_calls (
+    item     TEXT PRIMARY KEY,
+    count    INTEGER NOT NULL,
+    first_at INTEGER NOT NULL,
+    last_at  INTEGER NOT NULL
+  ) STRICT;
+  INSERT INTO human_calls (item, count, first_at, last_at)
+    SELECT 'approval:' || id, 1, told_at, told_at FROM approvals WHERE state = 'open' AND told_at IS NOT NULL;
+
+  DROP TABLE approvals;
+  ALTER TABLE approvals_v20 RENAME TO approvals;
+  CREATE UNIQUE INDEX approvals_open ON approvals(kind, subject) WHERE state = 'open';
+  CREATE INDEX approvals_expiring ON approvals(expires_at) WHERE state = 'open' AND expires_at IS NOT NULL;
+  `,
 ];

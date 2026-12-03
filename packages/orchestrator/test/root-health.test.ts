@@ -82,6 +82,7 @@ describe("a lead whose turn the agent host cuts short", () => {
       { ...item, since: 0, waitingMs: 0 },
       {
         kind: "renew",
+        key: `renew:${w.lead.id}:failing`,
         subject: "failing",
         session: "lead-1",
         tree: "lead-1",
@@ -133,6 +134,7 @@ describe("a lead whose session is gone from the agent host", () => {
       { ...item, since: 0, waitingMs: 0 },
       {
         kind: "renew",
+        key: `renew:${w.lead.id}:gone`,
         subject: "gone",
         session: "lead-1",
         tree: "lead-1",

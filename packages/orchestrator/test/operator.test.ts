@@ -88,7 +88,7 @@ describe("the user acting from the command line", () => {
     const builder = await w.delegate("builder", "Build", busy("Y", 5_000));
     await assert.rejects(
       w.orchestrator.callAsUser({ session: builder.handle as string, tool: "report_result", args: {} }),
-      (error) => isTroperoError(error) && error.message === '"report_result" is not a tool that can be called for builder-1.' && /^Use one of: read_evidence, delegate_agent, /.test(error.nextAction ?? ""),
+      (error) => isTroperoError(error) && error.message === '"report_result" is not a tool that can be called for builder-1.' && /^Use one of: delegate_agent, list_agents, .*, read_evidence\.$/.test(error.nextAction ?? ""),
     );
     await assert.rejects(w.orchestrator.callAsUser({ session: "nobody-9", tool: "list_agents", args: {} }), (error) => isTroperoError(error) && error.message === 'No session is called "nobody-9".');
     await quiesce(w);

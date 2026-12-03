@@ -17,7 +17,8 @@ export interface RootHealthDeps {
   limits: OrchestratorLimits;
   clock: Clock;
   transcriptLimit: number;
-  onNeedsHuman(item: InboxItem): void;
+  /** Hàng chờ của người vừa đổi: gọi người về mục mới, quên nhịp gọi của mục đã rời. */
+  callHuman(): void;
 }
 
 /**
@@ -90,7 +91,7 @@ export class RootHealth {
 
   /** Đặt hoặc gỡ lời khuyên đổi phiên; người chỉ được báo lúc một lý do mới xuất hiện. */
   advise(id: SessionId, reason: RenewReason | null): void {
-    if (this.ledger.adviseRenew(id, reason) && reason) this.deps.onNeedsHuman(this.item(this.ledger.getSession(id) as SessionRow));
+    if (this.ledger.adviseRenew(id, reason)) this.deps.callHuman();
   }
 
   /**
@@ -173,6 +174,7 @@ export class RootHealth {
     }[why];
     return {
       kind: "renew",
+      key: `renew:${root.id}:${why}`,
       subject: why,
       session: handle,
       tree: handle,

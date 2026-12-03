@@ -145,13 +145,14 @@ describe("an assignment", () => {
 });
 
 describe("an item waiting for the user's approval", () => {
-  it("is one per thing to decide: asking again renews its text, and of two decisions only the first counts", () => {
+  it("is one per thing to decide and does not change once written, and of two decisions only the first counts", () => {
     const { time, work, manager } = office();
     const ask = (body: string) => work.askApproval({ kind: "remove_worktree", project: PROJECT, subject: "worktree:1", askedBy: manager.id, body, confirm: "tropero/lead-2" });
     const first = ask("notes.txt would be lost");
     time.now += 5_000;
+    // Người duyệt đúng thứ đã đọc (D95): xin lại với nội dung khác vẫn nhận lại mục cũ, nguyên văn.
     const again = ask("notes.txt and .env would be lost");
-    assert.deepEqual([again.id, again.body, again.createdAt, work.openApprovals().length], [first.id, "notes.txt and .env would be lost", 1_000, 1]);
+    assert.deepEqual([again.id, again.body, again.createdAt, work.openApprovals().length], [first.id, "notes.txt would be lost", 1_000, 1]);
     const other = work.askApproval({ kind: "remove_worktree", project: PROJECT, subject: "worktree:2", askedBy: null, body: "x", confirm: null });
     assert.deepEqual(work.openApprovals().map((row) => row.id), [first.id, other.id]);
 
@@ -167,6 +168,85 @@ describe("an item waiting for the user's approval", () => {
     assert.equal(work.getApproval(first.id)?.state, "denied");
     // Đã quyết xong thì lần xin sau là một mục mới.
     assert.notEqual(ask("again").id, first.id);
+  });
+
+  it("expires only what was asked with a deadline, and keeps what an approved item still has to carry out until that is recorded, once", () => {
+    const { time, work, manager, said } = office();
+    const request = () =>
+      work.askApproval({ kind: "prepare_repository", project: null, subject: "directory:/x", askedBy: manager.id, intentId: said.id, body: "Create a Git repository in /x.", confirm: null, payload: { directory: "/x" }, expiresAt: time.now + 60_000 });
+    const timed = request();
+    const untimed = work.askApproval({ kind: "remove_worktree", project: PROJECT, subject: "worktree:1", askedBy: null, body: "x", confirm: null });
+    assert.deepEqual(
+      [timed.payload, timed.intentId, timed.expiresAt, untimed.payload, untimed.intentId, untimed.expiresAt, work.countOpenApprovalsBy(manager.id)],
+      [{ directory: "/x" }, said.id, 61_000, null, null, null, 1],
+    );
+
+    time.now += 59_999;
+    assert.deepEqual(work.expireApprovals(), []);
+    time.now += 1;
+    assert.deepEqual(work.expireApprovals().map((row) => [row.id, row.state, row.decidedBy, row.decidedAt]), [[timed.id, "expired", "tropero", 61_000]]);
+    assert.equal(work.decideApproval(timed.id, "approved", "user"), false, "an expired item can no longer be approved");
+    assert.deepEqual([work.expireApprovals(), work.openApprovals().map((row) => row.id), work.countOpenApprovalsBy(manager.id)], [[], [untimed.id], 0]);
+
+    // Đã duyệt mà việc chưa xong (tropero chết giữa chừng): chỉ mục mang sẵn việc phải làm mới được làm nốt.
+    const next = request();
+    assert.notEqual(next.id, timed.id);
+    assert.deepEqual(work.unfinishedApprovals(), [], "an open item has nothing to carry out yet");
+    work.decideApproval(next.id, "approved", "user");
+    work.decideApproval(untimed.id, "approved", "user");
+    assert.deepEqual(work.unfinishedApprovals().map((row) => row.id), [next.id]);
+    time.now += 5_000;
+    assert.deepEqual([work.finishApproval(next.id, "Created /x."), work.finishApproval(next.id, "Created it twice.")], [true, false]);
+    assert.deepEqual([work.getApproval(next.id)?.outcome, work.getApproval(next.id)?.finishedAt, work.unfinishedApprovals()], ["Created /x.", 66_000, []]);
+    time.now += 10 * 60_000;
+    assert.deepEqual(work.expireApprovals(), [], "a decided item does not expire");
+  });
+
+  it("upgrades a ledger whose items were written before deadlines existed: numbers are never reused, and the user is not called afresh about an item already announced", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "tropero-ledger-"));
+    try {
+      const file = path.join(dir, "ledger.sqlite");
+      const old = new DatabaseSync(file);
+      for (const migration of MIGRATIONS.slice(0, 19)) old.exec(migration);
+      old.exec("PRAGMA user_version = 19");
+      old.exec(`
+        INSERT INTO approvals (id, kind, project, subject, body, confirm, state, decided_by, note, created_at, told_at, decided_at) VALUES
+          (1, 'remove_worktree', '/repo/.git', 'worktree:1', 'notes.txt would be lost', 'tropero/lead-2', 'open', NULL, NULL, 100, 150, NULL),
+          (2, 'integrate', '/repo/.git', 'submission:4', 'The gate asks for you.', NULL, 'open', NULL, NULL, 200, NULL, NULL),
+          (7, 'remove_worktree', '/repo/.git', 'worktree:3', 'x', NULL, 'denied', 'user', 'keep it', 300, 310, 400);
+        DELETE FROM approvals WHERE id = 7;
+      `);
+      old.close();
+
+      const time = { now: 1_000 };
+      const ledger = Ledger.open(file, { clock: { now: () => time.now } });
+      assert.equal(ledger.schemaVersion(), MIGRATIONS.length);
+      assert.deepEqual(
+        ledger.work.openApprovals().map((row) => [row.id, row.kind, row.body, row.confirm, row.payload, row.expiresAt, row.createdAt]),
+        [
+          [1, "remove_worktree", "notes.txt would be lost", "tropero/lead-2", null, null, 100],
+          [2, "integrate", "The gate asks for you.", null, null, null, 200],
+        ],
+      );
+      assert.deepEqual([ledger.humanCall("approval:1"), ledger.humanCall("approval:2")], [{ count: 1, firstAt: 150, lastAt: 150 }, null]);
+      assert.equal(ledger.work.askApproval({ kind: "remove_worktree", project: null, subject: "worktree:9", askedBy: null, body: "y", confirm: null }).id, 8, "item 7 existed once: its number is not given out again");
+      assert.deepEqual(ledger.check(), []);
+      ledger.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("counts the calls to the user about one item, and forgets an item that left the queue", () => {
+    const { time, ledger } = office();
+    assert.equal(ledger.humanCall("approval:1"), null);
+    ledger.noteHumanCall("approval:1");
+    time.now += 500;
+    ledger.noteHumanCall("approval:1");
+    ledger.noteHumanCall("notice:ntc_1");
+    assert.deepEqual([ledger.humanCall("approval:1"), ledger.humanCall("notice:ntc_1")], [{ count: 2, firstAt: 1_000, lastAt: 1_500 }, { count: 1, firstAt: 1_500, lastAt: 1_500 }]);
+    ledger.keepHumanCalls(["notice:ntc_1"]);
+    assert.deepEqual([ledger.humanCall("approval:1"), ledger.humanCall("notice:ntc_1")?.count], [null, 1]);
   });
 });
 

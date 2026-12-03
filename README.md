@@ -77,7 +77,7 @@ An agent that asks its owner a question is paused until it gets an answer. trope
 | --- | --- |
 | 5 and 15 minutes | The question is delivered to the owner again, as a reminder. |
 | Every 30 minutes | It moves one level up: the owner's owner is told, and is asked to push its own agent. It cannot answer in the owner's place. |
-| No level left | It is yours. `tropero inbox` lists it with the command to deal with it, `tropero status` counts it, the daemon log has a `needs you:` line, and the notify command runs. It is repeated every 30 minutes until answered. |
+| No level left | It is yours. `tropero inbox` lists it with the command to deal with it, `tropero status` counts it, the daemon log has a `needs you:` line, and the notify command runs, again and again until it is answered (see below). |
 
 You can answer any open question at any time, without waiting for it to reach you:
 
@@ -89,7 +89,9 @@ The agent continues its task, and its owner is told that you answered.
 
 `tropero inbox` is the one list of what waits for you: questions and alerts that reached you, trees close to or at their token limit, and Leads whose session should be renewed. Each entry says what is to be decided, what tropero already did, and the command to type next. `tropero inbox --all` adds the questions and alerts that are still with the agents' owners.
 
-To be notified, give `serve` a shell command. It runs each time something enters that list, with the details in `TROPERO_EVENT` (`question`, `alert`, `budget` or `renew`), `TROPERO_SUBJECT` (what kind of alert, budget or renew entry it is), `TROPERO_SESSION`, `TROPERO_TREE`, `TROPERO_OWNER`, `TROPERO_TITLE`, `TROPERO_WHAT`, `TROPERO_TEXT`, `TROPERO_NEXT` and `TROPERO_WAITING_SECONDS`:
+Whatever enters that list is brought to you at once, by a `needs you:` line in the daemon log and by the notify command, and again while it stays there: after 30 minutes, then after twice as long each time (1, 2, 4, 8, 16 hours), and from then on once a day. Each entry keeps its own count, a restart of the daemon does not repeat calls already made, and an entry that leaves the list is not mentioned again. `limits.humanRepeatSeconds` sets the first wait.
+
+To be notified, give `serve` a shell command. It runs at each of those calls, with the details in `TROPERO_EVENT` (`question`, `alert`, `budget`, `renew` or `approval`), `TROPERO_SUBJECT` (what kind of alert, budget or renew entry it is), `TROPERO_SESSION`, `TROPERO_TREE`, `TROPERO_OWNER`, `TROPERO_TITLE`, `TROPERO_WHAT`, `TROPERO_TEXT`, `TROPERO_NEXT` and `TROPERO_WAITING_SECONDS`:
 
 ```bash
 npm run tropero -- serve --notify "osascript -e 'display notification (system attribute \"TROPERO_TEXT\") with title (system attribute \"TROPERO_WHAT\")'"
@@ -101,7 +103,7 @@ A Lead and every agent working for it, at any depth, form one tree. The tree has
 
 | At | What happens |
 | --- | --- |
-| 80% | The Lead is told once, and so are you: an entry in `tropero inbox`, a `needs you:` line, the notify command. Nothing is stopped. |
+| 80% | The Lead is told once. You get an entry in `tropero inbox`, a `needs you:` line and the notify command, repeated like everything in that list. Nothing is stopped. |
 | The limit | Every agent in the tree is stopped, with the cause `tree_budget_exceeded` on its result. The Lead keeps running, since it is the session you talk to, but cannot start or continue agents. |
 
 Raise the limit of one tree with `budget`, naming any session in it:
@@ -307,6 +309,8 @@ npm run tropero -- config set delegate.candidates 3
 | Agent | `await_owner` | Ask its owner one question. The call returns at once and the agent ends its turn; the answer arrives as a new message, however long it takes. |
 | Agent | `notify_owner` | Send its owner a one-way note while it keeps working. |
 | Agent | `attach_handoff` | Choose results that travel with its report. |
+
+Exactly which session has which tool, under which condition, and which of them you can call for a session with `tropero call`, is one table in the code, printed in [packages/orchestrator/tool-table.md](packages/orchestrator/tool-table.md). A tool a session does not have is refused when called by name.
 
 ### Rooms
 

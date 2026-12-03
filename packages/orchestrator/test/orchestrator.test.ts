@@ -121,7 +121,7 @@ describe("delegation rules", () => {
     const leadTools = w.orchestrator.toolsFor(w.lead.id);
     assert.deepEqual(leadTools.map((tool) => tool.name), ["delegate_agent", "list_agents", "reply_agent", "steer_agent", "interrupt_agent", "resume_agent", "stop_agent", "inspect_agent", "read_agent_transcript", "read_evidence"]);
     assert.match(leadTools[0]?.description ?? "", /- scout: The scout agent\n- implementer: The implementer agent$/);
-    assert.deepEqual(w.orchestrator.toolsFor(scout.id).map((tool) => tool.name), ["report_result", "await_owner", "notify_owner", "read_evidence", "attach_handoff"]);
+    assert.deepEqual(w.orchestrator.toolsFor(scout.id).map((tool) => tool.name), ["report_result", "await_owner", "notify_owner", "attach_handoff", "read_evidence"]);
 
     // Lead không có chủ để hỏi; agent không điều khiển được agent khác.
     assert.match((await w.orchestrator.call(w.lead.id, "await_owner", { question: "?" })).text, /"await_owner" is not available to this session/);

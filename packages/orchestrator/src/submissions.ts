@@ -6,6 +6,7 @@ import { DECLARATION_DIR, type Declared } from "@tropero/project";
 import { SETUP_GATE, gateSteps, type GateLine } from "./gates.ts";
 import { laneOutside } from "./lanes.ts";
 import { criterionId, describeAge, gateVerdict, listPaths, plural, quoteAgentText, quotePath, renderClaims, submissionIntegrated, submissionReturned, truncateMiddle, type GateFailure, type ReturnView } from "./messages.ts";
+import type { Approvals, DecideInput } from "./approvals.ts";
 import type { Decision, InboxItem, Landing, OrchestratorLimits, Submitted } from "./types.ts";
 
 /** Loại mục chờ duyệt: một lần tích hợp cần người (D73, D75). */
@@ -86,7 +87,7 @@ export interface SubmissionDeps {
   wake(): void;
   /** Xếp một vòng xử lý cho một phiên: có tin mới cho nó trong hộp thư đi. */
   touch(id: SessionId): void;
-  onNeedsHuman(item: InboxItem): void;
+  approvals: Approvals;
   onError(error: unknown): void;
   /** Điều người khai cho dự án ở một commit; dự án chưa được tin thì là các mặc định (D74, D80). */
   declared(project: string, commit: string): Promise<Declared>;
@@ -576,19 +577,14 @@ export class Submissions {
 
   // --- Mục chờ người duyệt (D73) ---
 
-  /** Hỏi người về một lần tích hợp; một lần nộp có nhiều nhất một mục đang mở, và nội dung của mục luôn là bản mới nhất. */
+  /** Hỏi người về một lần tích hợp; một lần nộp có nhiều nhất một mục đang mở. */
   private ask(submission: SubmissionRow, checked: Checked, why: "user" | "checkout", body: string): ApprovalRow {
-    const approval = this.ledger.transaction(() => {
-      this.store.noteSubmission(submission.id, { ...checked, hold: why });
-      return this.store.askApproval({ kind: INTEGRATE, project: this.store.getAssignment(submission.assignmentId)?.project ?? null, subject: `submission:${submission.id}`, askedBy: null, body, confirm: null });
-    });
     // Chờ người duyệt thì không có gì để xét lại; chờ checkout sạch thì xét lại thưa, vì người có thể tự dọn.
     this.holds.set(submission.id, why === "user" ? Number.POSITIVE_INFINITY : this.clock.now() + RECHECK_MS);
-    if (approval.toldAt === null) {
-      this.store.noteApprovalTold(approval.id);
-      this.deps.onNeedsHuman(this.item(approval));
-    }
-    return approval;
+    return this.deps.approvals.put(
+      { kind: INTEGRATE, project: this.store.getAssignment(submission.assignmentId)?.project ?? null, subject: `submission:${submission.id}`, askedBy: null, body, confirm: null },
+      () => this.store.noteSubmission(submission.id, { ...checked, hold: why }),
+    );
   }
 
   private cancelApproval(submissionId: number, why: string): void {
@@ -674,6 +670,7 @@ export class Submissions {
     const dirty = (submission?.detail as Checked | null)?.hold === "checkout";
     return {
       kind: "approval",
+      key: `approval:${approval.id}`,
       subject: approval.kind,
       session: who,
       tree: who,
@@ -690,7 +687,7 @@ export class Submissions {
   }
 
   /** Quyết định của người về một lần tích hợp đang chờ họ. Từ chối thì lần nộp về lại Lead với lý do `declined`. */
-  async decide(approval: ApprovalRow, approve: boolean): Promise<Decision> {
+  async decide(approval: ApprovalRow, { approve }: DecideInput): Promise<Decision> {
     const operation = "orchestrator.decide";
     const gone = () => new TroperoError({ category: "invalid_request", operation, message: `Item ${approval.id} is no longer waiting: the submission it was about has moved on.`, nextAction: 'Run "tropero inbox" to see what is still waiting.' });
     const first = this.submissionOf(approval);

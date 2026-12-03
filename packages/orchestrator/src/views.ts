@@ -202,6 +202,7 @@ export class Views {
     const stop = `tropero stop ${handle}`;
     return {
       kind: asked ? "question" : "alert",
+      key: `notice:${item.id}`,
       subject: item.subject,
       session: handle,
       tree: (session && this.ledger.getSession(session.treeId)?.handle) ?? handle,

@@ -1887,6 +1887,26 @@ export class Ledger {
     });
   }
 
+  // --- Lời gọi người (D103) ---
+
+  /** Một mục của hàng chờ người đã được gọi mấy lần, lần cuối lúc nào. `null`: chưa lần nào. */
+  humanCall(item: string): { count: number; firstAt: number; lastAt: number } | null {
+    const row = this.get("SELECT count, first_at, last_at FROM human_calls WHERE item = ?", item);
+    return row ? { count: Number(row.count), firstAt: Number(row.first_at), lastAt: Number(row.last_at) } : null;
+  }
+
+  /** Ghi một lần gọi người về một mục. */
+  noteHumanCall(item: string): void {
+    const now = this.clock.now();
+    this.run("INSERT INTO human_calls (item, count, first_at, last_at) VALUES (?, 1, ?, ?) ON CONFLICT(item) DO UPDATE SET count = count + 1, last_at = excluded.last_at", item, now, now);
+  }
+
+  /** Quên mọi mục không còn trong hàng chờ. `waiting`: khoá của các mục đang chờ. */
+  keepHumanCalls(waiting: readonly string[]): void {
+    const keep = new Set(waiting);
+    for (const row of this.all("SELECT item FROM human_calls")) if (!keep.has(String(row.item))) this.run("DELETE FROM human_calls WHERE item = ?", String(row.item));
+  }
+
   /** Cập nhật thống kê cho bộ lập kế hoạch truy vấn và thu gọn file WAL. Rẻ; gọi định kỳ. */
   maintain(): void {
     this.db.exec("PRAGMA optimize; PRAGMA wal_checkpoint(TRUNCATE);");

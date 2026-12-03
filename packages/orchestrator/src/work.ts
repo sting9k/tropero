@@ -6,6 +6,7 @@ import { TroperoError, isTroperoError, type Clock, type RequestId, type SessionI
 import { addWorktree, blockers, canonicalPath, currentBranch, inspectRemoval, removeWorktree, repoFacts, resolveCommit, withPrefix, type RemovalFindings } from "@tropero/git";
 import type { ApprovalRow, AssignmentRow, Claims, CriterionClaim, LeadMode, Ledger, SessionRow, WorkReportRow, WorkStore, WorktreeRow } from "@tropero/ledger";
 import { NO_DECLARATION, declarationAt, runCommand, type Declared, type ProjectDeclaration } from "@tropero/project";
+import type { ApprovalHandler, Approvals, DecideInput } from "./approvals.ts";
 import type { TreeBudgets } from "./budget.ts";
 import type { Evidence } from "./evidence.ts";
 import type { Intents, Said } from "./intent.ts";
@@ -16,7 +17,7 @@ import { normalizeLane } from "./lanes.ts";
 import { assignmentBrief, plural, quoteAgentText, quotePath, truncateMiddle, workStopMessage, type AssignmentView, type WorkReportView } from "./messages.ts";
 import { WorkReports } from "./reports.ts";
 import { INTEGRATE, Submissions } from "./submissions.ts";
-import { END_WORK, INTEGRATE_BRANCH, STOP_LEAD, SUBMIT_WORK, delegateWorkTool } from "./tools.ts";
+import { delegateWorkTool } from "./tools.ts";
 import type { CloseReport, Decision, InboxItem, Integration, OrchestratorLimits, ProjectWorkView, Retirement, StopReport, Submitted, WorkEnd, WorkOptions } from "./types.ts";
 
 /** `kind` của tin báo một Lead rằng việc của nó vừa bị ghế giám sát dừng. */
@@ -59,7 +60,7 @@ export interface WorkDeps {
   wake(): void;
   /** Xếp một vòng xử lý cho một phiên: có tin mới cho nó trong hộp thư đi. */
   touch(id: SessionId): void;
-  onNeedsHuman(item: InboxItem): void;
+  approvals: Approvals;
   onError(error: unknown): void;
   /** Ném lỗi khi một Lead với provider và chế độ này không mở được trên host. */
   checkLead(input: { provider: string; mode: LeadMode; cwd: string; project: string }): void;
@@ -135,6 +136,10 @@ export class Work {
     this.clock = deps.clock;
     this.limits = deps.limits;
     this.options = deps.options;
+    // Hai loại mục duyệt của tầng này (D73): gỡ một worktree còn thứ chỉ có ở đó, và một lần tích hợp cần người.
+    const removal: ApprovalHandler = { item: (approval) => this.item(approval), decide: (approval, input) => this.decide(approval, input) };
+    deps.approvals.register(REMOVE_WORKTREE, removal);
+    deps.approvals.register(INTEGRATE, { item: (approval) => this.submissions.item(approval), decide: (approval, input) => this.submissions.decide(approval, input) });
     this.gates = new GateLine({ store: deps.ledger.work, dir: deps.options?.dir ?? null, root: (project) => this.root(project) });
     this.submissions = new Submissions({
       ledger: deps.ledger,
@@ -144,7 +149,7 @@ export class Work {
       closing: this.closing.signal,
       wake: deps.wake,
       touch: deps.touch,
-      onNeedsHuman: deps.onNeedsHuman,
+      approvals: deps.approvals,
       onError: deps.onError,
       declared: (project, commit) => this.declared(project, commit),
       trusted: (project) => deps.options?.trusted(project) === true,
@@ -196,15 +201,22 @@ export class Work {
   }
 
   /**
-   * Tool về phân công của một ghế. Manager có tool giao việc khi dự án của nó là một repo Git: khoá dự án của một repo là thư mục
-   * Git chung (D57), nên hai lần `stat` là đủ, không phải chạy Git ở mỗi lần hỏi danh sách tool. Lead mang phân công có tool nộp.
+   * Manager này giao việc được không: dự án của nó là một repo Git. Khoá dự án của một repo là thư mục Git chung (D57), nên hai
+   * lần `stat` là đủ, không phải chạy Git ở mỗi lần hỏi danh sách tool.
    */
-  tools(seat: Pick<SessionRow, "role" | "project"> & { managed: boolean }): ToolDefinition[] {
-    if (this.options === null) return [];
-    if (seat.role === "lead") return seat.managed ? [SUBMIT_WORK] : [];
-    if (seat.role !== "manager" || seat.project === null) return [];
-    if (!existsSync(path.join(seat.project, "HEAD")) || !existsSync(path.join(seat.project, "objects"))) return [];
-    return [delegateWorkTool(this.limits.maxOpenAssignments), INTEGRATE_BRANCH, STOP_LEAD, END_WORK];
+  gives(seat: Pick<SessionRow, "role" | "project">): boolean {
+    if (this.options === null || seat.role !== "manager" || seat.project === null) return false;
+    return existsSync(path.join(seat.project, "HEAD")) && existsSync(path.join(seat.project, "objects"));
+  }
+
+  /** Lead này mang một phân công, nên nộp được nhánh của nó. */
+  carries(seat: Pick<SessionRow, "role"> & { managed: boolean }): boolean {
+    return this.options !== null && seat.role === "lead" && seat.managed;
+  }
+
+  /** `delegate_work` như Manager thấy nó: mô tả mang trần phân công của dự án. */
+  get delegateWork(): ToolDefinition {
+    return delegateWorkTool(this.limits.maxOpenAssignments);
   }
 
   /**
@@ -671,21 +683,9 @@ export class Work {
       .map((session) => session.handle ?? session.id);
   }
 
-  /**
-   * Hỏi người về việc gỡ một worktree. Một mục nói về đúng một danh sách: thứ sẽ mất đã đổi thì mục cũ bị rút và một mục mới,
-   * mang số mới, được đặt và báo, nên lệnh duyệt gõ theo danh sách cũ không còn trúng gì.
-   */
+  /** Hỏi người về việc gỡ một worktree. Thứ sẽ mất đã đổi thì mục cũ bị rút và một mục mới được đặt (`Approvals.put`). */
   private ask(worktree: WorktreeRow, body: string, askedBy: SessionId | null): ApprovalRow {
-    const approval = this.ledger.transaction(() => {
-      const waiting = this.store.openApprovalFor(REMOVE_WORKTREE, subjectOf(worktree));
-      if (waiting && waiting.body !== body) this.store.decideApproval(waiting.id, "canceled", "tropero", "what would be lost has changed");
-      return this.store.askApproval({ kind: REMOVE_WORKTREE, project: worktree.project, subject: subjectOf(worktree), askedBy, body, confirm: worktree.branch });
-    });
-    if (approval.toldAt === null) {
-      this.store.noteApprovalTold(approval.id);
-      this.deps.onNeedsHuman(this.item(approval));
-    }
-    return approval;
+    return this.deps.approvals.put({ kind: REMOVE_WORKTREE, project: worktree.project, subject: subjectOf(worktree), askedBy, body, confirm: worktree.branch });
   }
 
   /** Agent của một worktree vừa được cho làm tiếp: thư mục lại có người ở, nên không còn gì để hỏi người. Chạy trong giao dịch mở lại phiên. */
@@ -765,23 +765,18 @@ export class Work {
 
   // --- Hàng chờ duyệt (D73) ---
 
-  /** Các mục đang chờ người duyệt, dưới dạng mục của `tropero inbox`. */
-  items(): InboxItem[] {
-    return this.store.openApprovals().map((approval) => this.item(approval));
-  }
-
   private worktreeOf(approval: ApprovalRow): WorktreeRow | null {
     const id = Number(approval.subject.split(":")[1]);
     return approval.kind === REMOVE_WORKTREE && Number.isInteger(id) ? this.store.getWorktree(id) : null;
   }
 
   private item(approval: ApprovalRow): InboxItem {
-    if (approval.kind === INTEGRATE) return this.submissions.item(approval);
     const worktree = this.worktreeOf(approval);
     const assignment = worktree ? this.store.assignmentOfWorktree(worktree.id) : null;
     const who = assignment?.handle ?? worktree?.name ?? approval.subject;
     return {
       kind: "approval",
+      key: `approval:${approval.id}`,
       subject: approval.kind,
       session: who,
       tree: who,
@@ -798,22 +793,16 @@ export class Work {
   }
 
   /**
-   * Quyết định của người về một mục chờ duyệt. Chỉ lệnh của người tới được đây: không tool nào của agent gọi nó (D73).
-   * Duyệt một việc làm mất dữ liệu phải gõ lại tên nhánh (`confirm`), hoặc `yes` cho kịch bản.
+   * Quyết định của người về việc gỡ một worktree. Duyệt một việc làm mất dữ liệu phải gõ lại tên nhánh (`confirm`), hoặc `yes`
+   * cho kịch bản.
    */
-  async decide(input: { id: number; approve: boolean; confirm?: string | null; yes?: boolean }): Promise<Decision> {
+  private async decide(found: ApprovalRow, input: DecideInput): Promise<Decision> {
     const operation = "orchestrator.decide";
     const refuse = (category: "invalid_request" | "target_not_found", message: string, nextAction: string) => new TroperoError({ category, operation, message, nextAction });
-    const found = this.store.getApproval(input.id);
-    if (!found) throw refuse("target_not_found", `Nothing numbered ${input.id} is waiting for your approval.`, 'Run "tropero inbox" to see what is waiting.');
-    if (found.kind === INTEGRATE) {
-      if (found.state !== "open") throw refuse("invalid_request", `Item ${input.id} was already ${found.state}.`, 'Run "tropero inbox" to see what is still waiting.');
-      return this.submissions.decide(found, input.approve);
-    }
     const subject = this.worktreeOf(found);
     // Vòng quét đang xét đúng worktree này: chờ nó xong, vì nó có thể vừa gỡ được mà không cần ai duyệt.
     while (subject && this.settling.has(subject.id)) await this.settling.get(subject.id)?.catch(() => undefined);
-    const approval = this.store.getApproval(input.id) as ApprovalRow;
+    const approval = this.store.getApproval(found.id) as ApprovalRow;
     const settled = () => refuse("invalid_request", `Item ${input.id} was already ${this.store.getApproval(input.id)?.state ?? "decided"}.`, 'Run "tropero inbox" to see what is still waiting.');
     if (approval.state !== "open") throw settled();
     const worktree = this.worktreeOf(approval);

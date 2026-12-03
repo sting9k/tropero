@@ -59,7 +59,7 @@ const LIMITS: LimitRow[] = [
   ["maxNotesPerTask", "maxNotesPerTask", "integer", "Notes an agent may send its owner within one task"],
   ["questionRemindAfterSeconds", "questionRemindAfterMs", "secondsList", "Waits before each reminder of an unanswered question", "TROPERO_QUESTION_REMIND_SECONDS"],
   ["questionEscalateAfterSeconds", "questionEscalateAfterMs", "seconds", "Wait before an unanswered question moves one level up; 0 turns it off", "TROPERO_QUESTION_ESCALATE_SECONDS"],
-  ["humanRepeatSeconds", "humanRepeatMs", "seconds", "Wait before you are told again about something still waiting for you", null, 1],
+  ["humanRepeatSeconds", "humanRepeatMs", "seconds", "First wait before you are told again about something still waiting for you; each later wait is twice as long, up to a day", null, 1],
   ["intentMaxChars", "intentMaxChars", "integer", "Characters of your own words copied into each assignment; 0 stops copying them"],
   ["intentStoreChars", "intentStoreChars", "integer", "Characters of your own words kept for agents to read back", null, 1],
   ["resultMaxChars", "resultMaxChars", "integer", "Characters of one result shown to its owner; the full text stays readable by ref", null, 1],

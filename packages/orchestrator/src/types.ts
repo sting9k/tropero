@@ -143,6 +143,8 @@ export interface InboxItem {
    * `approval`: một việc chỉ người quyết được (D73); `subject` là loại việc, ví dụ `remove_worktree`.
    */
   kind: "question" | "alert" | "budget" | "renew" | "approval";
+  /** Tên của mục trong hàng chờ, không đổi chừng nào mục còn đó: nhịp gọi người đếm theo nó (D103). */
+  key: string;
   /** Cảnh báo: mã của điều được báo, ví dụ `stalled`. */
   subject: string | null;
   /** Phiên mà mục này nói về: agent đã hỏi hoặc bị cảnh báo; với `budget` là phiên gốc của cây. */

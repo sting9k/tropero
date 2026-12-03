@@ -166,7 +166,7 @@ describe("what waits for the user", () => {
 
     const items = w.orchestrator.inbox();
     assert.deepEqual(
-      items.map(({ since: _since, waitingMs: _waitingMs, ...item }) => item),
+      items.map(({ since: _since, waitingMs: _waitingMs, key: _key, ...item }) => item),
       [
         {
           kind: "question",
@@ -204,6 +204,49 @@ describe("what waits for the user", () => {
     await w.ok(w.lead, "stop_agent", { agent: "scout-2" });
     assert.deepEqual(w.orchestrator.inbox(), []);
     await quiesce(w);
+  });
+});
+
+describe("calling the user about what waits for them", () => {
+  it("calls at once, then again after gaps that double up to once a day, each item on its own count, across a restart, until the item leaves the queue", async () => {
+    const calls: string[] = [];
+    const w = await world({}, { ...TOOLS, onNeedsHuman: (item) => calls.push(item.kind), limits: { questionRemindAfterMs: [], stalledAfterMs: 0 } });
+    const count = (kind: string) => calls.filter((called) => called === kind).length;
+    /** Cho đồng hồ trôi thêm, chạy một vòng xử lý, và trả về số lần người đã được gọi về câu hỏi. */
+    const after = async (minutes: number) => {
+      w.advance(minutes * MINUTE);
+      await quiesce(w);
+      return count("question");
+    };
+    const scout = await w.delegate("scout", "Pick a branch", busy("WAITING", 30));
+    await w.ok(scout, "await_owner", { question: "Main or release?" });
+    await until(async () => (await w.leadInbox()).length === 1, "the question reaches the lead");
+    await quiesce(w);
+    assert.equal(await after(30), 1, "the question reached the user, who is called at once");
+
+    assert.deepEqual([await after(29), await after(1)], [1, 2], "again 30 minutes after the first call");
+    assert.deepEqual([await after(59), await after(1)], [2, 3], "then after 1 hour");
+    assert.deepEqual([await after(119), await after(1)], [3, 4], "then after 2 hours");
+
+    // Một thứ khác bắt đầu chờ người giữa chừng: được gọi ngay, và đếm riêng.
+    w.host.simulateContext(w.lead.hostSessionId, 170_000);
+    assert.deepEqual([count("renew"), count("question")], [1, 4]);
+    assert.deepEqual([await after(30), count("renew")], [4, 2]);
+
+    // Khởi động lại không gọi dồn: số lần đã gọi nằm trong sổ cái.
+    w.crash();
+    await w.boot();
+    await quiesce(w);
+    assert.deepEqual([count("question"), count("renew")], [4, 2]);
+    assert.deepEqual([await after(209), await after(1)], [4, 5], "4 hours after the fourth call");
+    assert.deepEqual([await after(8 * 60), await after(16 * 60)], [6, 7]);
+    assert.deepEqual([await after(24 * 60 - 1), await after(1), await after(24 * 60)], [7, 8, 9], "never further apart than a day");
+
+    // Người trả lời: mục rời hàng chờ, và không còn lời gọi nào về nó.
+    await w.orchestrator.answerAsUser({ agent: "scout-1", answer: reply("ON-MAIN") });
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the result reaches the lead");
+    assert.equal(await after(3 * 24 * 60), 9);
+    assert.deepEqual(w.errors.filter((error) => !isTroperoError(error)), []);
   });
 });
 

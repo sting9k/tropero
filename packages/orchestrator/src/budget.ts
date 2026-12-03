@@ -12,7 +12,8 @@ export interface TreeBudgetDeps {
   ledger: Ledger;
   limits: OrchestratorLimits;
   clock: Clock;
-  onNeedsHuman(item: InboxItem): void;
+  /** Hàng chờ của người vừa đổi: gọi người về mục mới, quên nhịp gọi của mục đã rời. */
+  callHuman(): void;
   /** Phiên này có tin mới chờ gửi. */
   touch(id: SessionId): void;
   /** Xin một vòng xử lý đầy đủ sớm: có cây vừa chạm trần. */
@@ -99,17 +100,17 @@ export class TreeBudgets {
       if (!near) this.ledger.unmarkTree(treeId, "warned");
       const now = this.ledger.getTree(treeId);
       if (live && !options.quiet) this.tellRoot(live, budgetRaisedMessage({ added: null, spent: spent(this.view(now)), was: "stopped", now: "open" }));
+      this.deps.callHuman();
       return now;
     } else if (near && tree.warnedAt === null) {
       this.ledger.markTree(treeId, "warned");
       if (live) this.tellRoot(live, budgetWarningMessage({ root: live.handle ?? live.id, spent: spent(this.view(this.ledger.getTree(treeId))) }));
     } else if (!near && tree.warnedAt !== null) {
       this.ledger.unmarkTree(treeId, "warned");
-      return this.ledger.getTree(treeId);
     }
-    const now = this.ledger.getTree(treeId);
-    if (live) this.deps.onNeedsHuman(this.item(live, now));
-    return now;
+    // Hàng chờ của người vừa đổi: mục mới được gọi ngay, mục đã rời thì nhịp gọi của nó bị quên.
+    this.deps.callHuman();
+    return this.ledger.getTree(treeId);
   }
 
   /**
@@ -157,6 +158,7 @@ export class TreeBudgets {
     const since = tree.stoppedAt ?? tree.warnedAt ?? this.clock.now();
     return {
       kind: "budget",
+      key: `budget:${tree.id}:${stopped ? "stopped" : "warned"}`,
       subject: stopped ? "stopped" : "warned",
       session: handle,
       tree: handle,

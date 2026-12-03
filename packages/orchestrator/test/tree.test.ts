@@ -241,7 +241,6 @@ describe("agents that start agents", () => {
       "report_result",
       "await_owner",
       "notify_owner",
-      "read_evidence",
       "attach_handoff",
       "delegate_agent",
       "list_agents",
@@ -252,6 +251,7 @@ describe("agents that start agents", () => {
       "stop_agent",
       "inspect_agent",
       "read_agent_transcript",
+      "read_evidence",
     ]);
     assert.match(w.orchestrator.toolsFor(builder.id).find((tool) => tool.name === "delegate_agent")?.description ?? "", /Agent types:\n- scout: The scout agent\n- fixer: The fixer agent$/);
     assert.match(briefOf(w, builder), /\n# Your own agents\nYou may start agents of your own, only with `delegate_agent` \(scout, fixer\)\./);
@@ -265,7 +265,7 @@ describe("agents that start agents", () => {
     assert.equal(w.ledger.ownerOf(scout.id), builder.id);
     assert.equal(w.host.specOf(scout.hostSessionId)?.parentId, builder.hostSessionId);
     assert.match(briefOf(w, scout), /^You are `scout-1`, an agent working for `builder-1`\./);
-    assert.deepEqual(toolNames(w, scout), ["report_result", "await_owner", "notify_owner", "read_evidence", "attach_handoff"], "a type that lists no agents cannot delegate");
+    assert.deepEqual(toolNames(w, scout), ["report_result", "await_owner", "notify_owner", "attach_handoff", "read_evidence"], "a type that lists no agents cannot delegate");
     assert.doesNotMatch(briefOf(w, scout), /# Your own agents/);
     // Lead chỉ thấy agent trực tiếp của mình.
     assert.deepEqual(w.orchestrator.listAgents(w.lead.id).map((agent) => agent.handle), ["builder-1"]);

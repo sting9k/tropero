@@ -422,7 +422,7 @@ describe("tropero daemon", () => {
       const lead = await s.mcpFor("fake_1");
       await lead.callTool({ name: "delegate_agent", arguments: { agent_type: "scout", acceptance: ["The task is done."], title: "Needs a decision", task: "[[sleep:30]] Reply with exactly WAITING and nothing else." } });
       const agent = await s.mcpFor("fake_2");
-      assert.deepEqual((await agent.listTools()).tools.map((tool) => tool.name), ["report_result", "await_owner", "notify_owner", "read_evidence", "attach_handoff"]);
+      assert.deepEqual((await agent.listTools()).tools.map((tool) => tool.name), ["report_result", "await_owner", "notify_owner", "attach_handoff", "read_evidence"]);
       const asked = await agent.callTool({ name: "await_owner", arguments: { question: "Tabs or spaces?" } });
       assert.match(textOf(asked), /^Question recorded and sent to lead-1\./);
       const foreign = await agent.callTool({ name: "stop_agent", arguments: { agent: "scout-1" } });

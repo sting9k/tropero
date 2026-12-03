@@ -212,6 +212,7 @@ describe("renewing a lead", () => {
       { ...item, since: 0, waitingMs: 0 },
       {
         kind: "renew",
+        key: `renew:${w.lead.id}:large`,
         subject: "large",
         session: "lead-1",
         tree: "lead-1",
