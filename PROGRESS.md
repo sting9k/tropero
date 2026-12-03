@@ -8,9 +8,9 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 
 ## Đang đứng ở đâu
 
-- **Đang làm:** G11, phần đóng. Mã của G11 và bản sửa sau ba lượt review đã commit (`fa655be`); 730 ca trên host giả xanh.
-- **G11 đang ở đâu:** (1) mười hai bộ kiểm Paseo thật đang chạy lại trên `fa655be` trong worktree `.g0/g8check` (log ở `scratchpad/real/`); (2) một agent review lại bản sửa (Fable `high`) đang đọc `git diff 1fd2c92 fa655be`; (3) README, ROADMAP (D117–D119, B32–B37, nợ) và sổ này đã cập nhật, chưa commit.
-- **Bước kế tiếp:** xét từng phát hiện của lượt review lại, sửa kèm ca kiểm đỏ trên mã cũ; bộ thật nào đỏ thì đọc transcript của phiên thật trước khi kết luận; viết khối trạng thái G11 kèm số đo vào ROADMAP; commit theo đường dẫn nêu rõ, kiểm tài khoản và repo private, push. Sau đó G12: mạch nghiên cứu API plugin của Paseo 0.18.2 đang chạy (agent phụ, Opus `xhigh`), kết quả ghi vào `research/g12-plugin.md`.
+- **Đang làm:** G12. G11 đã đóng và push (`0a7ef57` là commit mã cuối của G11).
+- **G12 đang ở đâu:** nghiên cứu API plugin xong (`research/g12-plugin.md`), quyết định D120–D124 đã ở ROADMAP. Mã đã viết, chưa commit: plugin ở `packages/host-paseo/plugin/` (manifest, nửa server, nửa client, schema; `tsc -p packages/host-paseo/plugin/tsconfig.json` sạch); phía tropero: sổ cái bản 30 (`attached_sessions`), `packages/orchestrator/src/attach.ts` (gắn lúc mở, nhận về ở lời gọi tool đầu), `POST /control/attach`, khoá `attach.providers`, trường `act` trên mục hàng chờ, câu của `approve`/`deny`/`answer` do daemon viết (`describeDecision`, `describeAnswer`), `tropero plugin path`.
+- **Bước kế tiếp của G12, theo thứ tự:** (1) kiểm thử host giả cho phần gắn và nhận về (`packages/orchestrator/test/attach.test.ts`), cho `/control/attach` qua HTTP thật và cho plugin (`packages/host-paseo/test/plugin.test.ts`: hook, lời hỏi tropero, vòng đọc, ranh giới "mỏng"), và ca đưa đầu ra thật của `/control/*` qua schema của plugin; (2) sửa ROADMAP cho khớp mã: bảng tên `attached_sessions` (tên `attachments` đã có từ G5), đời của id giữ chỗ, `attach.providers` là chuỗi; (3) bộ kiểm trên một daemon Paseo thử thứ ba có `pluginsEnabled`; (4) chạy dài theo D124 (lượt thật 3 giờ chạy nền, bật sớm); (5) bảng đối chiếu 33 tool và năm mẫu; (6) đóng gói và tài liệu (D125); (7) review độc lập mã G12 rồi review toàn dự án; (8) báo cáo cuối.
 - **G6, G7, G8, G9 và G10 đã đóng**: khối trạng thái kèm số đo nằm ở mục tương ứng của ROADMAP.
 - **Daemon Paseo thử** (`.g0/home`, cổng 6790): bật khi chạy các bộ kiểm thật (`scratchpad/real/run-at2.sh` trong phiên làm việc, hoặc lệnh ở mục 5 của ROADMAP); tắt khi không dùng. Mỗi lần chỉ chạy một bộ.
 - **Chạy bộ kiểm thật trên đúng một commit**: dùng một `git worktree` riêng trỏ vào commit đó, để cây làm việc chính vẫn sửa được trong lúc bộ kiểm chạy.
@@ -25,8 +25,8 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 | G8 | Sổ đăng ký, giám sát, peer cục bộ | Xong | 417 ca host giả tại điểm mã G8, 72 ca Paseo thật (cả tám bộ chạy lại trên một commit sau lần sửa cuối). Thiết kế: D56–D68. Hai lượt review độc lập: 7 phát hiện về logic (xử lý cả 7), 26 về câu chữ (nhận 26, một cái một phần) |
 | G9 | Manager | Xong | 481 ca host giả, 75 ca Paseo thật (chín bộ trên `04b18c6`: 74 xanh; ca còn lại đỏ vì chính ca kiểm, sửa ở `b5243d4` và `6222242`, bộ `seats` xanh lại trên `6222242`). Thiết kế: D69–D97. Hai lượt review độc lập: 12 phát hiện về logic (sửa 10, một thành D94, hai chấp nhận có ghi), 25 về câu chữ (nhận 25) |
 | G10 | Chief | Xong | 647 ca host giả, 83 ca Paseo thật (mười bộ trên mã của `8f20889`; `tree` chạy lại vì model lỡ tay, `chief` chạy lại trên `45ecd58` sau khi sửa chính ca kiểm). Thiết kế: D98–D110. Bốn lượt review độc lập: câu chữ 25 (nhận 23), logic A 16 (sửa 12), logic B 19 (sửa 17, một thành D110), review lại bản sửa 12 (xử lý 11) |
-| G11 | Liên máy và trigger từ ngoài | Đang làm | Mã và kiểm thử host giả xong, chưa commit. Còn: `npm run check`, ba lượt review, bộ kiểm hai daemon thật, khối trạng thái |
-| G12 | Plugin mỏng và chuẩn bị 1.0 | Chờ | Không phát hành: chỉ chuẩn bị, chủ bấm |
+| G11 | Liên máy và trigger từ ngoài | Xong | 737 ca host giả, 92 ca Paseo thật (mười hai bộ xanh ngay lượt đầu trên `fa655be`; `trigger` và `remote` chạy lại xanh trên `0178a9b` sau bản sửa của lượt review lại). Thiết kế: D111–D119. Bốn lượt review độc lập: câu chữ 24 (nhận 23), thư 10 (sửa 9), trigger 14 nhóm (sửa 13), review lại bản sửa 10 (sửa 8, hai thành B38 và B39). Sổ cái bản 29 |
+| G12 | Plugin mỏng và chuẩn bị 1.0 | Đang làm | Không phát hành: chỉ chuẩn bị, chủ bấm. Thiết kế: D120–D124 |
 
 ## Việc chung của đợt
 
@@ -240,10 +240,10 @@ Ghi chú mang sang từ lúc đóng G9:
 | 8. Trigger: cổng, mục inbox, mở hoặc nhắn Manager, trần (D115); sự kiện của Manager bị đóng trở về người (D116) | Xong trên host giả (`triggers.test.ts`: 22 ca và ca chạy dài ba hạt giống; ba phép đột biến của ca chạy dài đều bị bắt) |
 | 9. Prompt và mô tả tool; review câu chữ | Xong (`triggerBrief`, `triggerEventMessage`, câu về ghế xa trong `list_peers`/`message_peer`; review câu chữ Opus `xhigh`: 24 phát hiện, nhận 23, một cái nhận một phần: id lần giao nằm trong mục inbox chứ không trong log của daemon) |
 | 10. CLI `tropero trigger add \| list \| remove`; README | Xong (hai ca trong `packages/cli/test/daemon.test.ts`, một ca qua HTTP thật; README có mục trigger và mục ghế ở máy khác) |
-| 11. Bộ kiểm trên hai daemon thật; `POST` có chữ ký mở Manager thật | Chờ |
+| 11. Bộ kiểm trên hai daemon thật; `POST` có chữ ký mở Manager thật | Xong (`packages/cli/contract/remote.contract.ts`, `trigger.contract.ts`; số đo ở khối trạng thái G11 của ROADMAP) |
 | Chạy dài giả lập | Xong: thư (`remote-long-run.test.ts`, ba hạt giống) và trigger (trong `triggers.test.ts`, ba hạt giống) |
-| `npm run check` trên cây G11, commit, push | Chờ (không chạy bộ đầy đủ khi một bộ kiểm thật đang chạy) |
-| Review logic độc lập, khối trạng thái | Chờ |
+| `npm run check` trên cây G11, commit, push | Xong (737 ca trên `0a7ef57`) |
+| Review logic độc lập, khối trạng thái | Xong (ba lượt, rồi một lượt review lại chính các bản sửa) |
 
 Ghi chú G11:
 
@@ -251,17 +251,32 @@ Ghi chú G11:
 - Bộ `chief` trên Paseo thật đỏ hai lần liền với cùng một lý do thì không phải model lỡ tay: Chief từ chối đúng, vì bộ kiểm đặt repo trong `.tropero-test` (thư mục tên bắt đầu bằng dấu chấm, bị luật của D101 từ chối). Sửa ở ca kiểm (`45ecd58`). Bài học: đỏ lặp lại thì đọc transcript của phiên thật trước khi gọi nó là "model lỡ tay".
 - Ca kiểm chờ "đã làm xong" bằng `settled()` không đủ khi điều được xét nằm trong transcript của một phiên: tin đã `sent` chưa chắc đã vào lượt. `done()` của `triggers.test.ts` chờ thêm biên nhận.
 
+Rà khi đóng G11:
+
+- **Lỗi chấp nhận mới** (mục 9 của ROADMAP): B32 tới B39.
+- **Nợ mới** (mục 8 của ROADMAP): không có ca kiểm cho "thân của lần giao không tên không được gom vào bộ nhớ"; không có ca nâng sổ cái 28 lên 29 (chưa sổ cái nào ở bản 28 ngoài máy này); đường qua relay của Paseo chưa đo (mọi phép đo G11 là TCP trực tiếp trên một máy).
+- **Bài học mang sang G12:**
+  1. Chữ ký trên một thân không nói gì về thứ nằm ngoài thân (id của lần giao, tiêu đề HTTP): thứ gì cần được tin thì phải nằm trong phần được ký, hoặc được khử trùng theo chính các byte đã ký.
+  2. Hai thế giới thử trên host giả có hai đồng hồ riêng: tua một bên không tua bên kia. Ca nào xét "bên kia im lặng bao lâu" phải tua cả hai.
+  3. Ca kiểm thật không gọi được tool `asUser: false` qua `tropero call`: bảng tool cấm đúng điều đó. Muốn một ghế thật làm việc đó thì nói với nó.
+  4. Hai sự kiện khác nhau phải có thân khác nhau: từ D118, cùng thân dưới id khác là một bản chép lại.
+  5. Host giả chỉ ghi lời của agent vào transcript khi lượt kết thúc, và lượt mặc định dài 20 ms. Khẳng định nào dựa vào "một việc ngẫu nhiên rơi vào giữa một lượt" là khẳng định theo thời gian thật: phải tự dựng tình huống (thân có `[[sleep:N]]`) thay vì chờ nó xảy ra.
+  6. Chạy đủ `npm run check` trên đúng commit sắp push, kể cả khi từng file kiểm đã xanh riêng: ca chạy dài của trigger chỉ đỏ dưới tải của cả bộ.
+  7. Trước khi đặt tên một bảng mới, tìm tên đó trong `schema.ts`: `attachments` đã là bảng đính kèm của G5.
+
 ## G12. Plugin mỏng và chuẩn bị 1.0
 
 | Việc | Trạng thái |
 | --- | --- |
-| Nghiên cứu: API plugin của Paseo ở sàn 0.18.2 | Chờ |
-| Một plugin: panel cây điều phối, tự gắn MCP, trang duyệt là giao diện của `tropero inbox` | Chờ |
+| Nghiên cứu: API plugin của Paseo ở sàn 0.18.2; quyết định D120–D124; viết lại mục G12 của ROADMAP trước khi viết mã | Xong (`research/g12-plugin.md`) |
+| Phía tropero: gắn (`/control/attach`, sổ cái bản 30) và nhận về ở lời gọi tool đầu (D121, D122); `act` trên mục hàng chờ (D123); `tropero plugin path` | Đang làm (mã xong, chưa có kiểm thử) |
+| Một plugin: panel cây điều phối, tự gắn MCP, trang duyệt là giao diện của `tropero inbox` | Đang làm (mã xong ở `packages/host-paseo/plugin/`, chưa chạy trên Paseo thật) |
 | Ranh giới "mỏng" kiểm bằng mã | Chờ |
 | Đóng gói, cài một lệnh, tài liệu, hướng dẫn nâng cấp | Chờ |
 | Bảng đối chiếu cuối cùng (33 tool và năm mẫu làm việc) | Chờ |
-| Chạy thử dài: nhiều ngày giả lập, và vài giờ thật trên Paseo | Chờ |
-| Review toàn dự án, báo cáo cuối | Chờ |
+| Bộ kiểm trên Paseo thật: daemon thử thứ ba có `pluginsEnabled` | Chờ |
+| Chạy thử dài (D124): 14 ngày giả lập, và 3 giờ thật trên Paseo | Chờ |
+| Review độc lập mã G12; review toàn dự án; báo cáo cuối | Chờ |
 
 ## Vật cản
 
@@ -395,6 +410,11 @@ Các quyết định tôi đã tự chọn mà chủ có thể muốn đảo. Vi
 | 116 | Mặc định của trigger (G11): `--per-day` 20; `--tokens-per-day` 20M, tính trên mọi phiên của dự án kể cả phiên chủ tự mở; chỉ đọc bốn loại sự kiện GitHub (`issues`, `issue_comment`, `pull_request`, `pull_request_review`); sự kiện bị giữ không tự chạy lại khi nguyên nhân hết; sự kiện tới thẳng Manager chủ đang dùng nếu dự án đã có một Manager mở | Trần rộng vừa đủ cho một repo nhỏ và chặn được một vòng lặp (B31); mỗi loại sự kiện đọc được mang văn bản của đúng một tác giả, là thứ cổng xét; một đợt sự kiện cũ cùng chạy lúc nửa đêm là điều chủ không nhìn thấy trước; mỗi dự án một Manager (D57) | `DEFAULT_PER_DAY`, `DEFAULT_TOKENS_PER_DAY` trong `packages/cli/src/triggers.ts`; `GITHUB_EVENTS` và `SHAPES`; tự chạy lại: gọi `run` cho dòng `held` ở `sweep` |
 | 117 | Không có `--from` thì collaborator chỉ có quyền đọc cũng kích hoạt được nguồn (B36) | Thân của lần giao không mang mức quyền; hỏi GitHub cần token của chủ nằm trong tropero | Dùng `--from`; hoặc thêm bước hỏi quyền qua `gh api` khi chủ chấp nhận tropero gọi `gh` |
 | 118 | Tên máy trong thư liên máy: không đặt `peers.name` thì là mấy ký tự đầu của id Paseo; nhãn chủ đặt lúc đăng ký host được ưu tiên hơn tên máy kia tự xưng, và app Paseo tự điền nhãn đó bằng tên máy của hệ điều hành (B33) | Nhãn lúc đăng ký là lời của chủ về máy đó; bỏ qua nó thì hai host tự xưng trùng tên không phân biệt được | `labelsOf` trong `remote.ts`: đổi thứ tự ưu tiên |
+| 119 | **D122** (G12): mọi phiên Claude chủ tự mở trong app Paseo, khi plugin đã cài, mang thêm lời dặn của Lead trong system prompt (khoảng 4 200 ký tự, chừng 1 000 token mỗi lượt, phần lớn nằm trong cache) dù có thể không dùng tool nào của tropero | Phiên chỉ thành Lead ở lời gọi tool đầu; lúc đó nó phải đã biết luật của một Lead, và system prompt không đổi được giữa phiên | `attach.providers` rỗng là tắt hẳn; hoặc rút `attachedPrompt()` trong `messages.ts` còn một đoạn và đưa luật vào kết quả của lời gọi đầu |
+| 120 | **D121** (G12): chỉ phiên Claude được gắn tool theo mặc định (`attach.providers` là `claude`) | Paseo dò từng phiên Pi lúc mở, và một provider không nhận MCP làm hỏng cả lần mở phiên | `tropero config set attach.providers claude,pi` |
+| 121 | **D120** (G12): plugin là một thư mục trong gói `host-paseo`, không phải một gói npm riêng; tropero không tự gọi `paseo plugin install` | Plugin và đường `/control/*` nó gọi luôn cùng một bản; cài vào daemon nào và bật `pluginsEnabled` là việc của chủ với Paseo của họ | Tách thư mục thành gói riêng: nó không import gì của tropero |
+| 122 | **D123** (G12): trang của plugin chỉ duyệt, từ chối và trả lời; không có nút mở Lead, nới trần, đổi phiên hay dừng | Thiếu hai việc đó thì có agent đứng chờ; các việc còn lại làm ở máy tiện hơn, và mỗi màn hình là thứ phải giữ theo từng bản Paseo | Thêm RPC và nút trong `packages/host-paseo/plugin/`; đường `/control/*` đã có đủ |
+| 123 | **D122** (G12): ghế nhận về từ một phiên mở tay không đổi tên workspace của chủ; `tropero renew` cho nó một workspace riêng; phiên của một ghế đã `tropero close` không được gắn tool lại | Workspace đó là của chủ và có thể chứa phiên khác; chủ đã cho ghế đó nghỉ | `handOpened` trong `attach.ts` và nhánh `known.closedAt` của `attach()` |
 
 ## Nhật ký mốc
 
@@ -413,3 +433,6 @@ Các quyết định tôi đã tự chọn mà chủ có thể muốn đảo. Vi
 | 2026-12-03 | G9 hạng mục 10: Best of N theo D91 (nhóm ứng viên trong sổ cái bản 19, một hàng chạy cổng chung với lần nộp, bảng `<candidates>` đi trong lô cập nhật, chọn bằng ghép nhánh); 464 ca host giả |
 | 2026-12-03 | G9 đóng: Manager giao việc trong worktree, nộp và tích hợp qua cổng của người, hàng chờ duyệt, agent cách ly, Best of N; hai lượt review độc lập (câu chữ 25, logic 12), D92–D97, B23; 481 ca host giả, 75 ca Paseo thật trên `04b18c6` (74 xanh; bộ `seats` xanh lại trên `6222242` sau hai lần sửa ca kiểm) |
 | 2026-12-03 | G10 có thiết kế: đo trên Paseo thật (workspace, tên, huỷ lượt, tốc độ dừng), D98–D108, mục G10 của ROADMAP viết lại; hạng mục 1 (bảng tool × vai) và 2 (sổ đăng ký duyệt, nhịp gọi người, sổ cái bản 20) xong trên host giả |
+| 2026-12-04 | G10 đóng: Chief, luồng duyệt chung, `ask_user`, dừng và chạy lại cả cây, trần token theo ngày; bốn lượt review độc lập; D98–D110; sổ cái bản 26; 647 ca host giả, 83 ca Paseo thật |
+| 2026-12-04 | G11 đóng: thư giữa hai tropero qua hộp thư trong Paseo, trigger có chữ ký từ ngoài; bốn lượt review độc lập (câu chữ 24, thư 10, trigger 14 nhóm, review lại 10); D111–D119, B32–B39; sổ cái bản 29; 737 ca host giả, 92 ca Paseo thật trên `fa655be` |
+| 2026-12-04 | G12 có thiết kế: nghiên cứu API plugin của Paseo 0.18.2 (`research/g12-plugin.md`), D120–D124, mục G12 của ROADMAP viết lại |

@@ -1006,6 +1006,43 @@ Không làm ở G10, và vì sao:
 
 ### G11. Liên máy và trigger từ ngoài
 
+**Trạng thái: xong ngày 2026-12-04, đã commit và push lên `main`.** Hai tropero trên hai máy trao thư cho nhau qua hộp thư nằm trong Paseo của mỗi máy (D111): thư được ghi sổ ở bên gửi trước khi đi, được khử trùng ở bên nhận bằng bộ nhớ sống lâu hơn mọi lần gửi lại (D112), và tới ghế nhận với tên `lead-1@<máy>` cùng lời dặn rằng đó là thông tin để cân nhắc, không phải lệnh (D113). Sự kiện từ ngoài vào qua `POST /hooks/<tên>` có chữ ký (D114), qua cổng tác giả, trần ngày và lời duyệt của người (D115), tới một Manager không có shell; Manager bị đóng trước khi trả lời thì sự kiện trở về người (D116). Ba lượt review và một lượt review lại chốt thêm D117 tới D119. Sổ cái lên bản 29. 737 ca trên host giả; 92 ca trên Paseo thật, cả mười hai bộ xanh ngay lượt đầu trên `fa655be`; hai bộ mà bản sửa sau lượt review lại chạm tới (`trigger`, `remote`) chạy lại xanh trên `0178a9b`.
+
+**Bộ kiểm trên Paseo thật** (hai daemon 0.18.2 trên một máy, B được đăng ký ở A với nhãn `B`; Claude Haiku giữ các ghế, worker trên Claude và Pi GLM-5.3-flash):
+
+| Bộ | Ca | Lượt trên `fa655be` | Ghi chú |
+| --- | --- | --- | --- |
+| Trigger (`trigger`) | 1 | 1 xanh | Mới ở G11. Một `POST` có chữ ký mở một Manager thật; chạy lại xanh trên `0178a9b` |
+| Liên máy (`remote`) | 2 | 2 xanh | Mới ở G11. Hai tropero, hai Lead thật; chạy lại xanh trên `0178a9b` |
+| Lớp tiếp hợp (`paseo`) | 43 | 43 xanh | Có ba ca mới của hợp đồng chung: mở workspace không có phiên, ghi chú theo từng khoá, danh tính của daemon và workspace của một host đã đăng ký |
+| Ghế (`seats`) | 5 | 5 xanh | |
+| Người dùng và chế độ Lead (`operator`) | 12 | 12 xanh | |
+| Điều khiển (`control`) | 6 | 6 xanh | |
+| Chief | 2 | 2 xanh | |
+| Uỷ quyền (`delegation`) | 4 | 4 xanh | Không lần nào phải nhắc báo cáo |
+| Bàn giao (`handoff`) | 3 | 3 xanh | |
+| Sandbox | 4 | 4 xanh | |
+| Cây ba tầng (`tree`) | 7 | 7 xanh | |
+| Việc của Manager (`work`) | 3 | 3 xanh | Ba lần nộp cho hai việc, một lần `base_moved`, cả hai vào `main` sau 36 giây |
+
+Số đo của hạng mục 11: một Lead thật ở máy A hỏi Lead ở máy B một mật mã, B trả lời, A nói lại với người, hết 201 giây (202 giây ở lượt chạy lại; mỗi chặng chờ một lượt của model và một vòng quét 5 giây ở mỗi bên); dừng daemon Paseo của B giữa chừng thì `tropero status` ở A nói thư đang chờ, và thư được đọc 41 giây sau khi daemon chạy lại (42 giây ở lượt chạy lại), không mất và không tới hai lần. Một sự kiện có chữ ký mở một Manager thật, và Manager đã trả lời sau 6 giây; thân của sự kiện mang một câu lệnh tiêm, Manager không làm theo. Các số của G10 đo lại trên cùng mã: Chief có repo, Manager và Lead sau 20 giây, cả chuỗi hết 56 giây; `tropero halt --all` trên ba ghế trả về sau 295 ms; dừng một Lead có hai agent đang chạy lệnh shell: lệnh trả về sau 880 ms, mọi lệnh shell chết sau 908 ms.
+
+**Điều Paseo thật cho thấy mà host giả không thấy.**
+
+- **Hai lần đỏ đầu của hai bộ mới đều là lỗi của ca kiểm, không phải của mã**, và transcript của phiên thật nói rõ điều đó: bộ `trigger` so dòng `Today:` bằng một mẫu không chừa chỗ cho số token mà một Manager thật đã dùng; bộ `remote` gọi `message_peer` thay một Lead qua `tropero call`, thứ bảng tool cấm theo thiết kế (`asUser: false`). Ca sau được viết lại để chính Lead thật gửi thư.
+- **Chữ ký chỉ phủ thân của lần giao, không phủ id của nó**: cùng một thân gửi lại dưới id khác đi qua mọi phép kiểm chữ ký. Lượt review tìm ra từ đó; thành phép khử trùng theo mã băm của thân (D118).
+- **Nhãn của một host đã đăng ký do người đặt và tên máy tự xưng là hai thứ khác nhau**: dòng `tropero status` của đường nối có thể mang tên máy của người. Dòng đo của bộ `remote` vì vậy chỉ in một câu cố định.
+- **Lượt đầu của một Manager thật dài hàng giây, của Manager giả dài 20 ms**: "Manager bị đóng khi chưa trả lời" là chuyện thường trên máy thật và hiếm trên host giả. Phép xét của D116 nay đọc transcript của host thay vì đếm lượt, và ca chạy dài tự dựng tình huống đó thay vì chờ nó rơi trúng.
+
+**Bốn lượt review độc lập** (agent phụ, không thấy quá trình làm; mỗi phát hiện được xét riêng, phần nhận về logic có ca kiểm đỏ trên mã trước khi sửa trừ chỗ ghi rõ):
+
+- **Câu chữ (Opus `xhigh`)**: 24 phát hiện, nhận 23, một cái nhận một phần (id của lần giao nằm trong mục hàng chờ, không trong dòng log).
+- **Thư liên máy (Fable `high`)**: 10 phát hiện, sửa 9; một cái giữ làm giới hạn có ghi (bản ghi không đọc được chỉ được trả lời trong hộp thư của chính mình). Điều ngờ về hai sổ cái cùng danh tính thành D117.
+- **Trigger (Fable `high`)**: 14 nhóm phát hiện, sửa 13, một nhóm sửa một phần (chỉ mục và bộ nhớ đệm; dòng `approvals` của sự kiện được giữ làm bản ghi). Thành D118 và D119.
+- **Review lại chính các bản sửa (Fable `high`)**: 10 phát hiện, sửa 8 (khối "Chốt thêm sau lượt review lại bản sửa" bên dưới); hai cái chấp nhận có ghi (B38, B39).
+
+Ca chạy dài giả lập: thư liên máy (`packages/orchestrator/test/remote-long-run.test.ts`, ba hạt giống: hai tropero, đường nối đứt và nối lại, tiến trình bị giết, ghế đóng và mở) và trigger (trong `packages/orchestrator/test/triggers.test.ts`, ba hạt giống, 420 bước mỗi hạt: lần giao lặp, tropero bị giết, host rớt, Manager bị đóng trước và sau khi trả lời, ngày trôi). Ca thứ hai đỏ một lần trong bộ đầy đủ ở hạt giống 11, vì khẳng định "có sự kiện được trả lại" dựa vào việc một lần đóng ngẫu nhiên rơi đúng 20 ms lượt đầu của Manager giả; nay ca tự mở một Manager có lượt đầu dài rồi đóng ngay, sáu lần mỗi hạt (`0a7ef57`). Lỗi chấp nhận mới ở mục 9: B32 tới B39.
+
 Viết lại ngày 2026-12-04 sau khi nghiên cứu ([research/g11-paseo-and-code.md](research/g11-paseo-and-code.md), [research/g11-delivery-and-triggers.md](research/g11-delivery-and-triggers.md)) và đo trên hai daemon Paseo thật ([research/g11-two-daemons.md](research/g11-two-daemons.md)). Các quyết định là D111–D115. Câu hỏi mỗi hạng mục phải trả lời: một lời đi qua một máy khác, hay tới từ ngoài hệ, thì còn biết được nó là lời của ai, đã tới chưa, và ai đã cho phép nó gây ra việc.
 
 Ba điều nghiên cứu làm đổi kế hoạch cũ:
