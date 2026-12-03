@@ -770,6 +770,24 @@ describe("rooms", () => {
       assert.deepEqual(spec?.providerSettings, { excluded: ["/home/me/.agent/**"] });
     }
   });
+
+  it("hands each session its own tool token in the variable its room reads it from, and no variable to a session without tools", async () => {
+    const room = { sessionDefaults: () => ({ env: { ROOM_OF: "fake" }, mcpTokenEnv: "ROOM_TOKEN" }) };
+    const w = await world({}, { ...TOOLS, ...room });
+    const tokenOf = (row: { hostSessionId: string }) => {
+      const spec = w.host.specOf(row.hostSessionId as never);
+      const header = (spec?.mcpServers?.tropero as { headers?: Record<string, string> } | undefined)?.headers?.Authorization ?? "";
+      assert.match(header, /^Bearer \S{20,}$/);
+      assert.deepEqual(spec?.env, { ROOM_OF: "fake", ROOM_TOKEN: header.slice("Bearer ".length) });
+      return header;
+    };
+    const first = tokenOf(await w.delegate("scout", "In a room", busy("X", 20)));
+    const second = tokenOf(await w.orchestrator.openSeat({ role: "lead", provider: "fake/model", cwd: "/tmp" }));
+    assert.notEqual(first, second);
+
+    const bare = await world({}, room);
+    assert.deepEqual(bare.host.specOf((await bare.delegate("scout", "No tools", busy("X", 20))).hostSessionId)?.env, { ROOM_OF: "fake" });
+  });
 });
 
 describe("reporting a result", () => {

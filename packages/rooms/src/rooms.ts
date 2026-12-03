@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, symlinkSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { TroperoError } from "@tropero/core";
@@ -15,6 +15,9 @@ export type RoomProvider = (typeof ROOM_PROVIDERS)[number];
  */
 export type RoomLogin = "room" | "shared" | "missing";
 
+/** Biến môi trường mà mục `tropero` trong `mcp.json` của room Pi đọc token của phiên từ đó (D109). */
+export const MCP_TOKEN_ENV = "TROPERO_MCP_TOKEN";
+
 export interface Room {
   provider: RoomProvider;
   /** Thư mục cấu hình của agent, ví dụ `~/.tropero/rooms/claude`. */
@@ -23,6 +26,8 @@ export interface Room {
   env: Record<string, string>;
   /** Cấu hình gốc của provider áp cho mọi phiên trong room (`SessionSpec.providerSettings`). */
   settings?: Record<string, unknown>;
+  /** Room đọc token MCP của từng phiên từ biến môi trường này; không có: token chỉ đi theo cấu hình phiên của host. */
+  mcpTokenEnv?: string;
   login: RoomLogin;
   /** Điều người dùng nên biết về room này. */
   notes: string[];
@@ -32,6 +37,8 @@ export interface RoomsOptions {
   /** Thư mục dữ liệu của tropero; room nằm ở `<home>/rooms/<provider>`. */
   home: string;
   env?: NodeJS.ProcessEnv;
+  /** Server MCP của tropero. Có thì room Pi khai nó trong `mcp.json` để model thấy tool mà không phải tìm (D109). */
+  mcp?: { name: string; url: string };
   /** Thư mục nhà của người dùng; kiểm thử thay bằng thư mục tạm. */
   userHome?: string;
   /** Hỏi `claude auth status` trong room. Kiểm thử thay bằng hàm giả. */
@@ -78,8 +85,9 @@ const isSymlink = (file: string): boolean => {
  * và bộ nhớ của người dùng không vào room; thứ duy nhất có thể mượn từ máy là đăng nhập.
  *
  * Người dùng được sửa mọi thứ trong room (ví dụ thêm `CLAUDE.md` áp cho mọi agent của tropero);
- * lớp này chỉ tạo thư mục và liên kết đăng nhập, không ghi đè gì. Thứ duy nhất tropero tự ghi vào room
- * là các playbook `skills/tropero-*`, do daemon ghi lại ở mỗi lần khởi động.
+ * lớp này chỉ tạo thư mục và liên kết đăng nhập, không ghi đè gì. Thứ tropero tự ghi vào room chỉ có:
+ * các playbook `skills/tropero-*`, do daemon ghi lại ở mỗi lần khởi động, và mục của chính nó trong
+ * `mcp.json` của room Pi (D109).
  */
 export class Rooms {
   private readonly options: RoomsOptions;
@@ -107,10 +115,10 @@ export class Rooms {
   }
 
   /** Phần của room gắn vào một phiên sắp tạo; `null` nếu provider không có room. */
-  async launchFor(provider: string): Promise<{ env: Record<string, string>; providerSettings?: Record<string, unknown> } | null> {
+  async launchFor(provider: string): Promise<{ env: Record<string, string>; providerSettings?: Record<string, unknown>; mcpTokenEnv?: string } | null> {
     const room = await this.prepare(provider);
     if (!room) return null;
-    return { env: room.env, ...(room.settings ? { providerSettings: room.settings } : {}) };
+    return { env: room.env, ...(room.settings ? { providerSettings: room.settings } : {}), ...(room.mcpTokenEnv ? { mcpTokenEnv: room.mcpTokenEnv } : {}) };
   }
 
   /**
@@ -173,7 +181,45 @@ export class Rooms {
     const login: RoomLogin = !existsSync(auth) ? "missing" : isSymlink(auth) ? "shared" : "room";
     if (login === "shared") notes.push(`Uses the Pi credentials in ${source}. Run "tropero room login pi <provider>" to give the room its own.`);
     if (login === "missing") notes.push('No saved Pi credentials. Run "tropero room login pi <provider>", or provide the provider\'s API key in the environment of the agent host.');
-    return { provider: "pi", dir, env: { PI_CODING_AGENT_DIR: dir }, login, notes };
+    const declared = this.options.mcp ? declareMcp(dir, this.options.mcp, notes) : false;
+    return { provider: "pi", dir, env: { PI_CODING_AGENT_DIR: dir }, login, notes, ...(declared ? { mcpTokenEnv: MCP_TOKEN_ENV } : {}) };
+  }
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * Ghi mục của tropero vào `mcp.json` của room Pi, giữ nguyên mọi thứ khác trong file.
+ * Pi mặc định không khai tool MCP cho model (`codemode`); mục có `exposure: "direct"` trong file thắng bản
+ * host đăng ký cho phiên, và token của phiên được đọc từ môi trường (đo trên Pi 1.7.0 và Paseo 0.18.2).
+ * Trả `false` khi file đang có không đọc được: không ghi đè thứ người đã sửa.
+ */
+function declareMcp(dir: string, mcp: { name: string; url: string }, notes: string[]): boolean {
+  const file = path.join(dir, "mcp.json");
+  let config: Record<string, unknown> = {};
+  let before: string | null = null;
+  if (existsSync(file)) {
+    try {
+      before = readFileSync(file, "utf8");
+      const parsed: unknown = JSON.parse(before);
+      if (!isRecord(parsed)) throw new Error("it is not a JSON object");
+      config = parsed;
+    } catch (error) {
+      notes.push(`Could not read ${file} (${error instanceof Error ? error.message : String(error)}), so it was left as it is: Pi agents reach tropero's tools through code mode only. Fix or remove the file.`);
+      return false;
+    }
+  }
+  const entry = { url: mcp.url, headers: { Authorization: `Bearer \${${MCP_TOKEN_ENV}}` }, exposure: "direct" };
+  const after = `${JSON.stringify({ ...config, mcpServers: { ...(isRecord(config.mcpServers) ? config.mcpServers : {}), [mcp.name]: entry } }, null, 2)}\n`;
+  if (after === before) return true;
+  try {
+    // Ghi qua file tạm: một phiên Pi đang khởi động không đọc phải nửa file.
+    writeFileSync(`${file}.tmp`, after, { mode: 0o600 });
+    renameSync(`${file}.tmp`, file);
+    return true;
+  } catch (error) {
+    notes.push(`Could not write ${file} (${error instanceof Error ? error.message : String(error)}): Pi agents reach tropero's tools through code mode only.`);
+    return false;
   }
 }
 

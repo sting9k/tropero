@@ -55,7 +55,7 @@ export interface SessionSpec {
   thinking?: string;
   /** Chỉ cho phép các nhóm tool này. Bỏ trống: mọi nhóm. Provider không hỗ trợ thì tạo phiên bị từ chối. */
   capabilities?: AgentCapability[];
-  /** Biến môi trường của tiến trình agent. Host lưu lại dạng văn bản thường: không đặt bí mật vào đây. */
+  /** Biến môi trường của tiến trình agent. Host lưu lại dạng văn bản thường: không đặt bí mật vào đây. Ngoại lệ duy nhất là token MCP của chính phiên (D109), thứ host vốn đã lưu như vậy trong `mcpServers`. */
   env?: Record<string, string>;
   /**
    * Cấu hình gốc của provider áp cho riêng phiên này, ví dụ Claude: `{ claudeMdExcludes: ["/home/me/.claude/**"] }`.

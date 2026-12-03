@@ -412,6 +412,8 @@ export interface OrchestratorOptions {
 export interface SessionDefaults {
   env?: Record<string, string>;
   providerSettings?: Record<string, unknown>;
+  /** Cấu hình của provider này đọc token MCP của phiên từ biến môi trường mang tên này (D109). */
+  mcpTokenEnv?: string;
 }
 
 export type AgentState = "working" | "waiting" | "blocked" | "settling" | "lost" | "unknown";

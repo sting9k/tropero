@@ -6,7 +6,9 @@ import { describe, it } from "node:test";
 import { isTroperoError } from "@tropero/core";
 import { Rooms, loginCommand, roomDir } from "@tropero/rooms";
 
-function setup(options: { piAuth?: boolean; claude?: (env: Record<string, string>) => boolean | null } = {}) {
+const MCP = { name: "tropero", url: "http://127.0.0.1:6810/mcp" };
+
+function setup(options: { piAuth?: boolean; claude?: (env: Record<string, string>) => boolean | null; mcp?: typeof MCP } = {}) {
   const root = mkdtempSync(path.join(os.tmpdir(), "tropero-rooms-"));
   const home = path.join(root, "tropero");
   const userHome = path.join(root, "user");
@@ -17,7 +19,7 @@ function setup(options: { piAuth?: boolean; claude?: (env: Record<string, string
     writeFileSync(path.join(piDir, "models.json"), '{"providers":{}}');
     writeFileSync(path.join(piDir, "settings.json"), '{"packages":["npm:some-extension"]}');
   }
-  const rooms = new Rooms({ home, userHome, env: {}, claudeLoggedIn: options.claude ?? (() => true) });
+  const rooms = new Rooms({ home, userHome, env: {}, claudeLoggedIn: options.claude ?? (() => true), ...(options.mcp ? { mcp: options.mcp } : {}) });
   return { home, userHome, piDir, rooms };
 }
 
@@ -90,6 +92,47 @@ describe("rooms", () => {
     assert.equal(readlinkSync(path.join(dir, "auth.json")), path.join(piDir, "auth.json"));
     assert.equal(readlinkSync(path.join(dir, "models.json")), path.join(piDir, "models.json"));
     assert.ok(!existsSync(path.join(dir, "settings.json")), "the user's settings and extensions must stay out of the room");
+    assert.ok(!existsSync(path.join(dir, "mcp.json")), "with no tropero server to declare, the room has no MCP configuration");
+    assert.equal(room?.mcpTokenEnv, undefined);
+  });
+
+  it("Pi: declares tropero's server in the room's mcp.json so that the model sees its tools, with the session's token read from the environment, and keeps what the user put in that file", async () => {
+    const { rooms, home } = setup({ mcp: MCP });
+    const dir = roomDir(home, "pi");
+    mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, "mcp.json");
+    writeFileSync(file, JSON.stringify({ autoEnableCodemode: false, mcpServers: { docs: { url: "https://docs.example/mcp" }, tropero: { url: "http://127.0.0.1:1/mcp" } } }));
+
+    const room = await rooms.prepare("pi");
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), {
+      autoEnableCodemode: false,
+      mcpServers: {
+        docs: { url: "https://docs.example/mcp" },
+        tropero: { url: "http://127.0.0.1:6810/mcp", headers: { Authorization: "Bearer ${TROPERO_MCP_TOKEN}" }, exposure: "direct" },
+      },
+    });
+    assert.equal(room?.mcpTokenEnv, "TROPERO_MCP_TOKEN");
+    assert.deepEqual(await rooms.launchFor("pi/zai/some-model"), { env: { PI_CODING_AGENT_DIR: dir }, mcpTokenEnv: "TROPERO_MCP_TOKEN" });
+    assert.deepEqual(room?.notes.filter((note) => note.includes("mcp.json")), []);
+    // Claude Code nhận tool qua cấu hình phiên của host: room của nó không đọc biến nào.
+    assert.equal((await rooms.prepare("claude"))?.mcpTokenEnv, undefined);
+    assert.equal((await rooms.launchFor("claude/some-model"))?.mcpTokenEnv, undefined);
+  });
+
+  it("Pi: leaves an mcp.json it cannot read as it is, says what that costs, and hands no token through the environment", async () => {
+    for (const broken of ["{ not json", "[]"]) {
+      const { rooms, home } = setup({ mcp: MCP });
+      const dir = roomDir(home, "pi");
+      mkdirSync(dir, { recursive: true });
+      const file = path.join(dir, "mcp.json");
+      writeFileSync(file, broken);
+      const room = await rooms.prepare("pi");
+      assert.equal(readFileSync(file, "utf8"), broken);
+      assert.equal(room?.mcpTokenEnv, undefined);
+      assert.deepEqual(Object.keys((await rooms.launchFor("pi")) ?? {}), ["env"]);
+      const note = room?.notes.find((line) => line.includes("mcp.json")) ?? "";
+      assert.match(note, new RegExp(`^Could not read ${file.replace(/[.]/g, "\\.")} \\(.+\\), so it was left as it is: Pi agents reach tropero's tools through code mode only\\. Fix or remove the file\\.$`));
+    }
   });
 
   it("Pi: keeps credentials the room already has", async () => {

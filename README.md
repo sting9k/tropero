@@ -395,6 +395,8 @@ Your `CLAUDE.md`, rules, hooks, skills, plugins, extensions, MCP servers and mem
 
 tropero keeps its own playbooks in each room, as skills named `tropero-...` under the room's `skills` directory: short guides a Lead loads when it needs one, for example before splitting work between agents that edit at the same time. The daemon writes them again at every start, so change a copy under another name if you want your own version. Your other skills in the room are left alone.
 
+In the Pi room tropero also keeps one entry of its own, named `tropero`, in `mcp.json`. Pi does not show a model the tools of an MCP server unless the server is configured with `"exposure": "direct"`; without that a Pi agent has to search for tropero's tools from a script, and never reads their descriptions. The entry is written again whenever a Pi agent starts; other servers you add to that file are kept. Each Pi session reads its own token from the environment variable `TROPERO_MCP_TOKEN`, which tropero sets for it.
+
 The one thing a room may borrow from your machine is the login:
 
 - A room with its own login uses it. Create one with the agent's own login command, run inside the room:
@@ -418,7 +420,7 @@ tropero runs agents with full permissions and puts no fence around them. If you 
 
 Both together keep an agent's writes inside its working directory. Neither can narrow an agent to its lane inside that directory, and Pi has no equivalent.
 
-`tropero serve --no-rooms` turns rooms off: agents then run with your own configuration.
+`tropero serve --no-rooms` turns rooms off: agents then run with your own configuration. tropero then writes nothing into it, so Pi agents reach tropero's tools the slower way, by searching from a script.
 
 ### Running for a long time
 

@@ -63,6 +63,27 @@ describe("delegation on a real Paseo daemon", { skip, timeout: 900_000 }, () => 
     console.log(`[measure] report reminders needed for ${tasks.length} tasks: ${final.counters.nudges}`);
   });
 
+  const piProvider = providers.find((provider) => family(provider) === "pi");
+
+  // D109: Pi mặc định không khai tool MCP cho model; room của Pi khai server của tropero với `exposure: "direct"`.
+  it("a Pi agent has tropero's tools declared to it: it reports its result by calling the tool itself, not through a code-mode script", { skip: piProvider ? false : "needs a Pi provider" }, async () => {
+    const word = `DIRECT-${nonce()}`;
+    const lead = await openLead(delegateInstruction([{ agent: workerFor(piProvider as string), title: "Report directly", task: echoTask(8, word) }]));
+    const agent = await until(async () => (await status()).sessions.find((session) => session.role === "agent" && family(session.provider) === "pi"), "the Pi agent exists", 180_000);
+    // Phiên bị dọn sau khi kết quả tới: giữ lần đọc transcript cuối cùng còn đọc được.
+    let tools: string[] = [];
+    const read = async () => {
+      const entries = await host.readTranscript(asHostSessionId(agent.hostSessionId), { limit: 200 }).catch(() => null);
+      if (entries && entries.length > 0) tools = entries.filter((entry) => entry.role === "tool").map((entry) => entry.text);
+    };
+    await until(async () => (await read(), (await delivered(lead, word)) >= 1), `the result ${word} reaches the lead`, 300_000);
+    await read();
+    assert.ok(tools.some((name) => name.endsWith("report_result")), `the agent called report_result (tools it called: ${tools.join(", ")})`);
+    assert.ok(!tools.includes("codemode"), `the agent reached tropero's tools without a code-mode script (tools it called: ${tools.join(", ")})`);
+    console.log(`[measure] pi direct exposure: tools the agent called: ${tools.join(", ")}`);
+    await host.waitForTurn(lead, 120_000);
+  });
+
   it("delivers a result once when tropero is killed after the agent finishes but before delivery", async () => {
     const word = `SURVIVED-${nonce()}`;
     const lead = await openLead(delegateInstruction([{ agent: workerFor(providers[0] as string), title: "Outlive tropero", task: echoTask(15, word) }]));

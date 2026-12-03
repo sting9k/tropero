@@ -3241,9 +3241,11 @@ export class Orchestrator implements ToolSurface {
   /** Thêm vào một cấu hình phiên phần chung của mọi phiên tropero tạo: mặc định của room, và tool của tropero khi phiên có `token`. */
   private async withDefaults<Spec extends Parameters<typeof createTrackedSession>[1]>(spec: Spec, token: string | null): Promise<Spec> {
     const defaults = (await this.options.sessionDefaults?.(spec.provider)) ?? null;
+    // Có token nghĩa là phiên có tool (`hasTools`): room nào đọc token từ môi trường thì nhận nó ở đây (D109).
+    const env = { ...defaults?.env, ...spec.env, ...(token && defaults?.mcpTokenEnv ? { [defaults.mcpTokenEnv]: token } : {}) };
     return {
       ...spec,
-      ...(defaults?.env ? { env: { ...defaults.env, ...spec.env } } : {}),
+      ...(Object.keys(env).length > 0 ? { env } : {}),
       ...(defaults?.providerSettings ? { providerSettings: defaults.providerSettings } : {}),
       ...(token && this.options.mcpUrl ? { mcpServers: { [MCP_SERVER_NAME]: { type: "http", url: this.options.mcpUrl, headers: { Authorization: `Bearer ${token}` } } } } : {}),
     };

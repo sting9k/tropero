@@ -10,7 +10,7 @@ import { MIN_GIT, gitVersion } from "@tropero/git";
 import type { HostAdapter } from "@tropero/host";
 import { Ledger, SEAT_ROLES, type LeadMode, type SeatRole } from "@tropero/ledger";
 import { createMcpHandler } from "@tropero/mcp";
-import { Orchestrator, type DayBudgetView, type InboxItem, type OrchestratorOptions, type ProjectWorkView, type TreeView, type WorkOptions } from "@tropero/orchestrator";
+import { MCP_SERVER_NAME, Orchestrator, type DayBudgetView, type InboxItem, type OrchestratorOptions, type ProjectWorkView, type TreeView, type WorkOptions } from "@tropero/orchestrator";
 import { Rooms } from "@tropero/rooms";
 import { Runtime } from "@tropero/runtime";
 
@@ -177,7 +177,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     }
     ledger.setConfig("daemon.port", String(port));
 
-    const rooms = options.rooms === false ? null : (options.rooms ?? new Rooms({ home: options.home }));
+    const mcpUrl = `http://127.0.0.1:${port}/mcp`;
+    const rooms = options.rooms === false ? null : (options.rooms ?? new Rooms({ home: options.home, mcp: { name: MCP_SERVER_NAME, url: mcpUrl } }));
     if (!rooms) log("rooms are off: agents run with this machine's own agent configuration");
     for (const room of (await rooms?.all()) ?? []) {
       // Playbook (D37) là skill của tropero trong room: ghi lại ở mỗi lần khởi động, để bản đi kèm mã luôn là bản agent nạp.
@@ -199,7 +200,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       ledger,
       outbox: runtime.outbox,
       rosterFor: (cwd) => loadRoster(resolveRosterDirs({ cwd, home: options.home }).dirs),
-      mcpUrl: `http://127.0.0.1:${port}/mcp`,
+      mcpUrl,
       ...(rooms ? { sessionDefaults: (provider: string) => rooms.launchFor(provider) } : {}),
       onError,
       onNeedsHuman: (item) => needsHuman(item),
