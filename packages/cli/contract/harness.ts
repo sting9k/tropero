@@ -50,6 +50,10 @@ export const ACCEPTANCE = `acceptance: ${JSON.stringify(CRITERIA)}`;
 export const PASSIVE_LEAD =
   "Reply with exactly READY and nothing else. The rest of this message is for you alone, the session I am typing to; it is not for any agent that works for you, and such an agent does its task and reports as usual. Later, whenever a message starting with [tropero] arrives, call no tool and reply with exactly NOTED and nothing else: the user deals with whatever those messages ask for.";
 
+/** Ghế giám sát không tự làm gì: nó chỉ xác nhận tin của tropero, và làm đúng việc bài kiểm thử nhắn cho nó. */
+export const PASSIVE_SEAT =
+  "Reply with exactly READY and nothing else. Later, whenever a message starting with [tropero] arrives, call no tool and reply with exactly NOTED and nothing else: the user deals with whatever those messages ask for.";
+
 /** Câu dặn Lead thật xác nhận tin của tropero. Lời này cũng tới agent của nó (D24), nên nói rõ là chỉ dành cho Lead. */
 export const NOTED_LATER =
   "This last part is for you alone, not for any agent that works for you: later, whenever a message starting with [tropero] arrives, reply with exactly NOTED and nothing else.";
@@ -193,9 +197,25 @@ export function createHarness(name: string, env: Record<string, string> = {}, se
       return blocks[count - 1] as string;
     },
 
-    async openLead(prompt: string, options: { provider?: string; mode?: string } = {}): Promise<{ id: HostSessionId; handle: string }> {
-      const lead = await controlRequest<{ hostSessionId: string; handle: string }>(home, "POST", "seat", { role: "lead", provider: providers[0], cwd: repoPath, prompt, ...options });
-      return { id: h.track(lead.hostSessionId), handle: lead.handle };
+    openLead: (prompt: string, options: { provider?: string; mode?: string; cwd?: string } = {}) => h.openSeat("lead", prompt, options),
+
+    /** Mở một ghế như `tropero lead`, `tropero manager`, `tropero chief`. Không có `prompt` thì ghế chỉ nhận prompt hệ thống của vai nó. */
+    async openSeat(role: "lead" | "manager" | "chief", prompt: string | null, options: { provider?: string; mode?: string; cwd?: string } = {}): Promise<{ id: HostSessionId; handle: string }> {
+      const seat = await controlRequest<{ hostSessionId: string; handle: string }>(home, "POST", "seat", { role, provider: providers[0], cwd: repoPath, ...(prompt ? { prompt } : {}), ...options });
+      return { id: h.track(seat.hostSessionId), handle: seat.handle };
+    },
+
+    /** Thêm một repo Git trống cạnh repo thử: một dự án khác. */
+    newProject(label: string): string {
+      const dir = path.join(path.dirname(repoPath), label);
+      git(path.dirname(repoPath), ["init", "-q", "-b", "main", dir]);
+      writeFileSync(path.join(dir, "README.md"), `# ${label}\n`);
+      return dir;
+    },
+
+    /** Các thư của `from` trong những tin mà một ghế đã thật sự đọc, cũ trước: phần thân của từng khối. */
+    async mailFrom(seat: HostSessionId, from: string): Promise<string[]> {
+      return (await h.inbox(seat)).flatMap((entry) => [...entry.text.matchAll(new RegExp(`<seat-message from="${from}" role="[^"]+" relation="[^"]+" sent="[^"]+">\\n([\\s\\S]*?)\\n</seat-message>`, "g"))].map((match) => match[1] as string));
     },
 
     /** Ghi nhận một phiên gốc để dọn khi bộ kiểm kết thúc. */
@@ -206,7 +226,7 @@ export function createHarness(name: string, env: Record<string, string> = {}, se
     },
 
     /** Mở một Lead chỉ biết xác nhận tin, và chờ nó sẵn sàng. */
-    async openPassiveLead(options: { provider?: string; mode?: string } = {}): Promise<{ id: HostSessionId; handle: string }> {
+    async openPassiveLead(options: { provider?: string; mode?: string; cwd?: string } = {}): Promise<{ id: HostSessionId; handle: string }> {
       const lead = await h.openLead(PASSIVE_LEAD, options);
       const first = await h.host.waitForTurn(lead.id, 180_000);
       assert.match(first.lastMessage ?? "", /READY/, `the lead is ready (status ${first.status})`);
