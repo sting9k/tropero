@@ -510,4 +510,136 @@ export const MIGRATIONS: readonly string[] = [
   -- Số lần gửi đã có lúc người nhận sống lại hoặc đổi phiên host: trần và ân hạn tính trên attempts - attempts_base.
   ALTER TABLE outbox ADD COLUMN attempts_base INTEGER NOT NULL DEFAULT 0;
   `,
+  // 17: worktree, phân công, lần nộp và cổng, hàng chờ duyệt, báo cáo lên Manager (D69–D76).
+  `
+  -- Một worktree do tropero tạo (D71): của một phân công, hoặc của một agent làm việc cách ly (D78). Tên và nhánh không bao giờ dùng lại.
+  -- target: ref mà việc trên nhánh phải nằm trong đó thì gỡ mới không mất gì; NULL: không có nơi nào như thế.
+  -- state: preparing (dòng ghi trước khi chạm Git), ready, removed (thư mục đã gỡ; kept_ref giữ commit chưa tích hợp), kept (người không cho gỡ).
+  CREATE TABLE worktrees (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    project    TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    path       TEXT NOT NULL UNIQUE,
+    branch     TEXT NOT NULL,
+    base       TEXT NOT NULL,
+    target     TEXT,
+    session_id TEXT UNIQUE REFERENCES sessions(id),
+    state      TEXT NOT NULL CHECK (state IN ('preparing', 'ready', 'removed', 'kept')),
+    kept_ref   TEXT,
+    note       TEXT,
+    created_at INTEGER NOT NULL,
+    removed_at INTEGER,
+    UNIQUE (project, name)
+  ) STRICT;
+  CREATE INDEX worktrees_standing ON worktrees(project) WHERE state IN ('preparing', 'ready');
+
+  -- Một phân công (D69): việc một Manager giao cho một Lead làm trong worktree riêng. Phân công thuộc về dự án, không thuộc về
+  -- phiên Manager đã giao: Manager đổi người hay nghỉ thì nó ở lại. handle: tên của Lead, cấp lúc giao, trước khi phiên của nó mở.
+  -- state: preparing (worktree đang được dựng), open, ending (ghế Lead đã đóng, worktree chờ người duyệt việc gỡ), ended, failed (không dựng được).
+  CREATE TABLE assignments (
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    project              TEXT NOT NULL,
+    worktree_id          INTEGER NOT NULL UNIQUE REFERENCES worktrees(id),
+    handle               TEXT NOT NULL UNIQUE,
+    lead_id              TEXT UNIQUE REFERENCES sessions(id),
+    delegated_by         TEXT NOT NULL REFERENCES sessions(id),
+    delegated_generation INTEGER NOT NULL,
+    provider             TEXT NOT NULL,
+    mode                 TEXT NOT NULL,
+    cwd                  TEXT NOT NULL,
+    title                TEXT NOT NULL,
+    body                 TEXT NOT NULL,
+    brief                TEXT NOT NULL,
+    intent_id            INTEGER REFERENCES intents(id),
+    state                TEXT NOT NULL CHECK (state IN ('preparing', 'open', 'ending', 'ended', 'failed')),
+    note                 TEXT,
+    returns              INTEGER NOT NULL DEFAULT 0,
+    created_at           INTEGER NOT NULL,
+    opened_at            INTEGER,
+    ended_at             INTEGER,
+    expired_at           INTEGER
+  ) STRICT;
+  CREATE INDEX assignments_standing ON assignments(project) WHERE state IN ('preparing', 'open', 'ending');
+  CREATE INDEX assignments_unexpired ON assignments(ended_at) WHERE expired_at IS NULL AND ended_at IS NOT NULL;
+  CREATE INDEX assignments_by_intent ON assignments(intent_id) WHERE expired_at IS NULL;
+
+  -- Một lần nộp (D75): đầu nhánh H mà Lead nộp, ứng viên C dựng trên nhánh đích ở T, và nó đang ở đâu trong hàng đợi của dự án.
+  -- state: queued, checking (đang dựng ứng viên và chạy cổng), waiting (cổng đạt, chờ quyết), returned (trả về Lead, reason nói vì sao),
+  -- integrating (đã có quyết định, ref chưa ghi xong), integrated, withdrawn (Lead nộp bản mới hơn, hoặc phân công kết thúc).
+  CREATE TABLE submissions (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    assignment_id INTEGER NOT NULL REFERENCES assignments(id),
+    head          TEXT NOT NULL,
+    target_at     TEXT,
+    candidate     TEXT,
+    claims        TEXT NOT NULL,
+    state         TEXT NOT NULL CHECK (state IN ('queued', 'checking', 'waiting', 'returned', 'integrating', 'integrated', 'withdrawn')),
+    reason        TEXT,
+    detail        TEXT,
+    decided_by    TEXT,
+    integrated_as TEXT,
+    created_at    INTEGER NOT NULL,
+    checked_at    INTEGER,
+    decided_at    INTEGER,
+    settled_at    INTEGER
+  ) STRICT;
+  CREATE INDEX submissions_by_assignment ON submissions(assignment_id, id);
+  CREATE INDEX submissions_in_queue ON submissions(id) WHERE state IN ('queued', 'checking', 'waiting', 'integrating');
+
+  -- Một lần chạy một cổng trên một commit (D74), mỗi lần thử một dòng; dòng của lần thử cuối mang kết luận của cổng.
+  -- Chạy cho một lần nộp, hoặc cho nhánh của một agent ứng viên (D79).
+  CREATE TABLE gate_runs (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    project       TEXT NOT NULL,
+    submission_id INTEGER REFERENCES submissions(id),
+    request_id    TEXT REFERENCES requests(id),
+    gate          TEXT NOT NULL,
+    gate_hash     TEXT NOT NULL,
+    required      INTEGER NOT NULL,
+    commit_sha    TEXT NOT NULL,
+    attempt       INTEGER NOT NULL,
+    exit_code     INTEGER,
+    verdict       TEXT NOT NULL CHECK (verdict IN ('pass', 'fail', 'timed_out', 'error', 'flaky')),
+    duration_ms   INTEGER NOT NULL,
+    excerpt       TEXT NOT NULL,
+    log_path      TEXT NOT NULL,
+    created_at    INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX gate_runs_by_submission ON gate_runs(submission_id) WHERE submission_id IS NOT NULL;
+  CREATE INDEX gate_runs_by_request ON gate_runs(request_id) WHERE request_id IS NOT NULL;
+  CREATE INDEX gate_runs_by_commit ON gate_runs(project, commit_sha);
+
+  -- Một mục chờ người duyệt (D73). kind do mã kiểm, để các G sau thêm loại mà không dựng lại bảng. subject: thứ được quyết,
+  -- ví dụ worktree:12 hay submission:7. body: nội dung để người đọc, do tropero dựng từ sự thật. confirm: chữ người phải gõ lại
+  -- khi duyệt một việc làm mất dữ liệu. Không tool nào của agent quyết được một mục.
+  CREATE TABLE approvals (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind        TEXT NOT NULL,
+    project     TEXT,
+    subject     TEXT NOT NULL,
+    asked_by    TEXT REFERENCES sessions(id),
+    body        TEXT NOT NULL,
+    confirm     TEXT,
+    state       TEXT NOT NULL CHECK (state IN ('open', 'approved', 'denied', 'canceled')),
+    decided_by  TEXT,
+    note        TEXT,
+    created_at  INTEGER NOT NULL,
+    told_at     INTEGER,
+    decided_at  INTEGER
+  ) STRICT;
+  CREATE UNIQUE INDEX approvals_open ON approvals(kind, subject) WHERE state = 'open';
+
+  -- Một việc cần Manager quyết về một phân công (D76). Người nhận không lưu: đó là Manager của dự án lúc giao tin,
+  -- nên báo cáo nằm chờ khi dự án chưa có Manager. Nội dung được dựng từ sổ cái lúc giao tin; detail giữ dữ kiện riêng của sự kiện.
+  CREATE TABLE work_reports (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    assignment_id INTEGER NOT NULL REFERENCES assignments(id),
+    event         TEXT NOT NULL,
+    detail        TEXT,
+    message_id    TEXT REFERENCES outbox(id),
+    created_at    INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX work_reports_undelivered ON work_reports(assignment_id) WHERE message_id IS NULL;
+  CREATE INDEX work_reports_by_message ON work_reports(message_id) WHERE message_id IS NOT NULL;
+  `,
 ];

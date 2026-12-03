@@ -18,6 +18,7 @@ import {
   type SessionId,
 } from "@tropero/core";
 import { MIGRATIONS } from "./schema.ts";
+import { WorkStore } from "./work.ts";
 
 export type SessionRole = "agent" | "lead" | "manager" | "chief";
 /** Vai của một ghế điều phối (D56): mọi vai trừ agent. */
@@ -330,6 +331,9 @@ export interface LedgerCounts {
   notices: number;
   mail: number;
   intents: number;
+  assignments: number;
+  worktrees: number;
+  approvals: number;
   outbox: number;
   operations: number;
   tokens: number;
@@ -360,6 +364,8 @@ export interface ExpireReport {
   tasks: number;
   mail: number;
   intents: number;
+  /** Phân công đã kết thúc: mục tiêu như Manager viết. */
+  assignments: number;
   /** Lượt này đã chạm trần mỗi lượt: còn mục đủ điều kiện, nên gọi lại sớm. */
   more: boolean;
 }
@@ -578,10 +584,20 @@ export class Ledger {
   private depth = 0;
   /** Câu lệnh đã biên dịch, theo chuỗi SQL. Tập câu lệnh là hữu hạn; trần chỉ để phòng. */
   private readonly statements = new Map<string, StatementSync>();
+  /** Worktree, phân công, mục chờ duyệt và báo cáo lên Manager (G9). */
+  readonly work: WorkStore;
 
   private constructor(db: DatabaseSync, clock: Clock) {
     this.db = db;
     this.clock = clock;
+    this.work = new WorkStore({
+      run: (sql, ...params) => this.run(sql, ...params),
+      insert: (sql, ...params) => Number(this.statement(sql).run(...params).lastInsertRowid),
+      get: (sql, ...params) => this.get(sql, ...params),
+      all: (sql, ...params) => this.all(sql, ...params),
+      transaction: (fn) => this.transaction(fn),
+      now: () => this.clock.now(),
+    });
   }
 
   /** Mở và nâng cấp sổ cái. Dùng `:memory:` cho kiểm thử. */
@@ -901,6 +917,8 @@ export class Ledger {
   failMessage(id: MessageId, error: string): void {
     this.transaction(() => {
       if (this.run("UPDATE outbox SET state = 'failed', last_error = ? WHERE id = ? AND state IN ('pending', 'sent')", error, id) !== 1) return;
+      // Báo cáo thuộc về dự án, không thuộc về ghế Manager đã được gửi (D76): ghế đó đóng rồi thì nó chờ Manager kế tiếp.
+      this.run("UPDATE work_reports SET message_id = NULL WHERE message_id = ?", id);
       if (!this.get("SELECT 1 FROM outbox o JOIN sessions s ON s.id = o.recipient_id WHERE o.id = ? AND s.closed_at IS NULL", id)) return;
       this.run("UPDATE results SET message_id = NULL WHERE message_id = ?", id);
       this.run("UPDATE notices SET message_id = NULL WHERE message_id = ?", id);
@@ -1181,11 +1199,14 @@ export class Ledger {
     return row ? toIntent(row) : null;
   }
 
-  /** Một phiên đọc được một ý định khi nó là phiên gốc đã nhận lời đó, hoặc từng được giao một việc phục vụ ý định đó. */
+  /**
+   * Một phiên đọc được một ý định khi nó là phiên gốc đã nhận lời đó, từng được giao một việc phục vụ ý định đó, hoặc là Lead
+   * của một phân công mang ý định đó (D70).
+   */
   canReadIntent(sessionId: SessionId, intentId: number): boolean {
     return (
       this.get(
-        "SELECT 1 AS ok FROM intents i WHERE i.id = ?1 AND (i.session_id = ?2 OR EXISTS (SELECT 1 FROM requests q WHERE q.intent_id = ?1 AND q.target_id = ?2))",
+        "SELECT 1 AS ok FROM intents i WHERE i.id = ?1 AND (i.session_id = ?2 OR EXISTS (SELECT 1 FROM requests q WHERE q.intent_id = ?1 AND q.target_id = ?2) OR EXISTS (SELECT 1 FROM assignments a WHERE a.intent_id = ?1 AND a.lead_id = ?2))",
         intentId,
         sessionId,
       ) !== undefined
@@ -1757,7 +1778,8 @@ export class Ledger {
    * - nhiệm vụ có kết quả, câu hỏi hay ghi chú chưa có biên nhận trong khi chủ của nó còn mở;
    * - nhiệm vụ có kết quả đang được một nhiệm vụ chưa hết hạn đính kèm hoặc gửi kèm báo cáo;
    * - thư chưa có biên nhận khi ghế nhận còn mở;
-   * - bản ghi lời mà một nhiệm vụ chưa hết hạn còn trỏ tới, và bản mới nhất của một phiên gốc còn mở.
+   * - bản ghi lời mà một nhiệm vụ hay một phân công chưa hết hạn còn trỏ tới, và bản mới nhất của một phiên gốc còn mở;
+   * - mọi nhiệm vụ trong cây của một phân công chưa kết thúc (D82): Manager quyết việc tích hợp trên chính những văn bản đó.
    * Mỗi lần gọi làm nhiều nhất `limit` mục mỗi loại, trong một giao dịch: một sổ cái tồn đọng lớn không chặn vòng điều phối.
    */
   expire(olderThanMs: number, limit = 500): ExpireReport {
@@ -1772,6 +1794,7 @@ export class Ledger {
           `AND NOT EXISTS (SELECT 1 FROM notices n JOIN sessions w ON w.id = n.owner_id WHERE n.request_id = q.id AND n.state IN ('open', 'posted') AND w.closed_at IS NULL AND ${waiting("n")}) ` +
           "AND NOT EXISTS (SELECT 1 FROM results r JOIN attachments a ON a.kind = 'result' AND a.target = r.id JOIN requests t ON t.id = a.request_id WHERE r.request_id = q.id AND t.expired_at IS NULL) " +
           "AND NOT EXISTS (SELECT 1 FROM results r JOIN handoffs h ON h.result_id = r.id JOIN requests t ON t.id = h.request_id WHERE r.request_id = q.id AND t.expired_at IS NULL) " +
+          "AND NOT EXISTS (SELECT 1 FROM sessions w JOIN assignments a ON a.lead_id = w.tree_id WHERE w.id = q.target_id AND a.ended_at IS NULL) " +
           "ORDER BY q.settled_at LIMIT ?2",
         before,
         limit,
@@ -1791,13 +1814,20 @@ export class Ledger {
       const intents = this.run(
         "UPDATE intents SET body = ?1, expired_at = ?2 WHERE id IN (SELECT i.id FROM intents i JOIN sessions s ON s.id = i.session_id " +
           "WHERE i.expired_at IS NULL AND i.created_at < ?3 AND NOT EXISTS (SELECT 1 FROM requests q WHERE q.intent_id = i.id AND q.expired_at IS NULL) " +
+          "AND NOT EXISTS (SELECT 1 FROM assignments a WHERE a.intent_id = i.id AND a.expired_at IS NULL) " +
           "AND (s.closed_at < ?3 OR i.id <> (SELECT MAX(id) FROM intents WHERE session_id = i.session_id)) ORDER BY i.created_at LIMIT ?4)",
         EXPIRED_INTENT,
         now,
         before,
         limit,
       );
-      return { tasks: tasks.length, mail, intents, more: tasks.length === limit || mail === limit || intents === limit };
+      const assignments = this.run(
+        "UPDATE assignments SET body = '', expired_at = ?1 WHERE id IN (SELECT id FROM assignments WHERE expired_at IS NULL AND ended_at IS NOT NULL AND ended_at < ?2 ORDER BY ended_at LIMIT ?3)",
+        now,
+        before,
+        limit,
+      );
+      return { tasks: tasks.length, mail, intents, assignments, more: tasks.length === limit || mail === limit || intents === limit || assignments === limit };
     });
   }
 
@@ -1816,6 +1846,9 @@ export class Ledger {
       notices: count("SELECT COUNT(*) AS n FROM notices"),
       mail: count("SELECT COUNT(*) AS n FROM mail"),
       intents: count("SELECT COUNT(*) AS n FROM intents"),
+      assignments: count("SELECT COUNT(*) AS n FROM assignments"),
+      worktrees: count("SELECT COUNT(*) AS n FROM worktrees"),
+      approvals: count("SELECT COUNT(*) AS n FROM approvals"),
       outbox: count("SELECT COUNT(*) AS n FROM outbox"),
       operations: count("SELECT COUNT(*) AS n FROM operations"),
       tokens: count("SELECT COUNT(*) AS n FROM tokens"),
@@ -1850,6 +1883,15 @@ export class Ledger {
         "HAVING SUM(s.turns) <> COALESCE(MAX(t.turns), 0) OR SUM(s.tokens) <> COALESCE(MAX(t.tokens), 0) OR SUM(s.cache_tokens) <> COALESCE(MAX(t.cache_tokens), 0)",
     )) {
       problems.push(`the totals of tree ${String(row.id)} differ from the sum of its sessions`);
+    }
+    for (const row of this.all("SELECT a.handle FROM assignments a LEFT JOIN sessions s ON s.id = a.lead_id WHERE a.state = 'open' AND (s.id IS NULL OR s.closed_at IS NOT NULL OR s.kind <> 'managed')")) {
+      problems.push(`assignment ${String(row.handle)} is open but has no open managed Lead`);
+    }
+    for (const row of this.all("SELECT s.handle FROM sessions s LEFT JOIN assignments a ON a.lead_id = s.id WHERE s.kind = 'managed' AND s.closed_at IS NULL AND (a.id IS NULL OR a.state <> 'open')")) {
+      problems.push(`managed Lead ${String(row.handle)} is open without an open assignment`);
+    }
+    for (const row of this.all("SELECT a.handle FROM assignments a JOIN worktrees w ON w.id = a.worktree_id WHERE a.state = 'open' AND w.state <> 'ready'")) {
+      problems.push(`assignment ${String(row.handle)} is open but its worktree is not ready`);
     }
     return problems;
   }

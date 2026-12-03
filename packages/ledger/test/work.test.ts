@@ -1,0 +1,244 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import { asHostSessionId, asSessionId } from "@tropero/core";
+import { Ledger, MIGRATIONS, type NewSession, type SessionRow } from "@tropero/ledger";
+
+const PROJECT = "/repo/.git";
+const DAY = 24 * 60 * 60_000;
+const KEEP = 90 * DAY;
+
+/** Một sổ cái có một Manager, và cách ghi một phân công như `delegate_work` ghi nó. */
+function office() {
+  const time = { now: 1_000 };
+  const ledger = Ledger.open(":memory:", { clock: { now: () => time.now } });
+  let hosts = 0;
+  const session = (extra: Partial<NewSession>): SessionRow =>
+    ledger.insertSession({ host: "fake", hostSessionId: asHostSessionId(`h${++hosts}`), provider: "fake/model", role: "lead", cwd: "/repo", project: PROJECT, ...extra });
+  const manager = session({ role: "manager", handle: "manager-1" });
+  const said = ledger.recordIntent(manager.id, JSON.stringify({ messages: ["Make the login retry."], dropped: 0 }));
+  const work = ledger.work;
+  let leads = 1;
+  /** Một phân công ở `preparing`, với worktree của nó. */
+  const assign = (project = PROJECT) => {
+    const handle = `lead-${++leads}`;
+    const worktree = work.insertWorktree({ project, name: handle, path: `/home/worktrees/${handle}`, branch: `tropero/${handle}`, base: "abc", target: "refs/heads/main" });
+    return work.insertAssignment({
+      project,
+      worktreeId: worktree.id,
+      handle,
+      delegatedBy: manager.id,
+      delegatedGeneration: 1,
+      provider: "fake/model",
+      mode: "flexible",
+      cwd: worktree.path,
+      title: "Retry the login",
+      body: "The retry lives in src/auth.",
+      brief: { acceptance: ["It retries."], constraints: [], writes: null },
+      intentId: said.id,
+    });
+  };
+  /** Mở Lead của một phân công, như lúc worktree đã sẵn. */
+  const open = (assignment: ReturnType<typeof assign>) => {
+    const lead = session({ kind: "managed", handle: assignment.handle, cwd: assignment.cwd });
+    work.readyWorktree(assignment.worktreeId, lead.id);
+    assert.equal(work.openAssignment(assignment.id, lead.id), true);
+    return lead;
+  };
+  /** Xếp các báo cáo vào một tin gửi Manager. */
+  const carry = (ids: number[], to = manager) => {
+    const message = ledger.enqueueMessage({ recipientId: to.id, kind: "updates", body: "reports", behavior: "queue" });
+    work.assignReports(ids, message.id);
+    ledger.recordAttempt(message.id);
+    return message;
+  };
+  return { time, ledger, work, manager, said, session, assign, open, carry };
+}
+
+describe("a ledger from before delegated work", () => {
+  it("upgrades with its sessions untouched and takes a first assignment", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "tropero-ledger-"));
+    try {
+      const file = path.join(dir, "ledger.sqlite");
+      const old = new DatabaseSync(file);
+      for (const migration of MIGRATIONS.slice(0, 16)) old.exec(migration);
+      old.exec("PRAGMA user_version = 16");
+      old.exec(`
+        INSERT INTO sessions (id, host, host_session_id, provider, role, cwd, created_at, handle, tree_id, project) VALUES
+          ('ses_manager', 'fake', 'h1', 'fake/model', 'manager', '/repo', 1, 'manager-1', 'ses_manager', '/repo/.git');
+      `);
+      old.close();
+
+      const ledger = Ledger.open(file);
+      assert.equal(ledger.schemaVersion(), MIGRATIONS.length);
+      const manager = ledger.getSession(asSessionId("ses_manager"));
+      assert.deepEqual([manager?.handle, manager?.kind, manager?.project], ["manager-1", "ordinary", "/repo/.git"]);
+      const worktree = ledger.work.insertWorktree({ project: "/repo/.git", name: "lead-1", path: "/w/lead-1", branch: "tropero/lead-1", base: "abc", target: null });
+      const assignment = ledger.work.insertAssignment({
+        project: "/repo/.git",
+        worktreeId: worktree.id,
+        handle: "lead-1",
+        delegatedBy: asSessionId("ses_manager"),
+        delegatedGeneration: 1,
+        provider: "fake/model",
+        mode: "flexible",
+        cwd: "/w/lead-1",
+        title: "A piece",
+        body: "Do it.",
+        brief: { acceptance: ["Done."], constraints: [], writes: null },
+        intentId: null,
+      });
+      assert.deepEqual([assignment.state, ledger.work.standingAssignments("/repo/.git").map((row) => row.handle), ledger.counts().assignments], ["preparing", ["lead-1"], 1]);
+      assert.deepEqual(ledger.check(), []);
+      ledger.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("an assignment", () => {
+  it("takes a place in its project from the moment it is given until its worktree has left tropero's hands, and each step is taken once", () => {
+    const { ledger, work, assign, open } = office();
+    const one = assign();
+    const elsewhere = assign("/other/.git");
+    const standing = () => work.standingAssignments(PROJECT).map((row) => [row.handle, row.state]);
+    assert.deepEqual(standing(), [["lead-2", "preparing"]]);
+    assert.deepEqual(work.standingAssignments().map((row) => row.handle), ["lead-2", elsewhere.handle]);
+
+    const lead = open(one);
+    assert.equal(work.openAssignment(one.id, lead.id), false, "a second opening does nothing");
+    assert.deepEqual([work.assignmentOf(lead.id)?.handle, work.worktreeOf(lead.id)?.state, work.getAssignment(one.id)?.openedAt], ["lead-2", "ready", 1_000]);
+    assert.deepEqual(ledger.check(), []);
+
+    // Một bước chỉ đi được từ đúng trạng thái của nó: người đến sau nhận `false`.
+    assert.equal(work.moveAssignment(one.id, ["preparing"], "failed", "too late"), false);
+    ledger.transaction(() => {
+      ledger.closeSession(lead.id);
+      assert.equal(work.moveAssignment(one.id, ["open"], "ending"), true);
+    });
+    assert.deepEqual([standing(), work.getAssignment(one.id)?.endedAt], [[["lead-2", "ending"]], null]);
+    work.retireWorktree(one.worktreeId, "removed", { keptRef: "refs/tropero/kept/lead-2" });
+    assert.equal(work.moveAssignment(one.id, ["ending"], "ended", "commits kept at refs/tropero/kept/lead-2"), true);
+    assert.equal(work.moveAssignment(one.id, ["ending"], "ended", "again"), false);
+    const ended = work.getAssignment(one.id);
+    assert.deepEqual([standing(), ended?.state, ended?.note, ended?.endedAt, work.standingWorktrees(PROJECT)], [[], "ended", "commits kept at refs/tropero/kept/lead-2", 1_000, []]);
+
+    // Tên và nhánh của một worktree đã gỡ không được dùng lại.
+    assert.deepEqual([work.worktreeNameTaken(PROJECT, "lead-2"), work.worktreeNameTaken(PROJECT, "lead-9"), work.worktreeNameTaken("/other/.git", "lead-2")], [true, false, false]);
+    assert.throws(() => work.insertWorktree({ project: PROJECT, name: "lead-2", path: "/elsewhere", branch: "tropero/lead-2", base: "abc", target: null }), /UNIQUE/);
+    assert.deepEqual(ledger.check(), []);
+  });
+
+  it("that is open without an open Lead of its own, or a Lead of that kind without an open assignment, is reported by the consistency check", () => {
+    const { ledger, work, assign, open, session } = office();
+    const lead = open(assign());
+    ledger.closeSession(lead.id);
+    assert.deepEqual(ledger.check(), ["assignment lead-2 is open but has no open managed Lead"]);
+    work.moveAssignment(work.assignmentOf(lead.id)?.id as number, ["open"], "ending");
+    session({ kind: "managed", handle: "lead-7" });
+    assert.deepEqual(ledger.check(), ["managed Lead lead-7 is open without an open assignment"]);
+  });
+});
+
+describe("an item waiting for the user's approval", () => {
+  it("is one per thing to decide: asking again renews its text, and of two decisions only the first counts", () => {
+    const { time, work, manager } = office();
+    const ask = (body: string) => work.askApproval({ kind: "remove_worktree", project: PROJECT, subject: "worktree:1", askedBy: manager.id, body, confirm: "tropero/lead-2" });
+    const first = ask("notes.txt would be lost");
+    time.now += 5_000;
+    const again = ask("notes.txt and .env would be lost");
+    assert.deepEqual([again.id, again.body, again.createdAt, work.openApprovals().length], [first.id, "notes.txt and .env would be lost", 1_000, 1]);
+    const other = work.askApproval({ kind: "remove_worktree", project: PROJECT, subject: "worktree:2", askedBy: null, body: "x", confirm: null });
+    assert.deepEqual(work.openApprovals().map((row) => row.id), [first.id, other.id]);
+
+    assert.equal(work.decideApproval(first.id, "approved", "user"), true);
+    assert.equal(work.decideApproval(first.id, "denied", "user"), false);
+    assert.deepEqual([work.getApproval(first.id)?.state, work.getApproval(first.id)?.decidedAt, work.openApprovalFor("remove_worktree", "worktree:1")], ["approved", 6_000, null]);
+
+    // Việc đã duyệt không làm được: mục trở lại hàng chờ, với cùng số.
+    work.reopenApproval(first.id, "Git said no");
+    assert.deepEqual([work.openApprovalFor("remove_worktree", "worktree:1")?.id, work.getApproval(first.id)?.note, work.getApproval(first.id)?.decidedAt], [first.id, "Git said no", null]);
+    assert.equal(work.decideApproval(first.id, "denied", "user"), true);
+    work.reopenApproval(first.id, "a denial is final");
+    assert.equal(work.getApproval(first.id)?.state, "denied");
+    // Đã quyết xong thì lần xin sau là một mục mới.
+    assert.notEqual(ask("again").id, first.id);
+  });
+});
+
+describe("a report on delegated work", () => {
+  it("belongs to the project: it waits for a message, counts as unread until that message has a receipt, and comes back when the message fails", () => {
+    const { time, ledger, work, manager, session, assign, open, carry } = office();
+    const one = assign();
+    open(one);
+    const elsewhere = assign("/other/.git");
+    const report = work.insertReport({ assignmentId: one.id, event: "submitted", detail: { head: "abc" } });
+    work.insertReport({ assignmentId: elsewhere.id, event: "not_started" });
+    assert.deepEqual([work.undeliveredReports(PROJECT).map((row) => [row.id, row.event, row.detail]), work.projectsWithUndeliveredReports().sort()], [[[report.id, "submitted", { head: "abc" }]], ["/other/.git", PROJECT].sort()]);
+    assert.deepEqual([work.reportWaiting(one.id, "submitted"), work.reportWaiting(one.id, "not_started"), work.reportCursor(one.id)], [true, false, null]);
+
+    time.now += 1_000;
+    const first = carry([report.id]);
+    assert.throws(() => work.assignReports([report.id], first.id), /already assigned/);
+    assert.deepEqual([work.undeliveredReports(PROJECT), work.reportWaiting(one.id, "submitted"), work.reportCursor(one.id)], [[], true, null]);
+
+    // Tin hỏng vì ghế Manager đã đóng: báo cáo không mất theo ghế, nó chờ Manager kế tiếp của dự án, và con trỏ đứng yên.
+    ledger.closeSession(manager.id);
+    ledger.failMessage(first.id, "recipient is closed");
+    assert.deepEqual([work.undeliveredReports(PROJECT).map((row) => row.id), work.reportCursor(one.id)], [[report.id], null]);
+
+    time.now += 1_000;
+    const next = session({ role: "manager", handle: "manager-2" });
+    const second = carry([report.id], next);
+    ledger.confirmDelivery(second.id, "transcript");
+    assert.deepEqual([work.undeliveredReports(PROJECT), work.reportWaiting(one.id, "submitted"), work.reportCursor(one.id)], [[], false, 3_000]);
+    assert.deepEqual(ledger.check(), []);
+  });
+});
+
+describe("text of delegated work past its retention", () => {
+  it("stays while the assignment is not ended: its goal, the user's words it carries, and every task in the tree of its Lead; afterwards each goes by its own age", () => {
+    const { time, ledger, work, said, manager, session, assign, open } = office();
+    const one = assign();
+    const lead = open(one);
+    // Một nhiệm vụ đã xong và đã tới Lead từ lâu, trong cây của Lead đó.
+    const agent = session({ role: "agent" });
+    ledger.addOwnership(lead.id, agent.id);
+    const task = ledger.insertRequest({ kind: "task", ownerId: lead.id, targetId: agent.id, title: "Find the login", body: "Find where the login is." });
+    const result = ledger.recordResult({ requestId: task.id, status: "completed", body: "It is in src/auth." });
+    assert.ok(result);
+    const message = ledger.enqueueMessage({ recipientId: lead.id, kind: "updates", body: "one result", behavior: "queue" });
+    ledger.assignResults([result.id], message.id);
+    ledger.recordAttempt(message.id);
+    ledger.confirmDelivery(message.id, "transcript");
+    // Manager đã nói thêm: bản ghi lời lúc giao không còn là bản mới nhất của nó.
+    ledger.recordIntent(manager.id, JSON.stringify({ messages: ["Make the login retry.", "And log it."], dropped: 0 }));
+
+    const kept = () => [ledger.getRequest(task.id)?.body, ledger.getIntent(said.id)?.expiredAt, work.getAssignment(one.id)?.body];
+    time.now += KEEP + 1;
+    assert.deepEqual(ledger.expire(KEEP), { tasks: 0, mail: 0, intents: 0, assignments: 0, more: false });
+    assert.deepEqual(kept(), ["Find where the login is.", null, "The retry lives in src/auth."]);
+
+    ledger.transaction(() => {
+      ledger.closeSession(lead.id);
+      work.moveAssignment(one.id, ["open"], "ending");
+    });
+    work.retireWorktree(one.worktreeId, "removed");
+    work.moveAssignment(one.id, ["ending"], "ended");
+    // Việc đã kết thúc: nhiệm vụ trong cây hết hạn theo tuổi của chính nó; mục tiêu của phân công tính từ lúc việc kết thúc.
+    time.now += KEEP;
+    assert.deepEqual(ledger.expire(KEEP), { tasks: 1, mail: 0, intents: 0, assignments: 0, more: false });
+    time.now += 1;
+    assert.deepEqual(ledger.expire(KEEP), { tasks: 0, mail: 0, intents: 0, assignments: 1, more: false });
+    const gone = work.getAssignment(one.id);
+    assert.deepEqual([ledger.getRequest(task.id)?.body, gone?.body, gone?.title, gone?.brief.acceptance, gone?.expiredAt], ["", "", "Retry the login", ["It retries."], time.now]);
+    // Lời của người đi sau phân công cuối cùng còn trỏ tới nó.
+    assert.equal(ledger.expire(KEEP).intents, 1);
+    assert.notEqual(ledger.getIntent(said.id)?.expiredAt, null);
+    assert.deepEqual(ledger.check(), []);
+  });
+});
