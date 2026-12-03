@@ -1,6 +1,6 @@
 import type { SQLInputValue } from "node:sqlite";
 import { TroperoError, asMessageId, asSessionId, type MessageId, type SessionId } from "@tropero/core";
-import type { Brief, LeadMode } from "./ledger.ts";
+import type { Brief, Claims, LeadMode } from "./ledger.ts";
 
 type Row = Record<string, unknown>;
 
@@ -95,6 +95,59 @@ export interface ApprovalRow {
   decidedAt: number | null;
 }
 
+export type SubmissionState = "queued" | "checking" | "waiting" | "returned" | "integrating" | "integrated" | "withdrawn";
+/** Các trạng thái mà một lần nộp còn nằm trong hàng đợi của dự án. Mỗi phân công có nhiều nhất một lần nộp như thế. */
+export const STANDING_SUBMISSIONS: readonly SubmissionState[] = ["queued", "checking", "waiting", "integrating"];
+/** Lý do một lần nộp bị trả về Lead (D75, D87): một tập đóng, để Lead và Manager đọc cùng một nghĩa. */
+export const RETURN_REASONS = ["out_of_lane", "base_moved", "conflict", "gate_failed", "branch_moved", "declined"] as const;
+export type ReturnReason = (typeof RETURN_REASONS)[number];
+
+/** Một lần nộp (D75). Ví dụ: `{ head: "4f2a…", targetAt: "9c1e…", candidate: "4f2a…", state: "waiting", … }`. */
+export interface SubmissionRow {
+  id: number;
+  assignmentId: number;
+  /** Đầu nhánh mà Lead nộp. */
+  head: string;
+  /** Đầu nhánh đích lúc ứng viên được dựng; `null` khi chưa xét. */
+  targetAt: string | null;
+  /** Commit sẽ thành đầu nhánh đích: chính `head`, hoặc commit merge do tropero dựng. */
+  candidate: string | null;
+  /** Lời khai của Lead theo từng tiêu chí. Rỗng khi đã hết hạn lưu. */
+  claims: Claims;
+  state: SubmissionState;
+  /** `returned`: một trong `RETURN_REASONS`. `withdrawn`: vì sao, ví dụ `superseded`. */
+  reason: string | null;
+  /** Dữ kiện riêng của kết cục hoặc của việc đang chờ, do lớp điều phối đọc. */
+  detail: unknown;
+  /** Ai đã quyết cho tích hợp: tên ghế Manager, hoặc `the user`. Còn giữ khi lần nộp quay lại hàng đợi vì nhánh đích đã đổi. */
+  decidedBy: string | null;
+  /** Commit đã thành đầu nhánh đích. */
+  integratedAs: string | null;
+  createdAt: number;
+  checkedAt: number | null;
+  decidedAt: number | null;
+  settledAt: number | null;
+}
+
+/** Một lần thử của một cổng trên một commit (D74). */
+export interface GateRunRow {
+  id: number;
+  project: string;
+  submissionId: number | null;
+  gate: string;
+  gateHash: string;
+  required: boolean;
+  commit: string;
+  attempt: number;
+  exitCode: number | null;
+  verdict: "pass" | "fail" | "timed_out" | "error" | "flaky";
+  durationMs: number;
+  /** Đoạn đầu và đoạn cuối của đầu ra. Rỗng khi đã hết hạn lưu. */
+  excerpt: string;
+  logPath: string;
+  createdAt: number;
+}
+
 /** Một việc cần Manager quyết về một phân công (D76). */
 export interface WorkReportRow {
   id: number;
@@ -110,6 +163,10 @@ const ASSIGNMENT_COLUMNS =
   "id, project, worktree_id, handle, lead_id, delegated_by, delegated_generation, provider, mode, cwd, title, body, brief, intent_id, state, note, returns, created_at, opened_at, ended_at, expired_at";
 const APPROVAL_COLUMNS = "id, kind, project, subject, asked_by, body, confirm, state, decided_by, note, created_at, told_at, decided_at";
 const REPORT_COLUMNS = "id, assignment_id, event, detail, message_id, created_at";
+const SUBMISSION_COLUMNS = "id, assignment_id, head, target_at, candidate, claims, state, reason, detail, decided_by, integrated_as, created_at, checked_at, decided_at, settled_at";
+const GATE_RUN_COLUMNS = "id, project, submission_id, gate, gate_hash, required, commit_sha, attempt, exit_code, verdict, duration_ms, excerpt, log_path, created_at";
+/** Lời khai của một lần nộp đã hết hạn lưu. */
+const NO_CLAIMS = JSON.stringify({ criteria: [], gaps: "" } satisfies Claims);
 
 const text = (value: unknown) => (value === null || value === undefined ? null : String(value));
 const count = (value: unknown) => (value === null || value === undefined ? null : Number(value));
@@ -188,7 +245,49 @@ function toReport(row: Row): WorkReportRow {
   };
 }
 
-const STANDING = STANDING_ASSIGNMENTS.map((state) => `'${state}'`).join(", ");
+function toSubmission(row: Row): SubmissionRow {
+  return {
+    id: Number(row.id),
+    assignmentId: Number(row.assignment_id),
+    head: String(row.head),
+    targetAt: text(row.target_at),
+    candidate: text(row.candidate),
+    claims: JSON.parse(String(row.claims)) as Claims,
+    state: row.state as SubmissionState,
+    reason: text(row.reason),
+    detail: row.detail === null || row.detail === undefined ? null : (JSON.parse(String(row.detail)) as unknown),
+    decidedBy: text(row.decided_by),
+    integratedAs: text(row.integrated_as),
+    createdAt: Number(row.created_at),
+    checkedAt: count(row.checked_at),
+    decidedAt: count(row.decided_at),
+    settledAt: count(row.settled_at),
+  };
+}
+
+function toGateRun(row: Row): GateRunRow {
+  return {
+    id: Number(row.id),
+    project: String(row.project),
+    submissionId: count(row.submission_id),
+    gate: String(row.gate),
+    gateHash: String(row.gate_hash),
+    required: Number(row.required) === 1,
+    commit: String(row.commit_sha),
+    attempt: Number(row.attempt),
+    exitCode: count(row.exit_code),
+    verdict: row.verdict as GateRunRow["verdict"],
+    durationMs: Number(row.duration_ms),
+    excerpt: String(row.excerpt),
+    logPath: String(row.log_path),
+    createdAt: Number(row.created_at),
+  };
+}
+
+const quoted = (states: readonly string[]) => states.map((state) => `'${state}'`).join(", ");
+const STANDING = quoted(STANDING_ASSIGNMENTS);
+const IN_QUEUE = quoted(STANDING_SUBMISSIONS);
+const qualified = (columns: string, alias: string) => columns.split(", ").map((column) => `${alias}.${column}`).join(", ");
 
 /**
  * Sổ của việc Manager giao (G9): worktree, phân công, mục chờ duyệt, báo cáo lên Manager. Một phần của `Ledger`
@@ -337,7 +436,7 @@ export class WorkStore {
     const final = to === "ended" || to === "failed";
     return (
       this.sql.run(
-        `UPDATE assignments SET state = ?1, note = COALESCE(?2, note), ended_at = CASE WHEN ?3 = 1 THEN ?4 ELSE ended_at END WHERE id = ?5 AND state IN (${from.map((state) => `'${state}'`).join(", ")})`,
+        `UPDATE assignments SET state = ?1, note = COALESCE(?2, note), ended_at = CASE WHEN ?3 = 1 THEN ?4 ELSE ended_at END WHERE id = ?5 AND state IN (${quoted(from)})`,
         to,
         note,
         final ? 1 : 0,
@@ -345,6 +444,160 @@ export class WorkStore {
         id,
       ) === 1
     );
+  }
+
+  // --- Nộp và tích hợp (D75) ---
+
+  /**
+   * Ghi một lần nộp vào hàng đợi của dự án. Lần nộp trước của cùng phân công mà chưa có kết cục (đang chờ xét, đang xét, hoặc
+   * đã qua cổng và chờ quyết) bị rút: Lead nộp lại nghĩa là bản cũ không còn là thứ nó muốn tích hợp. Trả cả các lần bị rút.
+   */
+  submit(input: { assignmentId: number; head: string; claims: Claims }): { submission: SubmissionRow; withdrawn: SubmissionRow[] } {
+    return this.sql.transaction(() => {
+      const withdrawn = this.sql
+        .all(`SELECT ${SUBMISSION_COLUMNS} FROM submissions WHERE assignment_id = ? AND state IN ('queued', 'checking', 'waiting') ORDER BY id`, input.assignmentId)
+        .map(toSubmission);
+      for (const earlier of withdrawn) this.moveSubmission(earlier.id, ["queued", "checking", "waiting"], "withdrawn", { reason: "superseded" });
+      const id = this.sql.insert(
+        "INSERT INTO submissions (assignment_id, head, claims, state, created_at) VALUES (?, ?, ?, 'queued', ?)",
+        input.assignmentId,
+        input.head,
+        JSON.stringify(input.claims),
+        this.sql.now(),
+      );
+      return { submission: this.getSubmission(id) as SubmissionRow, withdrawn };
+    });
+  }
+
+  getSubmission(id: number): SubmissionRow | null {
+    const row = this.sql.get(`SELECT ${SUBMISSION_COLUMNS} FROM submissions WHERE id = ?`, id);
+    return row ? toSubmission(row) : null;
+  }
+
+  /** Lần nộp còn trong hàng đợi của một phân công; `null` khi không có. */
+  standingSubmission(assignmentId: number): SubmissionRow | null {
+    const row = this.sql.get(`SELECT ${SUBMISSION_COLUMNS} FROM submissions WHERE assignment_id = ? AND state IN (${IN_QUEUE}) ORDER BY id DESC LIMIT 1`, assignmentId);
+    return row ? toSubmission(row) : null;
+  }
+
+  /** Mọi lần nộp của một phân công, cũ trước. */
+  submissionsOf(assignmentId: number): SubmissionRow[] {
+    return this.sql.all(`SELECT ${SUBMISSION_COLUMNS} FROM submissions WHERE assignment_id = ? ORDER BY id`, assignmentId).map(toSubmission);
+  }
+
+  /**
+   * Lần nộp của một dự án mà tropero còn nợ việc: `queued` (chưa xét) và `integrating` (đã có quyết định, ref chưa ghi), cũ trước.
+   * `waiting` không nằm ở đây: nó chờ một quyết định, không chờ tropero.
+   */
+  pendingSubmissions(project: string): SubmissionRow[] {
+    return this.sql
+      .all(`SELECT ${qualified(SUBMISSION_COLUMNS, "s")} FROM submissions s JOIN assignments a ON a.id = s.assignment_id WHERE a.project = ? AND s.state IN ('queued', 'integrating') ORDER BY s.id`, project)
+      .map(toSubmission);
+  }
+
+  /** Các dự án có lần nộp mà tropero còn nợ việc. */
+  projectsWithPendingSubmissions(): string[] {
+    return this.sql.all("SELECT DISTINCT a.project FROM submissions s JOIN assignments a ON a.id = s.assignment_id WHERE s.state IN ('queued', 'integrating')").map((row) => String(row.project));
+  }
+
+  /**
+   * Chuyển trạng thái một lần nộp, chỉ khi nó đang ở một trong các trạng thái `from`; `patch` ghi các cột đi kèm.
+   * Trả `false` khi nó đã ở trạng thái khác: Lead vừa nộp bản mới, hoặc phân công vừa kết thúc.
+   */
+  moveSubmission(
+    id: number,
+    from: readonly SubmissionState[],
+    to: SubmissionState,
+    patch: { reason?: string | null; detail?: unknown; targetAt?: string | null; candidate?: string | null; decidedBy?: string | null; integratedAs?: string | null } = {},
+  ): boolean {
+    const now = this.sql.now();
+    const sets = ["state = ?"];
+    const params: SQLInputValue[] = [to];
+    const set = (column: string, value: SQLInputValue) => {
+      sets.push(`${column} = ?`);
+      params.push(value);
+    };
+    if (patch.reason !== undefined) set("reason", patch.reason);
+    if (patch.detail !== undefined) set("detail", patch.detail === null ? null : JSON.stringify(patch.detail));
+    if (patch.targetAt !== undefined) set("target_at", patch.targetAt);
+    if (patch.candidate !== undefined) set("candidate", patch.candidate);
+    if (patch.decidedBy !== undefined) set("decided_by", patch.decidedBy);
+    if (patch.integratedAs !== undefined) set("integrated_as", patch.integratedAs);
+    if (to === "waiting" || to === "returned") set("checked_at", now);
+    if (to === "integrating") set("decided_at", now);
+    if (to === "returned" || to === "integrated" || to === "withdrawn") set("settled_at", now);
+    return this.sql.run(`UPDATE submissions SET ${sets.join(", ")} WHERE id = ? AND state IN (${quoted(from)})`, ...params, id) === 1;
+  }
+
+  /** Ghi thêm dữ kiện vào một lần nộp mà không đổi trạng thái của nó, ví dụ lý do nó đang phải chờ. */
+  noteSubmission(id: number, detail: unknown): void {
+    this.sql.run("UPDATE submissions SET detail = ? WHERE id = ?", detail === null ? null : JSON.stringify(detail), id);
+  }
+
+  /** Lúc khởi động: lần nộp đang xét dở là của một tiến trình đã chết; nó quay lại hàng đợi và được xét lại từ đầu. */
+  requeueChecking(): number {
+    return this.sql.run("UPDATE submissions SET state = 'queued' WHERE state = 'checking'");
+  }
+
+  /** Rút mọi lần nộp còn trong hàng đợi của một phân công, khi phân công kết thúc. */
+  withdrawSubmissions(assignmentId: number, reason: string): void {
+    this.sql.run(`UPDATE submissions SET state = 'withdrawn', reason = ?, settled_at = ? WHERE assignment_id = ? AND state IN (${IN_QUEUE})`, reason, this.sql.now(), assignmentId);
+  }
+
+  /** Thêm một lần bị trả về liền nhau của một phân công; trả số mới. */
+  noteReturn(assignmentId: number): number {
+    this.sql.run("UPDATE assignments SET returns = returns + 1 WHERE id = ?", assignmentId);
+    return Number(this.sql.get("SELECT returns FROM assignments WHERE id = ?", assignmentId)?.returns ?? 0);
+  }
+
+  /** Một lần nộp đã qua cổng: chuỗi bị trả về liền nhau dừng ở đây. */
+  clearReturns(assignmentId: number): void {
+    this.sql.run("UPDATE assignments SET returns = 0 WHERE id = ? AND returns <> 0", assignmentId);
+  }
+
+  // --- Cổng (D74) ---
+
+  insertGateRun(input: {
+    project: string;
+    submissionId: number | null;
+    gate: string;
+    gateHash: string;
+    required: boolean;
+    commit: string;
+    attempt: number;
+    exitCode: number | null;
+    verdict: GateRunRow["verdict"];
+    durationMs: number;
+    excerpt: string;
+    logPath: string;
+  }): void {
+    this.sql.run(
+      "INSERT INTO gate_runs (project, submission_id, gate, gate_hash, required, commit_sha, attempt, exit_code, verdict, duration_ms, excerpt, log_path, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      input.project,
+      input.submissionId,
+      input.gate,
+      input.gateHash,
+      input.required ? 1 : 0,
+      input.commit,
+      input.attempt,
+      input.exitCode,
+      input.verdict,
+      Math.round(input.durationMs),
+      input.excerpt,
+      input.logPath,
+      this.sql.now(),
+    );
+  }
+
+  /** Mọi lần thử của các cổng đã chạy cho một lần nộp, theo thứ tự chạy. Dòng của lần thử cuối của một cổng mang kết luận của cổng đó. */
+  gateRunsOf(submissionId: number): GateRunRow[] {
+    return this.sql.all(`SELECT ${GATE_RUN_COLUMNS} FROM gate_runs WHERE submission_id = ? ORDER BY id`, submissionId).map(toGateRun);
+  }
+
+  /** Bỏ phần văn bản của các lần nộp và lần chạy cổng của một phân công đã hết hạn lưu (D64); dòng và kết luận ở lại. */
+  expireSubmissions(assignmentId: number): void {
+    this.sql.run("UPDATE gate_runs SET excerpt = '' WHERE submission_id IN (SELECT id FROM submissions WHERE assignment_id = ?)", assignmentId);
+    this.sql.run("UPDATE submissions SET claims = ?, detail = NULL WHERE assignment_id = ?", NO_CLAIMS, assignmentId);
   }
 
   // --- Hàng chờ duyệt (D73) ---
@@ -420,7 +673,7 @@ export class WorkStore {
   undeliveredReports(project: string): WorkReportRow[] {
     return this.sql
       .all(
-        `SELECT ${REPORT_COLUMNS.split(", ").map((column) => `r.${column}`).join(", ")} FROM work_reports r JOIN assignments a ON a.id = r.assignment_id WHERE r.message_id IS NULL AND a.project = ? ORDER BY r.id`,
+        `SELECT ${qualified(REPORT_COLUMNS, "r")} FROM work_reports r JOIN assignments a ON a.id = r.assignment_id WHERE r.message_id IS NULL AND a.project = ? ORDER BY r.id`,
         project,
       )
       .map(toReport);

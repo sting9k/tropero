@@ -402,6 +402,60 @@ export const END_WORK: ToolDefinition = {
   inputSchema: { type: "object", additionalProperties: false, required: ["staff"], properties: { staff: STAFF_PARAM } },
 };
 
+/** Quyết định tích hợp của Manager (D75). `head` buộc quyết định vào đúng commit mà báo cáo đã nói tới. */
+export const INTEGRATE_BRANCH: ToolDefinition = {
+  name: "integrate_branch",
+  description:
+    "Decide that the branch a Lead submitted goes into the target branch. Use it only for a submission that a work report told you has passed tropero's checks, and only after you compared what the user asked for, and each acceptance criterion, with the evidence: the report says what tropero measured; inspect_staff and read_evidence show what the Lead's agents did. The Lead's own account is a claim, not evidence. " +
+    "tropero then moves the target branch itself, or asks the user first where the project requires that. " +
+    "When the work is not what the user asked for, do not integrate it: tell the Lead what is missing with message_staff, and it submits again.",
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["staff", "head"],
+    properties: {
+      staff: STAFF_PARAM,
+      head: { type: "string", description: "The commit the work report named as submitted, in full. A decision is about that exact commit: when the Lead has submitted again since, the call is refused." },
+    },
+  },
+};
+
+/** Tool nộp việc của một Lead mang phân công (D75). Lời khai theo đúng khuôn của `report_result`. */
+export const SUBMIT_WORK: ToolDefinition = {
+  name: "submit_work",
+  description:
+    "Hand in the branch of your assignment so that it can go into its target branch. Call it when the work is committed and you have checked every acceptance criterion of the assignment yourself. " +
+    "It is refused while files in your worktree are not committed. It returns at once. tropero then checks the branch on its own: that it changed only files in your lane, that it joins the target branch without conflicts, and that the commands the user declared for the project pass on the result. " +
+    "The outcome arrives as a [tropero] message that starts a new turn: either what to fix before you submit again, or that the branch was integrated. End your turn after calling it, and add no commits to the branch until that message arrives.",
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["criteria", "gaps"],
+    properties: {
+      criteria: {
+        type: "array",
+        maxItems: 8,
+        description: 'One entry for every acceptance criterion of your assignment, by its id ("A1", "A2", ...).',
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["id", "status"],
+          properties: {
+            id: { type: "string", description: 'The id of the criterion, for example "A1".' },
+            status: { type: "string", enum: [...CRITERION_STATUSES], description: '"met" only if you observed it; "not_met" if it is not true; "not_checked" if you did not check.' },
+            evidence: {
+              type: "string",
+              description:
+                'What shows it, so that your Manager can check it without asking you: the commit and file, the command and its output, or the result ref of the agent that did it and what you checked of that result. Required for "met". For "not_met" or "not_checked", say why.',
+            },
+          },
+        },
+      },
+      gaps: { type: "string", description: 'What the branch leaves undone, what you did not verify, and what differs from the assignment. Write "none" if there is nothing.' },
+    },
+  },
+};
+
 const MAIL_TIMING =
   "a reply, if any, arrives later in a [tropero] message and starts a turn of yours. If you cannot go on without it, end your turn and say what you are waiting for; do not check for it in a loop, and do not send a message only to acknowledge one.";
 

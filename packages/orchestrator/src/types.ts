@@ -48,6 +48,8 @@ export interface OrchestratorLimits {
   maxActiveAgents: number;
   /** Số phân công đang mở nhiều nhất của một dự án (D82): mỗi cái là một Lead, một worktree và một trần cây. */
   maxOpenAssignments: number;
+  /** Số lần nộp bị trả về liền nhau của một phân công thì Manager được báo (D75). */
+  submitMaxReturns: number;
   /** Số ký tự tối đa của một kết quả trong tin gửi chủ. Bản đầy đủ vẫn nằm trong sổ cái. */
   resultMaxChars: number;
   /** Số kết quả tối đa trong một tin. */
@@ -217,6 +219,46 @@ export type Retirement =
   | { state: "failed"; reason: string };
 
 /** Kết quả của `end_work`, và phần về phân công trong báo cáo của `tropero close` trên một Managed Lead. */
+/** Một lần nộp đã có quyết định đang ở đâu trên đường vào nhánh đích (D75). */
+export type Landing =
+  /** Nhánh đích nay ở `commit`, và `head` (đầu nhánh đã nộp) là tổ tiên của nó. `checkout`: thư mục của người đã được tiến cùng. */
+  | { state: "integrated"; target: string; head: string; commit: string; merged: boolean; checkout: string | null }
+  /** Chờ người: `user` là dự án đòi người duyệt, `checkout` là nhánh đích đang mở ở một thư mục có thay đổi. */
+  | { state: "approval"; approval: number; why: "user" | "checkout"; target: string }
+  /** Nhánh đích đã đổi từ lúc xét: lần nộp được xét lại trên nhánh đích mới, quyết định còn nguyên. */
+  | { state: "rechecking"; target: string }
+  /** Bị trả về Lead; `reason` thuộc tập đóng của D75. */
+  | { state: "returned"; reason: string }
+  /** Git báo lỗi; tropero tự thử lại. */
+  | { state: "failed"; reason: string };
+
+/** Câu trả lời của `submit_work`. */
+export interface Submitted {
+  handle: string;
+  branch: string;
+  target: string;
+  head: string;
+  /** Làn của phân công; `null` khi không đặt. */
+  lane: string[] | null;
+  /** Tên các cổng của dự án ở nhánh đích lúc nộp; `null` khi file khai báo không đọc được. */
+  gates: string[] | null;
+  /** Lần nộp trước chưa có kết cục đã bị thay bằng lần này. */
+  replaced: boolean;
+}
+
+/** Câu trả lời của `integrate_branch`. */
+export interface Integration {
+  handle: string;
+  title: string;
+  branch: string;
+  landing: Landing;
+}
+
+/** Kết cục của một quyết định của người (D73). */
+export type Decision =
+  | { kind: "remove_worktree"; id: number; approved: boolean; what: string; outcome: Retirement }
+  | { kind: "integrate"; id: number; approved: boolean; what: string; work: { handle: string; branch: string }; landing: Landing };
+
 export interface WorkEnd {
   handle: string;
   title: string;
@@ -523,6 +565,7 @@ export interface Delegation {
 export const DEFAULT_LIMITS: OrchestratorLimits = {
   maxActiveAgents: 5,
   maxOpenAssignments: 4,
+  submitMaxReturns: 5,
   resultMaxChars: 30_000,
   batchMaxResults: 8,
   maxQuestionsPerTask: 3,

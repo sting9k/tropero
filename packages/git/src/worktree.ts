@@ -25,6 +25,30 @@ export async function addWorktree(repo: string, spec: NewWorktree): Promise<void
   await git(repo, ["worktree", "add", "--quiet", "--lock", "--reason", spec.reason, "-b", spec.branch, spec.path, spec.base], { timeoutMs: 300_000 });
 }
 
+/**
+ * Đặt một worktree ở HEAD rời vào đúng một commit: nơi lệnh của người chạy trên commit ứng viên (D74). Chưa có thì tạo.
+ * File đã theo dõi về đúng commit đó và file chưa theo dõi bị xoá; file bị ignore (ví dụ `node_modules/`) ở lại giữa các lần,
+ * nên lần chạy sau không phải dựng lại từ đầu. Không nhánh nào trỏ vào thư mục này: không gì ở đây có thể mất.
+ */
+export async function checkoutDetached(repo: string, spec: { path: string; commit: string; reason: string }): Promise<void> {
+  let listed = await worktreeAt(repo, spec.path);
+  if (listed && !existsSync(spec.path)) {
+    // Thư mục đã bị xoá ngoài tropero: bỏ mục đăng ký cũ rồi tạo lại.
+    await runGit(repo, ["worktree", "unlock", spec.path], { allow: [128] });
+    await git(repo, ["worktree", "prune"]);
+    listed = null;
+  }
+  if (!listed) {
+    if (existsSync(spec.path)) throw new Error(`${spec.path} exists but is not a worktree of this repository`);
+    await mkdir(path.dirname(spec.path), { recursive: true });
+    await git(repo, ["worktree", "add", "--quiet", "--lock", "--reason", spec.reason, "--detach", spec.path, spec.commit], { timeoutMs: 300_000 });
+    return;
+  }
+  if (listed.branch !== null) throw new Error(`${spec.path} has the branch ${listed.branch} open: it is not a checkout tropero may reset`);
+  await git(spec.path, ["checkout", "--quiet", "--force", "--detach", spec.commit], { timeoutMs: 300_000 });
+  await git(spec.path, ["clean", "--quiet", "-f", "-d"], { timeoutMs: 300_000 });
+}
+
 /** Một đường dẫn bị ignore có thuộc danh sách "dựng lại được" của người không (D74). */
 export function isRebuildable(file: string, rebuildable: readonly string[]): boolean {
   return rebuildable.some((entry) => {

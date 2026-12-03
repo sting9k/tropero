@@ -267,3 +267,40 @@ export async function quiesce(w: World): Promise<void> {
   assert.deepEqual(w.errors, []);
   assert.deepEqual(w.ledger.check(), []);
 }
+
+// --- Một Manager trong một repo Git thật (G9) ---
+
+export const ASKED = "Make the login retry three times. Do not change the public API.";
+export const WORK = { title: "Retry the login", goal: "The retry lives in src/auth.", acceptance: ["The login retries three times."] };
+/** Lead của `world()` là lead-1, nên Lead đầu tiên được giao việc là lead-2. */
+export const NAME = "lead-2-retry-the-login";
+export const BRANCH = `tropero/${NAME}`;
+export const KEPT = `refs/tropero/kept/${NAME}`;
+
+/** Một Manager trong một repo Git thật, đã nghe người nói `said` (`null`: người chưa nói gì). */
+export async function shop(options: { declare?: unknown; tuning?: Tuning; said?: string | null; trusted?: boolean } = {}) {
+  const dir = repo(options.declare);
+  const home = project();
+  const w = await world({}, { ...TOOLS, ...options.tuning, work: { dir: home, trusted: () => options.trusted !== false } });
+  const manager = await w.orchestrator.openSeat({ role: "manager", provider: "fake/model", cwd: dir });
+  if (options.said !== null) await w.say(options.said ?? ASKED, manager);
+  const promptOf = (session: SessionRow) => w.host.specOf(session.hostSessionId)?.prompt ?? "";
+  const refused = async (caller: SessionRow, tool: string, args: Record<string, unknown>) => {
+    const result = await w.tool(caller, tool, args);
+    assert.equal(result.isError, true, result.text);
+    return result.text;
+  };
+  /** Giao một việc và chờ Lead của nó mở xong lượt đầu. */
+  const give = async (work: Record<string, unknown> = WORK, handle = "lead-2") => {
+    await w.ok(manager, "delegate_work", work);
+    await w.orchestrator.settled();
+    const lead = w.ledger.findSessionByHandle(handle) as SessionRow;
+    assert.ok(lead, `${handle} was opened`);
+    await w.host.waitForTurn(lead.hostSessionId, 2_000);
+    return lead;
+  };
+  const branches = () => sh(dir, "for-each-ref", "--format=%(refname)", "refs/heads/tropero", "refs/tropero").split("\n").filter(Boolean);
+  const managerInbox = async () => (await w.inboxOf(manager)).join("\n\n");
+  const stateOf = (handle: string) => w.ledger.work.assignmentNamed(handle)?.state;
+  return { w, manager, dir, home, promptOf, refused, give, branches, managerInbox, stateOf };
+}

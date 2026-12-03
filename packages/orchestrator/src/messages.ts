@@ -241,7 +241,8 @@ ${work.acceptance.map((text, index) => `- ${criterionId(index)}: ${oneLine(quote
 
 # Where you work
 - Your working directory is a Git worktree of your own: \`${work.cwd}\`, on branch \`${work.branch}\`, which started from \`${work.target}\` at ${work.base.slice(0, 10)}. Other Leads may be working in other worktrees of the same repository at the same time.
-- Keep the work on this branch and commit it there: only what is committed on \`${work.branch}\` counts as done. Do not switch branches, do not change \`${work.target}\` or any other branch, and do not push.`;
+- Keep the work on this branch and commit it there: only what is committed on \`${work.branch}\` counts as done. Do not switch branches, do not change \`${work.target}\` or any other branch, and do not push.
+- When every criterion above is met and committed, call \`submit_work\`. tropero then checks the branch itself and runs the commands the user declared for this project on it; only after that does \`${work.from}\` decide whether it goes into \`${work.target}\`. Until a submission is integrated, the work is not done.`;
 }
 
 /**
@@ -300,6 +301,115 @@ export function workStopMessage(input: { by: string; manager: string; reason: st
   ]
     .filter(Boolean)
     .join("\n");
+}
+
+/** Một cổng đã không đạt, như Lead và Manager đọc nó. `name` là `worktree.setup` khi đó là lệnh dựng của dự án. */
+export interface GateFailure {
+  name: string;
+  /** Dòng lệnh như người khai. */
+  run: string;
+  verdict: "fail" | "timed_out" | "error";
+  exitCode: number | null;
+  timeoutSeconds: number;
+  /** Đoạn đầu và đoạn cuối của đầu ra: do mã của agent in ra, nên là văn bản không tin được. */
+  excerpt: string;
+  logPath: string;
+  /** Các cổng chưa chạy vì cổng này trượt trước. */
+  notRun: string[];
+}
+
+/** Một lần nộp bị trả về, như Lead đọc nó (D75). Mọi dữ kiện do tropero đo từ Git và từ mã thoát của lệnh. */
+export interface ReturnView {
+  manager: string;
+  branch: string;
+  target: string;
+  /** Commit đã nộp. */
+  head: string;
+  reason: "out_of_lane" | "base_moved" | "conflict" | "gate_failed" | "branch_moved" | "declined";
+  /** `out_of_lane`: file ngoài làn. `conflict`, `base_moved`: file xung đột. */
+  files: string[];
+  lane: string[] | null;
+  /** Đầu nhánh đích lúc xét. */
+  targetAt: string | null;
+  /** `branch_moved`: đầu nhánh lúc xét; `null` khi nhánh đã mất. */
+  now: string | null;
+  /** `gate_failed`: cổng đã trượt, và ứng viên có phải commit merge do tropero dựng không. */
+  gate: (GateFailure & { merged: boolean }) | null;
+}
+
+const short = (commit: string) => commit.slice(0, 10);
+const fileList = (files: string[], max = 30) => [...files.slice(0, max).map((file) => `- ${oneLine(quoteAgentText(file))}`), ...(files.length > max ? [`- … and ${files.length - max} more`] : [])].join("\n");
+
+/** Ví dụ `it ended with exit code 1`. */
+export function gateVerdict(gate: Pick<GateFailure, "verdict" | "exitCode" | "timeoutSeconds">): string {
+  if (gate.verdict === "timed_out") return `it did not finish within ${plural(gate.timeoutSeconds, "second", "seconds")}`;
+  if (gate.verdict === "error") return "it could not be started";
+  return `it ended with exit code ${gate.exitCode ?? "unknown"}`;
+}
+
+/** Tin báo một Lead rằng lần nộp của nó bị trả về: vì sao, tropero đã đo được gì, và việc kế tiếp. Nhánh đích chưa bị đụng tới. */
+export function submissionReturned(view: ReturnView): string {
+  const target = `\`${view.target}\``;
+  const manager = `\`${view.manager}\``;
+  const again = "then call `submit_work` again";
+  let found: string;
+  let next: string;
+  switch (view.reason) {
+    case "out_of_lane":
+      found = `These files changed on your branch lie outside the lane of your assignment (${(view.lane ?? []).map((entry) => `\`${entry}\``).join(", ")}):\n${fileList(view.files)}`;
+      next = `Take those changes out of the branch with a new commit, ${again}. If the work cannot be done without them, do not work around it: tell ${manager} with \`message_supervisor\` which files and why.`;
+      break;
+    case "base_moved":
+      found =
+        `${target} has moved since your branch started and is now at ${short(view.targetAt ?? "")}. This project integrates by fast-forward only, so your branch must contain ${target} as it is now. ` +
+        (view.files.length > 0 ? `A rebase will conflict in:\n${fileList(view.files)}` : "A rebase applies without conflicts.");
+      next = `Rebase your branch onto ${target} (\`git rebase ${view.target}\`), run your checks again, ${again}.`;
+      break;
+    case "conflict":
+      found = `Your branch and ${target} (now at ${short(view.targetAt ?? "")}) changed the same places in:\n${fileList(view.files)}`;
+      next = `Merge ${target} into your branch (\`git merge ${view.target}\`), resolve the conflicts, run your checks again, commit, ${again}.`;
+      break;
+    case "gate_failed": {
+      const gate = view.gate as NonNullable<ReturnView["gate"]>;
+      const what = gate.name === "worktree.setup" ? "The project's setup command (`worktree.setup`)" : `The project's gate \`${gate.name}\``;
+      const where = gate.merged ? `the merge of your branch into ${target} at ${short(view.targetAt ?? "")} (tropero built that merge to test it; it is not on your branch)` : "the head of your branch";
+      found = [
+        `${what} did not pass on ${where}: ${gateVerdict(gate)}.`,
+        `The command, as the user declared it: ${oneLine(gate.run)}`,
+        `The start and the end of its output (all of it is in ${gate.logPath}):`,
+        "<gate-output>",
+        quoteAgentText(truncateMiddle(gate.excerpt.trim() || "(the command printed nothing)", 4_000)).replaceAll(/<(\/?)gate-output/gi, "&lt;$1gate-output"),
+        "</gate-output>",
+        gate.notRun.length > 0 ? `Not run, because this one failed first: ${gate.notRun.join(", ")}.` : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+      next = `Fix the cause on your branch, commit, ${again}. The gates are the user's: do not change \`.tropero/project.json\` to get past one. If a gate itself is wrong, tell ${manager} with \`message_supervisor\`.`;
+      break;
+    }
+    case "branch_moved":
+      found = `The branch moved after you submitted it: you submitted ${short(view.head)} and it is ${view.now === null ? "gone" : `now at ${short(view.now)}`}. A submission is one exact commit, so tropero checked nothing.`;
+      next = "Call `submit_work` again when the branch is where you want it, and add no commits while tropero checks it.";
+      break;
+    case "declined":
+      found = `It passed tropero's checks and ${manager} decided to integrate it, but the user declined. tropero was given no reason.`;
+      next = `Do not submit the same commit again. End this turn; go on when the user or ${manager} tells you what to change.`;
+      break;
+  }
+  return [
+    `${SYSTEM_PREFIX} Your submission was sent back: branch \`${view.branch}\` at ${short(view.head)} was not integrated into ${target}, and ${target} was not changed. Reason: ${view.reason}.`,
+    found,
+    next,
+  ].join("\n");
+}
+
+/** Tin báo một Lead rằng nhánh của nó đã nằm trong nhánh đích (D75). `by`: ai quyết, viết sẵn, ví dụ `` `manager-1` `` hoặc `the user`. */
+export function submissionIntegrated(input: { manager: string; by: string; target: string; head: string; targetAt: string; commit: string; merged: boolean }): string {
+  const how = input.merged ? `a merge commit tropero made of your branch at ${short(input.head)} and \`${input.target}\` at ${short(input.targetAt)}` : "the head of your branch";
+  return [
+    `${SYSTEM_PREFIX} Your submission was integrated: \`${input.target}\` is now at ${short(input.commit)}, ${how}. ${input.by} decided it.`,
+    `Your assignment stays open until \`${input.manager}\` ends it. Do not start further work on your own: end this turn. If \`${input.manager}\` or the user writes to you with more to do, it goes on this branch and is submitted the same way.`,
+  ].join("\n");
 }
 
 /** Tin trả lời một câu hỏi của agent. `byUser`: người dùng trả lời thay chủ. `lane`: làn mới, khi câu trả lời nới làn (D43). */

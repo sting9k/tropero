@@ -219,6 +219,77 @@ describe("tropero daemon", () => {
     }
   });
 
+  it("asks the user before a branch that changes the project's own settings goes into the target branch: approve integrates it, deny sends it back", async () => {
+    const s = await sandbox();
+    try {
+      const repo = path.join(s.home, "repo");
+      mkdirSync(repo);
+      const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+      git(repo, "init", "-q", "-b", "main");
+      writeFileSync(path.join(repo, "README.md"), "# A project\n");
+      git(repo, "add", "-A");
+      git(repo, "commit", "-q", "-m", "first commit");
+      await s.start();
+      await s.cli("manager", "--provider", "fake/model", "--cwd", repo);
+      await s.host.deliver(asHostSessionId("fake_1"), { messageId: "user-1", text: "Add a reviewer agent to this project.", behavior: "queue" });
+      await s.host.waitForTurn(asHostSessionId("fake_1"), 2_000);
+      const manager = await s.mcpFor("fake_1");
+      await manager.callTool({ name: "delegate_work", arguments: { title: "Add a reviewer", goal: "Under .tropero/agents.", acceptance: ["The reviewer agent is defined."] } });
+      let [worktree, session] = ["", ""];
+      await until(async () => {
+        const status = JSON.parse((await s.cli("status", "--json")).out) as StatusReport;
+        worktree = status.trees.find((tree) => tree.root === "lead-1")?.cwd ?? "";
+        session = status.sessions.find((entry) => entry.handle === "lead-1")?.hostSessionId ?? "";
+        return worktree !== "";
+      }, "lead-1 to open in its worktree");
+      const lead = await s.mcpFor(session);
+      /** Lead ghi một file dưới `.tropero/`, commit, nộp; Manager quyết tích hợp. Trả về commit đã nộp. */
+      const submitAndDecide = async (text: string) => {
+        mkdirSync(path.join(worktree, ".tropero", "agents"), { recursive: true });
+        writeFileSync(path.join(worktree, ".tropero", "agents", "reviewer.md"), text);
+        git(worktree, "add", "-A");
+        git(worktree, "commit", "-q", "-m", "define the reviewer");
+        const head = git(worktree, "rev-parse", "HEAD");
+        const submitted = await lead.callTool({ name: "submit_work", arguments: { criteria: [{ id: "A1", status: "met", evidence: "Read the file back." }], gaps: "none" } });
+        assert.match(textOf(submitted), /^Submitted: branch tropero\/lead-1-add-a-reviewer at /);
+        let decided = "";
+        await until(async () => {
+          decided = textOf(await manager.callTool({ name: "integrate_branch", arguments: { staff: "lead-1", head } }));
+          return !decided.startsWith("tropero is still checking");
+        }, "the submission to be checked");
+        assert.match(decided, /^Decision recorded\. This integration also needs the user's approval, so tropero has asked the user \(item \d of "tropero inbox"\) and main has not moved yet\./);
+        return head;
+      };
+
+      const first = await submitAndDecide("You review.\n");
+      const base = git(repo, "rev-parse", "main");
+      assert.ok(s.log.some((line) => /^needs you: The work of lead-1 is ready to go into main and needs your approval: .*\(next: tropero approve 1\)$/.test(line)), s.log.join("\n"));
+      const inbox = (await s.cli("inbox")).out;
+      assert.match(inbox, /^1\. The work of lead-1 is ready to go into main and needs your approval \(approval: integrate\)\n {3}Task: "Add a reviewer"\n/);
+      assert.match(inbox, /\n {3}Files under \.tropero\/ that it changes:\n {3}- \.tropero\/agents\/reviewer\.md\n/);
+      assert.match(inbox, /\n {3}Next: {3}tropero approve 1\n {6}or: {2}tropero deny 1\n/);
+
+      const approved = await s.cli("approve", "1");
+      assert.equal(
+        approved.out,
+        `Integrated: main is now at ${first.slice(0, 10)}, the head of tropero/lead-1-add-a-reviewer; tropero checked that ${first.slice(0, 10)} is an ancestor of main. The checkout at ${realpathSync(repo)} was fast-forwarded with it. lead-1 has been told.`,
+        approved.err,
+      );
+      assert.deepEqual([git(repo, "rev-parse", "main") === first, base === first, existsSync(path.join(repo, ".tropero", "agents", "reviewer.md"))], [true, false, true]);
+      assert.ok(s.log.includes("the user approved item 1: the integration of tropero/lead-1-add-a-reviewer into main (integrated)"));
+
+      await submitAndDecide("You review, strictly.\n");
+      const denied = await s.cli("deny", "2");
+      assert.equal(denied.out, "Denied item 2: the integration of tropero/lead-1-add-a-reviewer into main does not happen. lead-1 and its Manager are told that you declined; tell the Manager what you want changed.", denied.err);
+      assert.equal(git(repo, "rev-parse", "main"), first);
+      assert.ok(s.log.includes("the user denied item 2: the integration of tropero/lead-1-add-a-reviewer into main (returned)"));
+      await until(async () => (await s.received(session)).some((text) => text.includes("Reason: declined.")), "lead-1 to be told that the user declined");
+      assert.equal((await s.cli("inbox")).out, "Nothing is waiting for you, and no question or alert is open.");
+    } finally {
+      await s.cleanup();
+    }
+  });
+
   it("offers no tool to give work to Leads, and says why in the status, on a machine whose Git is missing or too old", async () => {
     const s = await sandbox();
     const before = process.env.PATH;

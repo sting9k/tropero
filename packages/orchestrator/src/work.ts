@@ -3,13 +3,14 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { TroperoError, isTroperoError, type Clock, type SessionId, type ToolDefinition } from "@tropero/core";
 import { addWorktree, blockers, canonicalPath, currentBranch, inspectRemoval, removeWorktree, repoFacts, resolveCommit, withPrefix, type RemovalFindings } from "@tropero/git";
-import type { ApprovalRow, AssignmentRow, LeadMode, Ledger, SessionRow, WorkReportRow, WorkStore, WorktreeRow } from "@tropero/ledger";
-import { NO_DECLARATION, declarationAt, runCommand, type ProjectDeclaration } from "@tropero/project";
+import type { ApprovalRow, AssignmentRow, Claims, CriterionClaim, LeadMode, Ledger, SessionRow, WorkReportRow, WorkStore, WorktreeRow } from "@tropero/ledger";
+import { NO_DECLARATION, declarationAt, runCommand, type Declared, type ProjectDeclaration } from "@tropero/project";
 import type { Intents, Said } from "./intent.ts";
 import { normalizeLane } from "./lanes.ts";
 import { assignmentBrief, plural, quoteAgentText, truncateMiddle, workStopMessage, type AssignmentView, type WorkReportView } from "./messages.ts";
-import { END_WORK, STOP_LEAD, delegateWorkTool } from "./tools.ts";
-import type { CloseReport, InboxItem, OrchestratorLimits, Retirement, StopReport, WorkEnd, WorkOptions } from "./types.ts";
+import { INTEGRATE, Submissions } from "./submissions.ts";
+import { END_WORK, INTEGRATE_BRANCH, STOP_LEAD, SUBMIT_WORK, delegateWorkTool } from "./tools.ts";
+import type { CloseReport, Decision, InboxItem, Integration, OrchestratorLimits, Retirement, StopReport, Submitted, WorkEnd, WorkOptions } from "./types.ts";
 
 /** `kind` của tin báo một Lead rằng việc của nó vừa bị ghế giám sát dừng. */
 export const WORK_STOP_KIND = "work_stop";
@@ -47,6 +48,8 @@ export interface WorkDeps {
   options: WorkOptions | null;
   /** Xếp một vòng xử lý: có báo cáo mới cho một Manager, hoặc một tin mới cho một Lead. */
   wake(): void;
+  /** Xếp một vòng xử lý cho một phiên: có tin mới cho nó trong hộp thư đi. */
+  touch(id: SessionId): void;
   onNeedsHuman(item: InboxItem): void;
   onError(error: unknown): void;
   /** Ném lỗi khi một Lead với provider và chế độ này không mở được trên host. */
@@ -59,6 +62,8 @@ export interface WorkDeps {
   agentsAtWork(seatId: SessionId): string[];
   /** Dừng mọi agent đang có nhiệm vụ mở của một ghế, cùng cây con của chúng. */
   stopAgents(seat: SessionRow, detail: string, operation: string): Promise<Array<{ agent: string; report: StopReport }>>;
+  /** Các chỗ một bộ lời khai không khớp với tiêu chí của một phân công. */
+  claimProblems(callerId: SessionId, acceptance: string[], criteria: CriterionClaim[]): string[];
 }
 
 /** Kết quả của `delegate_work`: thứ đã được ghi vào sổ cái trước khi worktree có trên đĩa. */
@@ -74,6 +79,7 @@ export interface Delegated {
 
 /**
  * Việc một Manager giao cho các Lead (G9): phân công, worktree của nó, và đường gỡ worktree có phép chứng minh.
+ * Việc nộp và tích hợp nhánh của một phân công nằm ở `Submissions`; lớp này là cửa duy nhất tới nó.
  *
  * Vòng đời một phân công: `preparing` (worktree đang được tạo, `setup` đang chạy) → `open` (Lead đang làm) → `ending`
  * (ghế đã đóng, worktree chờ gỡ) → `ended`; hoặc `preparing` → `failed` khi worktree không dựng được.
@@ -97,6 +103,7 @@ export class Work {
   private readonly closing = new AbortController();
   /** Worktree đang được xét hoặc gỡ: lệnh của người, tool của Manager và vòng quét không cùng chạy Git trên một thư mục. */
   private readonly settling = new Map<number, Promise<Retirement>>();
+  private readonly submissions: Submissions;
 
   constructor(deps: WorkDeps) {
     this.deps = deps;
@@ -105,31 +112,60 @@ export class Work {
     this.clock = deps.clock;
     this.limits = deps.limits;
     this.options = deps.options;
+    this.submissions = new Submissions({
+      ledger: deps.ledger,
+      clock: deps.clock,
+      limits: deps.limits,
+      dir: deps.options?.dir ?? null,
+      closing: this.closing.signal,
+      wake: deps.wake,
+      touch: deps.touch,
+      onNeedsHuman: deps.onNeedsHuman,
+      onError: deps.onError,
+      declared: (project, commit) => this.declared(project, commit),
+      trusted: (project) => deps.options?.trusted(project) === true,
+      root: (project) => this.root(project),
+      claimProblems: deps.claimProblems,
+    });
   }
 
   /**
-   * Tool giao việc của một Manager. Chỉ có khi dự án của nó là một repo Git: khoá dự án của một repo là thư mục Git chung (D57),
-   * nên hai lần `stat` là đủ, không phải chạy Git ở mỗi lần hỏi danh sách tool.
+   * Tool về phân công của một ghế. Manager có tool giao việc khi dự án của nó là một repo Git: khoá dự án của một repo là thư mục
+   * Git chung (D57), nên hai lần `stat` là đủ, không phải chạy Git ở mỗi lần hỏi danh sách tool. Lead mang phân công có tool nộp.
    */
-  tools(seat: Pick<SessionRow, "role" | "project">): ToolDefinition[] {
-    if (this.options === null || seat.role !== "manager" || seat.project === null) return [];
+  tools(seat: Pick<SessionRow, "role" | "project"> & { managed: boolean }): ToolDefinition[] {
+    if (this.options === null) return [];
+    if (seat.role === "lead") return seat.managed ? [SUBMIT_WORK] : [];
+    if (seat.role !== "manager" || seat.project === null) return [];
     if (!existsSync(path.join(seat.project, "HEAD")) || !existsSync(path.join(seat.project, "objects"))) return [];
-    return [delegateWorkTool(this.limits.maxOpenAssignments), STOP_LEAD, END_WORK];
+    return [delegateWorkTool(this.limits.maxOpenAssignments), INTEGRATE_BRANCH, STOP_LEAD, END_WORK];
   }
 
-  /** Tiến trình sắp tắt: dừng lệnh `setup` đang chạy. Phân công đang được chuẩn bị ở lại `preparing`; `recover` của lần chạy sau dọn nó. */
+  /**
+   * Tiến trình sắp tắt: dừng lệnh `setup` và cổng đang chạy. Phân công đang được chuẩn bị ở lại `preparing` và lần nộp đang xét
+   * ở lại `checking`; `recover` của lần chạy sau dọn cả hai.
+   */
   stop(): void {
     this.closing.abort();
   }
 
-  /** Số phân công đang được chuẩn bị, cho số đo nội bộ. */
-  get preparingCount(): number {
-    return this.preparing.size;
+  /** Số mục trong các bảng trong bộ nhớ, cho số đo nội bộ. */
+  get counts(): Record<string, number> {
+    const { queues, holds } = this.submissions.counts;
+    return { preparingWork: this.preparing.size, settlingWorktrees: this.settling.size, worktreeRetries: this.retries.size, submissionQueues: queues, submissionHolds: holds };
   }
 
-  /** Chờ mọi phân công đang được chuẩn bị mở xong hoặc hỏng hẳn. */
+  /** Còn việc đang chạy ở nền: một phân công đang được chuẩn bị, hoặc một lần nộp đang được xét hay đưa vào nhánh đích. */
+  get busy(): boolean {
+    return this.preparing.size > 0 || this.submissions.busy;
+  }
+
+  /** Chờ mọi việc đang chạy ở nền xong hoặc hỏng hẳn. */
   async settled(): Promise<void> {
-    while (this.preparing.size > 0) await Promise.all(this.preparing.values());
+    while (this.busy) {
+      await Promise.all(this.preparing.values());
+      await this.submissions.settled();
+    }
   }
 
   // --- Giao việc (D69, D70) ---
@@ -173,8 +209,7 @@ export class Work {
     }
     const handle = `lead-${this.ledger.nextSequence("handle:lead")}`;
     const words = slug(input.title);
-    // Đường dẫn thật: Git, host và sổ cái phải gọi thư mục này bằng cùng một tên.
-    const root = path.join(await canonicalPath(options.dir), "worktrees", `${slug(path.basename(project) === ".git" ? path.basename(path.dirname(project)) : path.basename(project)) || "project"}-${createHash("sha256").update(project).digest("hex").slice(0, 8)}`);
+    const root = await this.root(project);
     const name = await this.freeName(project, root, words === "" ? handle : `${handle}-${words}`);
     const directory = path.join(root, name);
     // Từ đây tới lúc phân công nằm trong sổ cái không còn `await`: hai lời giao sát nhau không cùng lọt qua trần.
@@ -214,8 +249,14 @@ export class Work {
   }
 
   /** Điều người khai cho dự án ở một commit (D74). Dự án chưa được tin thì file không được đọc: không lệnh nào trong đó chạy. */
-  private async declared(project: string, commit: string) {
-    return this.options?.trusted(project) ? declarationAt(project, commit) : ({ ok: true, declaration: NO_DECLARATION, declared: false } as const);
+  private async declared(project: string, commit: string): Promise<Declared> {
+    return this.options?.trusted(project) ? declarationAt(project, commit) : { ok: true, declaration: NO_DECLARATION, declared: false };
+  }
+
+  /** Thư mục chứa mọi worktree của một dự án. Đường dẫn thật: Git, host và sổ cái phải gọi nó bằng cùng một tên. */
+  private async root(project: string): Promise<string> {
+    const named = slug(path.basename(project) === ".git" ? path.basename(path.dirname(project)) : path.basename(project)) || "project";
+    return path.join(await canonicalPath((this.options as WorkOptions).dir), "worktrees", `${named}-${createHash("sha256").update(project).digest("hex").slice(0, 8)}`);
   }
 
   /** Tên worktree chưa ai dùng: sổ cái này, nhánh, ref lưu và thư mục đều chưa có nó. Một nhà tropero khác trên cùng repo có thể đã lấy cùng số. */
@@ -293,6 +334,7 @@ export class Work {
    * (phiên host tạo dở thì bộ đối soát dừng), nên việc được ghi là chưa bắt đầu.
    */
   async recover(): Promise<void> {
+    this.submissions.recover();
     for (const assignment of this.store.standingAssignments()) {
       if (assignment.state === "preparing" && !this.preparing.has(assignment.id)) await this.abandon(assignment, "tropero was stopped while it was setting up the worktree for this work");
     }
@@ -312,6 +354,27 @@ export class Work {
       await this.settle(worktree, null);
     }
     for (const id of this.retries.keys()) if (!["preparing", "ready"].includes(this.store.getWorktree(id)?.state ?? "")) this.retries.delete(id);
+    this.submissions.advance();
+  }
+
+  // --- Nộp và tích hợp (D75) ---
+
+  /** Một Lead nộp nhánh của phân công nó đang mang. */
+  submit(lead: SessionRow, claims: Claims): Promise<Submitted> {
+    const assignment = this.assignmentOf(lead);
+    if (!assignment || assignment.state !== "open") {
+      throw new TroperoError({ category: "invalid_request", operation: "tool.submit_work", message: "You carry no open assignment, so there is no branch to submit.", nextAction: "End your turn." });
+    }
+    return this.submissions.submit(lead, assignment, this.store.getWorktree(assignment.worktreeId) as WorktreeRow, claims);
+  }
+
+  /** Quyết định đưa lần nộp đang chờ của một Lead vào nhánh đích: của Manager của dự án, hoặc của người gõ thay nó. */
+  async integrate(caller: SessionRow, input: { staff: string; head: string; byUser: boolean }): Promise<Integration> {
+    const operation = "tool.integrate_branch";
+    const assignment = this.requireWork(caller, input.staff, operation);
+    this.requireOpen(assignment, operation, "integrate");
+    const landing = await this.submissions.integrate(input.byUser ? "the user" : (caller.handle ?? caller.id), assignment, input);
+    return { handle: assignment.handle, title: assignment.title, branch: (this.store.getWorktree(assignment.worktreeId) as WorktreeRow).branch, landing };
   }
 
   // --- Dừng và kết thúc (D77) ---
@@ -400,6 +463,7 @@ export class Work {
   async end(assignment: AssignmentRow, lead: SessionRow, askedBy: SessionId | null): Promise<{ closed: CloseReport; work: WorkEnd }> {
     const closed = await this.deps.closeLead(lead, () => {
       this.store.moveAssignment(assignment.id, ["open"], "ending");
+      this.submissions.abandon(assignment);
     });
     return { closed, work: await this.resume(assignment, askedBy) };
   }
@@ -516,6 +580,7 @@ export class Work {
   }
 
   private item(approval: ApprovalRow): InboxItem {
+    if (approval.kind === INTEGRATE) return this.submissions.item(approval);
     const worktree = this.worktreeOf(approval);
     const assignment = worktree ? this.store.assignmentOfWorktree(worktree.id) : null;
     const who = assignment?.handle ?? worktree?.name ?? approval.subject;
@@ -540,11 +605,15 @@ export class Work {
    * Quyết định của người về một mục chờ duyệt. Chỉ lệnh của người tới được đây: không tool nào của agent gọi nó (D73).
    * Duyệt một việc làm mất dữ liệu phải gõ lại tên nhánh (`confirm`), hoặc `yes` cho kịch bản.
    */
-  async decide(input: { id: number; approve: boolean; confirm?: string | null; yes?: boolean }): Promise<{ id: number; approved: boolean; what: string; outcome: Retirement }> {
+  async decide(input: { id: number; approve: boolean; confirm?: string | null; yes?: boolean }): Promise<Decision> {
     const operation = "orchestrator.decide";
     const refuse = (category: "invalid_request" | "target_not_found", message: string, nextAction: string) => new TroperoError({ category, operation, message, nextAction });
     const found = this.store.getApproval(input.id);
     if (!found) throw refuse("target_not_found", `Nothing numbered ${input.id} is waiting for your approval.`, 'Run "tropero inbox" to see what is waiting.');
+    if (found.kind === INTEGRATE) {
+      if (found.state !== "open") throw refuse("invalid_request", `Item ${input.id} was already ${found.state}.`, 'Run "tropero inbox" to see what is still waiting.');
+      return this.submissions.decide(found, input.approve);
+    }
     const subject = this.worktreeOf(found);
     // Vòng quét đang xét đúng worktree này: chờ nó xong, vì nó có thể vừa gỡ được mà không cần ai duyệt.
     if (subject) await this.settling.get(subject.id)?.catch(() => undefined);
@@ -565,11 +634,11 @@ export class Work {
         if (assignment) this.store.moveAssignment(assignment.id, ["ending"], "ended", "worktree kept");
       });
       this.retries.delete(worktree.id);
-      return { id: approval.id, approved: false, what, outcome: { state: "kept" } };
+      return { kind: "remove_worktree", id: approval.id, approved: false, what, outcome: { state: "kept" } };
     }
     try {
       // Xét lại ngay trước khi gỡ: thứ được giữ dưới ref là đầu nhánh lúc này, không phải lúc mục được tạo.
-      return { id: approval.id, approved: true, what, outcome: await this.alone(worktree.id, async () => this.remove(worktree, await this.inspect(worktree), true)) };
+      return { kind: "remove_worktree", id: approval.id, approved: true, what, outcome: await this.alone(worktree.id, async () => this.remove(worktree, await this.inspect(worktree), true)) };
     } catch (error) {
       // Quyết định chưa có hiệu lực nào: mục trở lại hàng chờ, kèm lý do.
       this.store.reopenApproval(approval.id, messageOf(error));
@@ -607,7 +676,7 @@ export class Work {
     const body =
       report.event === NOT_STARTED
         ? `tropero could not set up the worktree for this work, so ${assignment.handle} was never opened and nothing of the project was changed. The cause:\n${quoteAgentText(detail.reason ?? "(not recorded)")}`
-        : `(${report.event})`;
+        : (this.submissions.reportBody(report, assignment) ?? `(${report.event})`);
     return { lead: assignment.handle, title: assignment.title, event: report.event, ageMs: this.clock.now() - report.createdAt, body };
   }
 }

@@ -364,7 +364,7 @@ export interface ExpireReport {
   tasks: number;
   mail: number;
   intents: number;
-  /** Phân công đã kết thúc: mục tiêu như Manager viết. */
+  /** Phân công đã kết thúc: mục tiêu như Manager viết, lời khai của các lần nộp và đoạn đầu ra của các lần chạy cổng. */
   assignments: number;
   /** Lượt này đã chạm trần mỗi lượt: còn mục đủ điều kiện, nên gọi lại sớm. */
   more: boolean;
@@ -1821,13 +1821,12 @@ export class Ledger {
         before,
         limit,
       );
-      const assignments = this.run(
-        "UPDATE assignments SET body = '', expired_at = ?1 WHERE id IN (SELECT id FROM assignments WHERE expired_at IS NULL AND ended_at IS NOT NULL AND ended_at < ?2 ORDER BY ended_at LIMIT ?3)",
-        now,
-        before,
-        limit,
-      );
-      return { tasks: tasks.length, mail, intents, assignments, more: tasks.length === limit || mail === limit || intents === limit || assignments === limit };
+      const assignments = this.all("SELECT id FROM assignments WHERE expired_at IS NULL AND ended_at IS NOT NULL AND ended_at < ?1 ORDER BY ended_at LIMIT ?2", before, limit).map((row) => Number(row.id));
+      for (const id of assignments) {
+        this.run("UPDATE assignments SET body = '', expired_at = ? WHERE id = ?", now, id);
+        this.work.expireSubmissions(id);
+      }
+      return { tasks: tasks.length, mail, intents, assignments: assignments.length, more: tasks.length === limit || mail === limit || intents === limit || assignments.length === limit };
     });
   }
 
@@ -1892,6 +1891,11 @@ export class Ledger {
     }
     for (const row of this.all("SELECT a.handle FROM assignments a JOIN worktrees w ON w.id = a.worktree_id WHERE a.state = 'open' AND w.state <> 'ready'")) {
       problems.push(`assignment ${String(row.handle)} is open but its worktree is not ready`);
+    }
+    for (const row of this.all(
+      "SELECT a.handle, COUNT(*) AS n, MAX(a.state) AS state FROM submissions s JOIN assignments a ON a.id = s.assignment_id WHERE s.state IN ('queued', 'checking', 'waiting', 'integrating') GROUP BY a.id HAVING COUNT(*) > 1 OR MAX(a.state) <> 'open'",
+    )) {
+      problems.push(Number(row.n) > 1 ? `assignment ${String(row.handle)} has ${Number(row.n)} submissions in the queue` : `assignment ${String(row.handle)} is ${String(row.state)} but still has a submission in the queue`);
     }
     return problems;
   }

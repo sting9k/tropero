@@ -3,42 +3,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import type { SessionRow } from "@tropero/ledger";
-import { TOOLS, busy, project, quiesce, reply, repo, sh, until, world, type Tuning } from "./world.ts";
-
-const ASKED = "Make the login retry three times. Do not change the public API.";
-const WORK = { title: "Retry the login", goal: "The retry lives in src/auth.", acceptance: ["The login retries three times."] };
-/** Lead của `world()` là lead-1, nên Lead đầu tiên được giao việc là lead-2. */
-const NAME = "lead-2-retry-the-login";
-const BRANCH = `tropero/${NAME}`;
-const KEPT = `refs/tropero/kept/${NAME}`;
-
-/** Một Manager trong một repo Git thật, đã nghe người nói `said` (`null`: người chưa nói gì). */
-async function shop(options: { declare?: unknown; tuning?: Tuning; said?: string | null } = {}) {
-  const dir = repo(options.declare);
-  const home = project();
-  const w = await world({}, { ...TOOLS, ...options.tuning, work: { dir: home, trusted: () => true } });
-  const manager = await w.orchestrator.openSeat({ role: "manager", provider: "fake/model", cwd: dir });
-  if (options.said !== null) await w.say(options.said ?? ASKED, manager);
-  const promptOf = (session: SessionRow) => w.host.specOf(session.hostSessionId)?.prompt ?? "";
-  const refused = async (caller: SessionRow, tool: string, args: Record<string, unknown>) => {
-    const result = await w.tool(caller, tool, args);
-    assert.equal(result.isError, true, result.text);
-    return result.text;
-  };
-  /** Giao một việc và chờ Lead của nó mở xong lượt đầu. */
-  const give = async (work: Record<string, unknown> = WORK, handle = "lead-2") => {
-    await w.ok(manager, "delegate_work", work);
-    await w.orchestrator.settled();
-    const lead = w.ledger.findSessionByHandle(handle) as SessionRow;
-    assert.ok(lead, `${handle} was opened`);
-    await w.host.waitForTurn(lead.hostSessionId, 2_000);
-    return lead;
-  };
-  const branches = () => sh(dir, "for-each-ref", "--format=%(refname)", "refs/heads/tropero", "refs/tropero").split("\n").filter(Boolean);
-  const managerInbox = async () => (await w.inboxOf(manager)).join("\n\n");
-  const stateOf = (handle: string) => w.ledger.work.assignmentNamed(handle)?.state;
-  return { w, manager, dir, home, promptOf, refused, give, branches, managerInbox, stateOf };
-}
+import { ASKED, BRANCH, KEPT, NAME, TOOLS, WORK, busy, project, quiesce, reply, sh, shop, until, world } from "./world.ts";
 
 describe("a Manager giving work to a Lead", () => {
   it("opens the Lead in a worktree and on a branch of its own, and what the user said reaches that Lead and its agents word for word", async () => {
@@ -91,7 +56,7 @@ describe("a Manager giving work to a Lead", () => {
     const manager = await w.orchestrator.openSeat({ role: "manager", provider: "fake/model", cwd: project() });
     await w.say(ASKED, manager);
     const names = (session: SessionRow) => w.orchestrator.toolsFor(session.id).map((tool) => tool.name);
-    assert.deepEqual(["delegate_work", "stop_lead", "end_work"].filter((name) => names(manager).includes(name) || names(w.lead).includes(name)), []);
+    assert.deepEqual(["delegate_work", "integrate_branch", "stop_lead", "end_work", "submit_work"].filter((name) => names(manager).includes(name) || names(w.lead).includes(name)), []);
     const result = await w.tool(manager, "delegate_work", WORK);
     assert.deepEqual([result.isError, result.text.split("\n")[0]], [true, 'Tool "delegate_work" is not available to this session.']);
   });
@@ -236,7 +201,7 @@ describe("ending a piece of work", () => {
     assert.equal(existsSync(path.join(lead.cwd, "notes.txt")), true);
 
     const decided = await s.w.orchestrator.decide({ id: 1, approve: true, confirm: BRANCH });
-    assert.deepEqual([decided.approved, decided.outcome], [true, { state: "removed", keptRef: null }]);
+    assert.deepEqual([decided.approved, decided.kind === "remove_worktree" && decided.outcome], [true, { state: "removed", keptRef: null }]);
     assert.deepEqual([existsSync(lead.cwd), s.branches(), s.stateOf("lead-2"), s.w.orchestrator.inbox()], [false, [], "ended", []]);
     await assert.rejects(s.w.orchestrator.decide({ id: 1, approve: false }), /Item 1 was already approved\./);
     await quiesce(s.w);
@@ -248,7 +213,7 @@ describe("ending a piece of work", () => {
     litter(lead.cwd);
     await s.w.ok(s.manager, "end_work", { staff: "lead-2" });
     const decided = await s.w.orchestrator.decide({ id: 1, approve: false });
-    assert.deepEqual([decided.approved, decided.outcome], [false, { state: "kept" }]);
+    assert.deepEqual([decided.approved, decided.kind === "remove_worktree" && decided.outcome], [false, { state: "kept" }]);
     s.w.advance(60 * 60_000);
     await s.w.orchestrator.pump();
     const assignment = s.w.ledger.work.assignmentNamed("lead-2");

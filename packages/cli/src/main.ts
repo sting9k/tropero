@@ -290,16 +290,21 @@ function workEnded(work: import("@tropero/orchestrator").WorkEnd): string {
 /** `tropero approve 3 tropero/lead-2-retry` và `tropero deny 3`: quyết một mục chờ duyệt (D73). Chỉ người quyết được; không agent nào có tool này. */
 async function decide(args: Parsed, io: CliIo, approve: boolean): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
+  const { describeLanding } = await import("@tropero/orchestrator");
   const verb = approve ? "approve" : "deny";
   const id = Number(args.positional[1]);
   if (!Number.isInteger(id) || id <= 0) throw new Error(`${verb} needs the number of an item, as "tropero inbox" prints it in its commands, for example: tropero ${verb} 3`);
   const confirm = args.positional[2];
-  const done = await controlRequest<{ id: number; approved: boolean; what: string; outcome: import("@tropero/orchestrator").Retirement }>(troperoHome(), "POST", "decide", {
+  const done = await controlRequest<import("@tropero/orchestrator").Decision>(troperoHome(), "POST", "decide", {
     id,
     approve,
     ...(confirm !== undefined ? { confirm } : {}),
     ...(args.flags.has("yes") ? { yes: true } : {}),
   });
+  if (done.kind === "integrate") {
+    io.out(done.approved ? describeLanding(done.landing, done.work, true) : `Denied item ${done.id}: ${done.what} does not happen. ${done.work.handle} and its Manager are told that you declined; tell the Manager what you want changed.`);
+    return 0;
+  }
   if (!done.approved) {
     io.out(`Denied item ${done.id}: ${done.what} and its branch stay as they are, and tropero does not touch them again.`);
     return 0;

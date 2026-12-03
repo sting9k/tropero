@@ -330,7 +330,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             throw new TroperoError({ category: "invalid_request", operation: "control.decide", message: 'A whole number in "id" and true or false in "approve" are required.' });
           }
           const decided = await orchestrator.decide({ id: body.id, approve: body.approve, ...(typeof body.confirm === "string" ? { confirm: body.confirm } : {}), ...(body.yes === true ? { yes: true } : {}) });
-          log(`the user ${decided.approved ? "approved" : "denied"} item ${decided.id}: removing ${decided.what} (${decided.outcome.state})`);
+          log(`the user ${decided.approved ? "approved" : "denied"} item ${decided.id}: ${decided.kind === "integrate" ? `${decided.what} (${decided.landing.state})` : `removing ${decided.what} (${decided.outcome.state})`}`);
           return send(200, decided);
         }
         if (req.method === "POST" && route === "answer") {

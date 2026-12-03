@@ -44,6 +44,7 @@ const LIMITS: LimitRow[] = [
   ["maxDelegationsPerTask", "maxDelegationsPerTask", "integer", "Delegations an agent may make within one task"],
   ["maxResumes", "maxResumes", "integer", "Times one agent session may be continued"],
   ["maxOpenAssignments", "maxOpenAssignments", "integer", "Pieces of work a Manager may have open in one project at the same time, each with a Lead and a worktree of its own", null, 1],
+  ["submitMaxReturns", "submitMaxReturns", "integer", "Times in a row a Lead's submitted branch may be sent back before its Manager is told", null, 1],
   ["taskMaxTurns", "taskMaxTurns", "integer", "Turns one task may take; 0 turns the limit off"],
   ["taskMaxTokens", "taskMaxTokens", "integer", "Input plus output tokens one task may use; 0 turns the limit off"],
   ["taskMaxWallSeconds", "taskMaxWallMs", "seconds", "Time one task may take, not counting waits for its owner; 0 turns the limit off"],

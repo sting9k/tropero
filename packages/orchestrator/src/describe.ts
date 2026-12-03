@@ -1,7 +1,7 @@
 import { isTroperoError, type ToolResult } from "@tropero/core";
 import { describeLane } from "./lanes.ts";
 import { describeAge, plural, quoteAgentText, truncateMiddle } from "./messages.ts";
-import type { AgentState, AgentView, Delegation, StopReport, WorkEnd } from "./types.ts";
+import type { AgentState, AgentView, Delegation, Integration, Landing, StopReport, Submitted, WorkEnd } from "./types.ts";
 import type { Delegated } from "./work.ts";
 
 // Câu trả lời của tool, viết cho agent đọc: chuyện gì vừa xảy ra và nên làm gì tiếp.
@@ -87,6 +87,53 @@ export function describeDelegatedWork(done: Delegated): string {
     `tropero is setting up its worktree${done.setup ? " and running the project's setup command in it" : ""}; ${done.handle} opens when that is done, with what the user said to you attached word for word. If the setup fails, a [tropero] message tells you.`,
     `Nothing arrives while ${done.handle} works. tropero writes to you when there is something for you to decide; until then there is nothing to do about it. list_staff shows it once it has opened.`,
   ].join("\n");
+}
+
+const sha = (commit: string) => commit.slice(0, 10);
+
+/** Câu trả lời của `submit_work`: tropero sẽ kiểm gì, và Lead làm gì trong lúc chờ. */
+export function describeSubmitted(done: Submitted): string {
+  const lane = done.lane && !(done.lane.length === 1 && done.lane[0] === ".") ? `that it changed only files under ${done.lane.join(", ")}; ` : "";
+  const gates =
+    done.gates === null
+      ? "The project file on that branch cannot be read right now, so the check waits until the user has fixed it."
+      : done.gates.length === 0
+        ? "No command of the user's runs on the work of this project, so what you checked yourself is all the checking there is."
+        : `Then it runs the project's ${done.gates.length === 1 ? "gate" : "gates"} on the result: ${done.gates.join(", ")}.`;
+  return [
+    `Submitted: branch ${done.branch} at ${sha(done.head)}, to go into ${done.target}.${done.replaced ? " Your earlier submission, which had no outcome yet, is withdrawn." : ""}`,
+    `tropero now checks ${lane}that it joins ${done.target} without conflicts. ${gates}`,
+    "The outcome arrives as a [tropero] message: end your turn now, and add no commits to the branch until it arrives.",
+  ].join("\n");
+}
+
+/** Một lần nộp đã có quyết định đang ở đâu, nói với người đã quyết. `you`: người đọc là người dùng, không phải Manager. */
+export function describeLanding(landing: Landing, work: { handle: string; branch: string }, you: boolean): string {
+  switch (landing.state) {
+    case "integrated":
+      return (
+        `Integrated: ${landing.target} is now at ${sha(landing.commit)}, ${landing.merged ? `a merge commit tropero made of ${work.branch} at ${sha(landing.head)}` : `the head of ${work.branch}`}; tropero checked that ${sha(landing.head)} is an ancestor of ${landing.target}.` +
+        (landing.checkout ? ` The checkout at ${landing.checkout} was fast-forwarded with it.` : "") +
+        ` ${work.handle} has been told.${you ? "" : ` Its assignment is still open: call end_work when there is nothing more for it to do.`}`
+      );
+    case "approval":
+      return landing.why === "user"
+        ? you
+          ? `Recorded. Item ${landing.approval} of "tropero inbox" now asks for your approval of this integration.`
+          : `Decision recorded. This integration also needs the user's approval, so tropero has asked the user (item ${landing.approval} of "tropero inbox") and ${landing.target} has not moved yet. A work report tells you when it is integrated, or that the user declined. There is nothing more for you to do about it now.`
+        : `${you ? "Approved, but" : "Decision recorded, but"} ${landing.target} has not moved: it is checked out in a directory with changes that are not committed, and tropero never moves a branch under files someone is working on. ${you ? `Item ${landing.approval} of "tropero inbox" lists them.` : `The user has been asked to commit or put them aside (item ${landing.approval} of "tropero inbox").`} tropero integrates on its own once that checkout is clean${you ? "." : "; a work report tells you."}`;
+    case "rechecking":
+      return `${you ? "Approved." : "Decision recorded."} ${landing.target} has moved since tropero checked this submission, so tropero is checking it again on ${landing.target} as it is now. If it passes, tropero integrates it without asking again; if not, it goes back to ${work.handle}. ${you ? '"tropero status" shows which.' : "A work report tells you which."}`;
+    case "returned":
+      return `Not integrated: the submission went back to ${work.handle} (${landing.reason}). ${work.handle} has been told what to fix and will submit again.`;
+    case "failed":
+      return `Not integrated yet: Git reported an error (${landing.reason}). ${you ? "Your approval" : "Your decision"} stands and tropero tries again on its own${you ? "." : "; a work report tells you the outcome."}`;
+  }
+}
+
+/** Câu trả lời của `integrate_branch`. */
+export function describeIntegration(done: Integration): string {
+  return describeLanding(done.landing, done, false);
 }
 
 /** Câu trả lời của `stop_lead`. */

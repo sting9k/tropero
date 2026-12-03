@@ -10,6 +10,7 @@ import {
   blockers,
   buildCandidate,
   changedPaths,
+  checkoutDetached,
   diffStat,
   fileAt,
   gitVersion,
@@ -22,6 +23,7 @@ import {
   resolveCommit,
   treeState,
   validRebuildable,
+  worktreeAt,
 } from "@tropero/git";
 
 const roots: string[] = [];
@@ -122,6 +124,48 @@ describe("a worktree tropero creates", () => {
     sh(repo, "branch", "tropero/w", base);
     await assert.rejects(addWorktree(repo, { path: at("w"), branch: "tropero/w", base, reason: "test" }), /already exists/);
     assert.equal(existsSync(at("w")), false);
+  });
+});
+
+describe("the checkout where the user's commands run on a candidate commit", () => {
+  it("is at exactly that commit each time: tracked files are reset, untracked ones go, ignored ones stay; it comes back when its directory was deleted", async () => {
+    const { repo, base, at } = repository({ "README.md": "one\n", ".gitignore": "node_modules/\n" });
+    const next = commit(repo, "second", { "README.md": "two\n", "new.txt": "new\n" });
+    const dir = at("gates");
+
+    await checkoutDetached(repo, { path: dir, commit: base, reason: "test" });
+    assert.equal(sh(dir, "rev-parse", "HEAD"), base);
+    assert.equal((await worktreeAt(repo, dir))?.branch, null);
+    // Thứ một lần chạy lệnh để lại: file đã theo dõi bị sửa, file lạ, và thư mục bị ignore.
+    write(dir, "README.md", "changed by a command\n");
+    write(dir, "left-over.txt", "x\n");
+    write(dir, "node_modules/dep/index.js", "x\n");
+
+    await checkoutDetached(repo, { path: dir, commit: next, reason: "test" });
+    assert.equal(sh(dir, "rev-parse", "HEAD"), next);
+    assert.equal(readFileSync(path.join(dir, "README.md"), "utf8"), "two\n");
+    assert.equal(existsSync(path.join(dir, "new.txt")), true);
+    assert.equal(existsSync(path.join(dir, "left-over.txt")), false);
+    assert.equal(existsSync(path.join(dir, "node_modules/dep/index.js")), true);
+    assert.equal(sh(repo, "rev-parse", "main"), next, "no branch moved");
+
+    rmSync(dir, { recursive: true, force: true });
+    await checkoutDetached(repo, { path: dir, commit: base, reason: "test" });
+    assert.equal(sh(dir, "rev-parse", "HEAD"), base);
+    assert.equal(existsSync(path.join(dir, "new.txt")), false);
+  });
+
+  it("refuses a directory that has a branch open, or that is not a worktree of the repository, and leaves it as it is", async () => {
+    const { repo, base, at } = repository();
+    await addWorktree(repo, { path: at("lead"), branch: "tropero/lead", base, reason: "test" });
+    write(at("lead"), "work.txt", "uncommitted\n");
+    await assert.rejects(checkoutDetached(repo, { path: at("lead"), commit: base, reason: "test" }), /has the branch tropero\/lead open/);
+    assert.equal(existsSync(path.join(at("lead"), "work.txt")), true);
+
+    mkdirSync(at("plain"), { recursive: true });
+    write(at("plain"), "mine.txt", "x\n");
+    await assert.rejects(checkoutDetached(repo, { path: at("plain"), commit: base, reason: "test" }), /not a worktree of this repository/);
+    assert.equal(existsSync(path.join(at("plain"), "mine.txt")), true);
   });
 });
 

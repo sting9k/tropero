@@ -39,7 +39,7 @@ import { TreeBudgets } from "./budget.ts";
 import { Audit } from "./audit.ts";
 import { Evidence, RESULT_REF, RESULT_REFS, endedCleanly } from "./evidence.ts";
 import { formatTokens, isRunning, label } from "./format.ts";
-import { describeAgents, describeDelegatedWork, describeDelegation, describeError, describeStop, describeWorkEnd, describeWorkStop, stopFailures } from "./describe.ts";
+import { describeAgents, describeDelegatedWork, describeDelegation, describeError, describeIntegration, describeStop, describeSubmitted, describeWorkEnd, describeWorkStop, stopFailures } from "./describe.ts";
 import { Intents } from "./intent.ts";
 import { Models } from "./models.ts";
 import { RootHealth } from "./root-health.ts";
@@ -129,7 +129,7 @@ const WORKER_TOOLS = new Set(["report_result", "await_owner", "notify_owner", "a
 /** Tool thư giữa các ghế (D59). Như tool của agent, đó là lời của chính phiên gọi: người không gọi thay được. */
 const MAIL_TOOLS = new Set([MESSAGE_SUPERVISOR.name, MESSAGE_STAFF.name, MESSAGE_PEER.name]);
 /** Tool của Manager làm thay đổi việc đã giao (D77). Người gọi thay từ dòng lệnh thì Manager được báo bằng một tin riêng. */
-const WORK_TOOLS = new Set(["delegate_work", "stop_lead", "end_work"]);
+const WORK_TOOLS = new Set(["delegate_work", "integrate_branch", "stop_lead", "end_work"]);
 /** `kind` của tin báo một ghế giám sát rằng người vừa gọi một tool của nó từ dòng lệnh. */
 const OPERATOR_KIND = "operator";
 /**
@@ -171,7 +171,8 @@ const CONSTRAINTS_MAX = 8;
 const WRITES_MAX = 20;
 
 /** Thứ `toolsFor` cần biết về một phiên, kể cả phiên chưa kịp vào sổ cái. */
-type Identity = { role: SessionRole; cwd: string; project: string | null; definition: string | null; depth: number };
+/** `managed`: ghế Lead của một phân công (D69). */
+type Identity = { role: SessionRole; cwd: string; project: string | null; definition: string | null; depth: number; managed: boolean };
 /** Ai nói: chủ của agent, hoặc người dùng gõ thay chủ ở dòng lệnh. Lời tới agent ghi đúng tên người nói. */
 type Actor = "owner" | "human";
 /** Một phiên đang được tạo: chưa có trong sổ cái nhưng đã chiếm chỗ trong cây và đã giữ làn. */
@@ -344,21 +345,24 @@ export class Orchestrator implements ToolSurface {
       intents: this.intents,
       options: options.work ?? null,
       wake: () => this.schedule(this.debounceMs),
+      touch: (id) => this.touch(id),
       onNeedsHuman: (item) => this.options.onNeedsHuman?.(item),
       onError: (error) => this.options.onError?.(error),
-      checkLead: (lead) => void this.seatSetup("lead", lead.provider, lead.cwd, lead.project, lead.mode, "tool.delegate_work"),
+      checkLead: (lead) => void this.seatSetup("lead", lead.provider, lead.cwd, lead.project, lead.mode, "tool.delegate_work", true),
       openLead: (lead) =>
         this.launchSeat({
           role: "lead",
           kind: "managed",
           // Chết giữa lúc mở: phân công được ghi là chưa bắt đầu (`Work.recover`), nên phiên host tạo dở không được nhận về.
           recovery: "discard",
-          setup: this.seatSetup("lead", lead.provider, lead.cwd, lead.project, lead.mode, "tool.delegate_work"),
+          setup: this.seatSetup("lead", lead.provider, lead.cwd, lead.project, lead.mode, "tool.delegate_work", true),
           ...lead,
         }),
       closeLead: (seat, onClose) => this.retireSeat(seat as Seat, "orchestrator.closeSeat", onClose),
       agentsAtWork: (seatId) => this.atWork(seatId),
       stopAgents: async (seat, detail, operation) => (await this.stopEach(this.agentsOf(seat), detail, operation, true)).map(({ target, report }) => ({ agent: target.handle ?? target.id, report })),
+      // Một lần nộp chưa nói việc đã xong: lời khai được kiểm như của một báo cáo `partial`, nên tiêu chí chưa đạt vẫn nộp được.
+      claimProblems: (callerId, acceptance, criteria) => this.reportProblems(callerId, acceptance, { status: "partial", criteria }),
     });
   }
 
@@ -394,8 +398,8 @@ export class Orchestrator implements ToolSurface {
       }
       const seen = this.chain;
       await seen;
-      // Phân công đang được chuẩn bị ở nền: Lead của nó mở xong (hoặc hỏng hẳn) thì mới coi là yên.
-      if (this.work.preparingCount > 0) {
+      // Việc đang chạy ở nền (phân công đang được chuẩn bị, lần nộp đang được xét): xong hoặc hỏng hẳn thì mới coi là yên.
+      if (this.work.busy) {
         await this.work.settled();
         continue;
       }
@@ -488,7 +492,7 @@ export class Orchestrator implements ToolSurface {
   }
 
   /** Phần của một phiên host do vai và chế độ của ghế quyết định. Ném lỗi khi chế độ không có, hoặc provider không giữ được nó. */
-  private seatSetup(role: SeatRole, provider: string, cwd: string, project: string | null, mode: LeadMode, operation: string) {
+  private seatSetup(role: SeatRole, provider: string, cwd: string, project: string | null, mode: LeadMode, operation: string, managed = false) {
     const title = SEAT_TITLE[role];
     if (role !== "lead" && mode !== "orchestrate") {
       throw new TroperoError({ category: "invalid_request", operation, message: `A ${title} has no "${String(mode)}" mode: it supervises and does not carry out work.`, nextAction: "Leave the mode out." });
@@ -509,7 +513,7 @@ export class Orchestrator implements ToolSurface {
     return {
       mode,
       spec: { systemPrompt, unattended: true, ...(capabilities ? { capabilities: [...capabilities] } : {}) },
-      definitionHash: configHash({ systemPrompt, capabilities }, this.toolsOf({ role, cwd, project, definition: null, depth: 0 })),
+      definitionHash: configHash({ systemPrompt, capabilities }, this.toolsOf({ role, cwd, project, definition: null, depth: 0, managed })),
     };
   }
 
@@ -539,7 +543,7 @@ export class Orchestrator implements ToolSurface {
     const root = this.requireSeat(input.session, operation);
     const handle = root.handle ?? root.id;
     if (this.renewing.has(root.id)) throw new TroperoError({ category: "agent_busy", operation, message: `${handle} is already being renewed.`, nextAction: "Wait for that renewal to finish." });
-    const setup = this.seatSetup(root.role, root.provider, root.cwd, root.project, input.mode ?? root.mode ?? DEFAULT_MODE[root.role], operation);
+    const setup = this.seatSetup(root.role, root.provider, root.cwd, root.project, input.mode ?? root.mode ?? DEFAULT_MODE[root.role], operation, root.kind === "managed");
 
     // Từ đây hộp thư đi giữ tin của phiên này (xem constructor): tin giao lúc này sẽ tới phiên host sắp bị dừng.
     this.renewing.add(root.id);
@@ -722,7 +726,7 @@ export class Orchestrator implements ToolSurface {
     const id = newSessionId();
     const requestId = newRequestId();
     const handle = `${definition.name}-${this.ledger.nextSequence(`handle:${definition.name}`)}`;
-    const identity: Identity = { role: "agent", cwd: caller.cwd, project: null, definition: definition.name, depth: this.depthOf(caller.id) + 1 };
+    const identity: Identity = { role: "agent", cwd: caller.cwd, project: null, definition: definition.name, depth: this.depthOf(caller.id) + 1, managed: false };
     // Giữ chỗ trước lần `await` đầu tiên: từ đây agent này đã tính vào sức chứa của chủ và của cây, và đã giữ làn của nó.
     this.starting.set(id, { ...identity, ownerId: caller.id, rootId: this.rootOf(caller.id), handle, writes });
     try {
@@ -1070,10 +1074,10 @@ export class Orchestrator implements ToolSurface {
   async callAsUser(input: { session: string; tool: string; args: unknown }): Promise<ToolResult> {
     const operation = "orchestrator.callAsUser";
     const session = this.requireNamed(input.session, operation);
-    // Tool của agent (báo cáo, hỏi chủ, ghi chú) là lời của chính agent: không ai nói thay nó được.
+    // Tool của agent (báo cáo, hỏi chủ, ghi chú) và lần nộp của một Lead là lời của chính phiên đó: không ai nói thay nó được.
     const offered = this.toolsOf(this.identityOf(session), this.views.openAgents(session.id).length > 0)
       .map((tool) => tool.name)
-      .filter((name) => !WORKER_TOOLS.has(name) && !MAIL_TOOLS.has(name));
+      .filter((name) => !WORKER_TOOLS.has(name) && !MAIL_TOOLS.has(name) && name !== "submit_work");
     if (!offered.includes(input.tool)) {
       throw new TroperoError({
         category: "invalid_request",
@@ -1797,6 +1801,10 @@ export class Orchestrator implements ToolSurface {
         }
         case "end_work":
           return { text: describeWorkEnd(await this.work.endWork(session, { staff: text("staff") })) };
+        case "submit_work":
+          return { text: describeSubmitted(await this.work.submit(session, { criteria: parseCriteria(input, name), gaps: text("gaps") })) };
+        case "integrate_branch":
+          return { text: describeIntegration(await this.work.integrate(session, { staff: text("staff"), head: text("head"), byUser: by === "human" })) };
         case "list_staff":
           return { text: this.supervision.list(session) };
         case "inspect_staff":
@@ -1961,7 +1969,7 @@ export class Orchestrator implements ToolSurface {
       repeats: this.repeats.size,
       compacted: this.compacted.size,
       cutTurns: this.roots.cutTurnCount,
-      preparingWork: this.work.preparingCount,
+      ...this.work.counts,
     };
   }
 
@@ -2591,7 +2599,7 @@ export class Orchestrator implements ToolSurface {
     // Giữ chỗ trước lần `await` đầu tiên. Agent được giao việc đã giữ chỗ (kèm làn của nó) trong `delegate`; phiên gốc giữ chỗ ở đây.
     const reserved = this.starting.has(id);
     if (!reserved) {
-      this.starting.set(id, { role: meta.role, cwd: spec.cwd, project: meta.project ?? null, definition: meta.definition ?? null, depth: 0, ownerId: null, rootId: id, handle: meta.handle ?? id, writes: null });
+      this.starting.set(id, { role: meta.role, cwd: spec.cwd, project: meta.project ?? null, definition: meta.definition ?? null, depth: 0, managed: meta.kind === "managed", ownerId: null, rootId: id, handle: meta.handle ?? id, writes: null });
     }
     try {
       const token = this.hasTools(spec.provider) ? this.ledger.issueToken(id) : null;
@@ -2624,7 +2632,7 @@ export class Orchestrator implements ToolSurface {
   }
 
   private identityOf(row: SessionRow): Identity {
-    return { role: row.role, cwd: row.cwd, project: row.project, definition: row.definition, depth: this.depthOf(row.id) };
+    return { role: row.role, cwd: row.cwd, project: row.project, definition: row.definition, depth: this.depthOf(row.id), managed: row.kind === "managed" };
   }
 
   /** Chuỗi chủ của một phiên, gần trước: chủ, chủ của chủ, … tới phiên gốc. Quan hệ đã đóng vẫn tính: chủ của một phiên không bao giờ đổi. */
@@ -3015,7 +3023,7 @@ export class Orchestrator implements ToolSurface {
       roster = `(agent definitions failed to load: ${error instanceof Error ? error.message : String(error)})`;
     }
     const names = new Set(own.map((tool) => tool.name));
-    return [...own, delegateTool(roster, this.limits.maxActiveAgents, this.modelChoices), ...OWNER_TOOLS.filter((tool) => !names.has(tool.name)), ...this.supervision.tools(identity)];
+    return [...own, delegateTool(roster, this.limits.maxActiveAgents, this.modelChoices), ...OWNER_TOOLS.filter((tool) => !names.has(tool.name)), ...this.work.tools(identity), ...this.supervision.tools(identity)];
   }
 
 }
