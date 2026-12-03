@@ -56,8 +56,9 @@ describe("supervising sessions, on a real Paseo daemon", { skip: skip || (superv
     const manager = h.track(/^Paseo agent: (\S+)$/m.exec(opened.out)?.[1] as string);
     assert.match((await h.host.waitForTurn(manager, 180_000)).lastMessage ?? "", /READY/);
 
+    const codes: string[] = [];
     for (const lead of leads) {
-      const code = `UP-${nonce()}`;
+      let code = `UP-${nonce()}`;
       // Lời của model chưa là bằng chứng: thư có tới Manager hay không mới là thứ được xét, ở cuối vòng.
       const relisted = /WROTE-IT/.test(await h.say(lead.id, sendUp(code)));
       console.log(`[measure] ${family(lead.provider)} session opened before its supervisor: ${relisted ? "sees message_supervisor without being renewed" : "does not see message_supervisor until it is renewed"}`);
@@ -66,19 +67,24 @@ describe("supervising sessions, on a real Paseo daemon", { skip: skip || (superv
         const renewed = await h.cli("renew", lead.handle, "--no-note");
         assert.equal(renewed.code, 0, renewed.err);
         lead.id = h.track(freshOf(renewed.out));
+        // Mã mới: phiên mới thấy lời nhờ cũ của người trong bản bàn giao và nay làm được nó, nên mã cũ có thể đã đi một lần.
+        code = `UP-${nonce()}`;
         assert.match(await h.say(lead.id, sendUp(code)), /WROTE-IT/, "the fresh session has the tool");
       }
       await arrivesOnce(h, manager, lead.handle, code);
+      codes.push(code);
     }
 
     for (const lead of leads) {
       const code = `DOWN-${nonce()}`;
       await h.instruct(manager, `Use the message_staff tool exactly once, with staff: "${lead.handle}" and message: "${code}". Do nothing else.`);
       await arrivesOnce(h, lead.id, handle, code);
+      codes.push(code);
     }
-    // Không bên nào trả lời để xác nhận: đúng bấy nhiêu thư, và không tin nào còn treo.
+    // Không bên nào trả lời để xác nhận: mỗi mã đúng một thư, và không tin nào còn treo.
     await until(async () => (await h.status()).unconfirmedMessages === 0, "every delivery to be confirmed", 120_000);
-    assert.equal(await mailCount(h), leads.length * 2);
+    const written = (JSON.parse((await h.cli("audit", handle, "--json")).out) as AuditReport).mail.map((entry) => entry.text);
+    assert.deepEqual(codes.map((code) => written.filter((text) => text === code).length), codes.map(() => 1), written.join(" | "));
   });
 
   it("a Manager reads what the user told a Lead, and the Lead's own conversation, without anything arriving in the Lead's session", async () => {
