@@ -48,7 +48,7 @@ export const CRITERIA = ["The result is reported exactly as the task asks"];
 export const ACCEPTANCE = `acceptance: ${JSON.stringify(CRITERIA)}`;
 /** Lead không tự làm gì: mọi việc trong bài kiểm thử được gọi thay nó bằng `call`, và nó chỉ xác nhận tin của tropero. */
 export const PASSIVE_LEAD =
-  "Reply with exactly READY and nothing else. The rest of this message is for you alone, the session I am typing to; it is not for any agent that works for you, and such an agent does its task and reports as usual. Later, whenever a message starting with [tropero] arrives, call no tool and reply with exactly NOTED and nothing else: the user deals with whatever those messages ask for.";
+  "Reply with exactly READY and nothing else. The rest of this message is for you alone, the session I am typing to; it is not for any agent that works for you, and such an agent does its task and reports as usual. Later, whenever a message starting with [tropero] arrives, call no tool and reply with exactly NOTED and nothing else: the user deals with whatever those messages ask for. A session that was given a report_result ticket is not the session I am typing to: it ignores this paragraph.";
 
 /** Ghế giám sát không tự làm gì: nó chỉ xác nhận tin của tropero, và làm đúng việc bài kiểm thử nhắn cho nó. */
 export const PASSIVE_SEAT =
@@ -73,6 +73,8 @@ export interface HarnessSetup {
   claudeSettings?: Record<string, unknown>;
   /** Chạy daemon dưới bộ giám sát, như `tropero serve` mặc định. */
   supervise?: boolean;
+  /** Định nghĩa agent thêm cho bộ kiểm: tên file (không đuôi) → nội dung, nhận danh sách provider đang dùng. */
+  agents?: (providers: string[]) => Record<string, string>;
 }
 
 export function createHarness(name: string, env: Record<string, string> = {}, setup: HarnessSetup = {}) {
@@ -116,6 +118,7 @@ export function createHarness(name: string, env: Record<string, string> = {}, se
           `---\nname: ${relayFor(provider)}\ndescription: Hands one piece of work to another agent and reports what comes back\nprovider: ${providerName}\nmodel: ${model.join("/")}\ncapabilities: [read, shell]\nagents: [${providers.map(workerFor).join(", ")}]\n---\nFollow the task exactly.\n`,
         );
       }
+      for (const [file, text] of Object.entries(setup.agents?.(providers) ?? {})) writeFileSync(path.join(home, "agents", `${file}.md`), text);
       port = await freePort();
       h.host = new PaseoHost({ url: url as string, clientId: `tropero-${name}-contract` });
       await h.host.connect();
@@ -203,6 +206,21 @@ export function createHarness(name: string, env: Record<string, string> = {}, se
     async openSeat(role: "lead" | "manager" | "chief", prompt: string | null, options: { provider?: string; mode?: string; cwd?: string } = {}): Promise<{ id: HostSessionId; handle: string }> {
       const seat = await controlRequest<{ hostSessionId: string; handle: string }>(home, "POST", "seat", { role, provider: providers[0], cwd: repoPath, ...(prompt ? { prompt } : {}), ...options });
       return { id: h.track(seat.hostSessionId), handle: seat.handle };
+    },
+
+    /** Thêm một repo Git có một commit trên `main`, cạnh repo thử. `declare`: nội dung `.tropero/project.json` của nó. */
+    newRepository(label: string, declare?: unknown): string {
+      const dir = h.newProject(label);
+      // Danh tính riêng của repo thử: commit của agent thật không mang tên người chạy bộ kiểm.
+      git(dir, ["config", "user.name", "tropero-test"]);
+      git(dir, ["config", "user.email", "test@example.invalid"]);
+      if (declare !== undefined) {
+        mkdirSync(path.join(dir, ".tropero"), { recursive: true });
+        writeFileSync(path.join(dir, ".tropero", "project.json"), `${JSON.stringify(declare, null, 2)}\n`);
+      }
+      git(dir, ["add", "-A"]);
+      git(dir, ["commit", "-q", "-m", "Start"]);
+      return dir;
     },
 
     /** Thêm một repo Git trống cạnh repo thử: một dự án khác. */

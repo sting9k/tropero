@@ -9,7 +9,7 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 ## Đang đứng ở đâu
 
 - **Đang làm:** G9. G8 đã đóng: khối trạng thái kèm số đo nằm ở mục G8 của ROADMAP.
-- **Bước kế tiếp:** G9 hạng mục 11 (prompt của Manager, lời mở của Managed Lead, mô tả năm tool mới cùng `isolation` và `candidates`; review câu chữ độc lập; đo lại B21). Sau đó hạng mục 12 (`tropero status`, README), 13 (đo, kể cả trần bề mặt tool và hai số của D79), rồi phần đóng: chạy dài giả lập, bộ kiểm Paseo thật của G9, review logic độc lập, khối trạng thái, push.
+- **Bước kế tiếp:** phần đóng G9, theo thứ tự: (1) `packages/cli/contract/work.contract.ts` xanh trên Paseo thật rồi commit; (2) đo lại B21: bỏ `intentMaxChars: 0` ở ca thang câu hỏi của `control.contract.ts`, chạy bốn lần với câu dặn mới của `PASSIVE_LEAD`, cả bốn xanh thì bỏ hẳn, có một lần đỏ vì B21 thì giữ; (3) chạy cả chín bộ kiểm thật trên một commit; (4) review logic độc lập (Fable, mức high), xét từng phát hiện; (5) khối trạng thái G9 trong ROADMAP, rà khi đóng G9 ở đây, push. Mười ba hạng mục đã xong trên host giả (HEAD d1dbbe8, 469 ca).
 - **G6, G7 và G8 đã đóng**: khối trạng thái kèm số đo nằm ở mục tương ứng của ROADMAP.
 - **Daemon Paseo thử** (`.g0/home`, cổng 6790): bật khi chạy các bộ kiểm thật (`scratchpad/real/run-at2.sh` trong phiên làm việc, hoặc lệnh ở mục 5 của ROADMAP); tắt khi không dùng. Mỗi lần chỉ chạy một bộ.
 - **Chạy bộ kiểm thật trên đúng một commit**: dùng một `git worktree` riêng trỏ vào commit đó, để cây làm việc chính vẫn sửa được trong lúc bộ kiểm chạy.
@@ -22,7 +22,7 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 | G6 | Uỷ quyền lồng nhau và sức khoẻ | Xong | 235 ca host giả, 49 ca Paseo thật (chạy lại sau khi sửa lỗi review). Thiết kế: D22–D29, D42, D43. Hai lượt review độc lập: 17 phát hiện về logic, 25 về câu chữ |
 | G7 | Chế độ Lead và giao diện người dùng | Xong | 300 ca host giả, 68 ca Paseo thật (chạy lại toàn bộ sau lần sửa cuối). Thiết kế: D30–D41, D44–D55. Hai lượt review độc lập: 9 phát hiện về logic (sửa 8), 23 về câu chữ (nhận 20). `orchestrator.ts` được tách thành lớp chính và chín module |
 | G8 | Sổ đăng ký, giám sát, peer cục bộ | Xong | 417 ca host giả tại điểm mã G8, 72 ca Paseo thật (cả tám bộ chạy lại trên một commit sau lần sửa cuối). Thiết kế: D56–D68. Hai lượt review độc lập: 7 phát hiện về logic (xử lý cả 7), 26 về câu chữ (nhận 26, một cái một phần) |
-| G9 | Manager | Đang làm | Chín trong mười ba hạng mục đã commit (host giả). Thiết kế: D69–D90 |
+| G9 | Manager | Chờ kiểm | Mười ba hạng mục đã commit trên host giả (469 ca). Thiết kế: D69–D93. Còn: bộ kiểm Paseo thật, review logic, khối trạng thái |
 | G10 | Chief | Chờ | |
 | G11 | Liên máy và trigger từ ngoài | Chờ | |
 | G12 | Plugin mỏng và chuẩn bị 1.0 | Chờ | Không phát hành: chỉ chuẩn bị, chủ bấm |
@@ -164,10 +164,10 @@ Số hạng mục khớp với mục G9 của ROADMAP (viết lại sau nghiên 
 | 8 | Manager đổi người và Manager đóng. Kèm hai ca còn nợ của điều kiện hoàn thành về báo cáo: tin mang báo cáo hỏng thì báo cáo đi lại và khối dữ kiện vẫn tính từ con trỏ cũ; Manager đổi người giữa chừng thì phân công, lần nộp đang chờ và con trỏ đều còn | Xong trên host giả (commit 03c1253, D89; hai ca trong `reports.test.ts`, một đoạn trong `daemon.test.ts`, chín đột biến đều bị bắt). Con trỏ báo cáo là của ghế đã đọc: Manager mới được kể từ lúc giao việc |
 | 9 | Worktree cho agent và đo làn (D78, D90) | Xong trên host giả (`isolation.ts`, `isolation.test.ts` 7 ca, mười lăm đột biến: mười ba bị bắt, hai chỉ ra mã thừa và mã đó đã bỏ; sổ cái bản 18 thêm `results.work`). Ca Paseo thật cho agent cách ly nằm trong bộ kiểm thật của G9 |
 | 10 | Best of N (D79, D91) | Xong trên host giả (`contests.ts`, `gates.ts`, `contests.test.ts` 6 ca, một ca ở tầng sổ cái; 19 đột biến đều bị bắt; sổ cái bản 19 thêm `contests`, `contest_entries`, `gate_runs.request_id`; khoá cấu hình `delegate.candidates`, mặc định 1 là tắt). Ca Paseo thật nằm ở phần đóng G9 |
-| 11 | Prompt của Manager, đoạn về phân công trong lời mở của Managed Lead, mô tả năm tool mới; review câu chữ độc lập. Kèm: thử câu dặn Lead thụ động khoá theo "phiên có ticket `report_result` thì bỏ qua" và đo lại B21 trên ca thang câu hỏi có chép lời. Mô tả `list_staff` và `inspect_staff` nói thêm rằng chúng cho thấy phân công và lần nộp (D88) | Chờ |
-| 12 | `tropero status` cho thấy phân công, nhánh, hàng đợi; README (bảng gói thêm `@tropero/git`, `@tropero/project`; `approve` / `deny`; nộp và tích hợp) | Chờ |
-| 13 | Đo: bề mặt tool của Manager và Managed Lead so với trần; trên Paseo thật: `base_moved` khi hai Lead song song, thời gian chạy cổng, hai số của D79; ba phép đo S1–S3 của mục G9 | Chờ |
-| – | Chạy dài giả lập, bộ kiểm Paseo thật (ca "một Manager thật, hai Lead thật, một cổng thật, một nhánh được tích hợp"), review độc lập (logic: Fable; câu chữ), khối trạng thái, commit, push | Chờ |
+| 11 | Prompt của Manager, đoạn về phân công trong lời mở của Managed Lead, mô tả năm tool mới; review câu chữ độc lập. Kèm: thử câu dặn Lead thụ động khoá theo "phiên có ticket `report_result` thì bỏ qua" và đo lại B21 trên ca thang câu hỏi có chép lời. Mô tả `list_staff` và `inspect_staff` nói thêm rằng chúng cho thấy phân công và lần nộp (D88) | Xong trên host giả (commit c59ae9a): review câu chữ độc lập ra 25 phát hiện (nhận cả 25, hai cái một phần), 8 lỗ hổng (nhận 6), 5 chỗ xoá (làm cả 5); sinh ra D92 và D93. Đo lại B21 nằm ở phần đóng |
+| 12 | `tropero status` cho thấy phân công, nhánh, hàng đợi; README (bảng gói thêm `@tropero/git`, `@tropero/project`; `approve` / `deny`; nộp và tích hợp) | Xong (commit 6b3c353 và c59ae9a) |
+| 13 | Đo: bề mặt tool của Manager và Managed Lead so với trần; trên Paseo thật: `base_moved` khi hai Lead song song, thời gian chạy cổng, hai số của D79; ba phép đo S1–S3 của mục G9 | Xong phần host giả (trần `WORK_CAPS` trong `surface.test.ts`; S1–S3 ở `research/g9-paseo-and-code.md`); số trên Paseo thật lấy từ `work.contract.ts` ở phần đóng |
+| – | Chạy dài giả lập, bộ kiểm Paseo thật (ca "một Manager thật, hai Lead thật, một cổng thật, một nhánh được tích hợp"), review độc lập (logic: Fable; câu chữ), khối trạng thái, commit, push | Đang làm: chạy dài giả lập xong (commit 28c1d8d, năm hạt giống); `work.contract.ts` đang chạy lần đầu |
 
 ## G10. Chief
 
