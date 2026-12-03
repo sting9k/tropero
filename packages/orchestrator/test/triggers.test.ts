@@ -973,8 +973,36 @@ describe("a long run of two triggers under a burst of deliveries", () => {
         for (const event of report.events) (sent.find((entry) => entry.title === event.title) as Sent).givenBack++;
       };
 
+      /**
+       * Một Manager bị đóng trước khi kịp trả lời: sự kiện đã mở nó phải được trả lại. Lượt đầu của một Manager giả dài 20 ms, nên một
+       * lần đóng ngẫu nhiên hiếm khi rơi vào quãng đó. Ở đây thân của sự kiện kéo dài lượt đó, và ghế bị đóng ngay khi vừa mở.
+       */
+      const closeUnanswered = async () => {
+        if (down) d.w.host.simulateReconnect();
+        down = false;
+        await d.done();
+        note();
+        for (const seat of d.w.ledger.openSeats().filter((open) => open.role === "manager" && open.cwd === auto.project)) {
+          const report = await d.w.orchestrator.closeSeat({ session: seat.handle as string });
+          for (const event of report.events) (sent.find((entry) => entry.title === event.title) as Sent).givenBack++;
+        }
+        const title = `Event ${String(sent.length + 1).padStart(4, "0")} of the run`;
+        const entry: Sent = { source: auto, id: `run-${sent.length + 1}`, title, outsider: false, day: null, replies: [], approved: false, givenBack: 0, payload: issue({ title, repo: auto.repo, body: "[[sleep:2000]] Steps: open the page." }) };
+        sent.push(entry);
+        deliver(entry);
+        await d.done();
+        note();
+        const row = d.w.ledger.triggers.find(auto.name, entry.id);
+        // Trần ngày của nguồn đã chạm thì không ghế nào mở: lần này không có gì để trả lại.
+        const seat = row?.state === "acted" && row.opened && row.seatId !== null ? d.w.ledger.getSession(row.seatId) : null;
+        if (!seat || seat.closedAt !== null) return;
+        const report = await d.w.orchestrator.closeSeat({ session: seat.handle as string });
+        for (const event of report.events) (sent.find((candidate) => candidate.title === event.title) as Sent).givenBack++;
+      };
+
       for (let step = 1; step <= STEPS; step++) {
         note();
+        if (step % 60 === 0) await closeUnanswered();
         const roll = random();
         if (roll < 0.34) fresh();
         else if (roll < 0.46 && sent.length > 0) deliver(pick(...sent));
@@ -1030,7 +1058,7 @@ describe("a long run of two triggers under a burst of deliveries", () => {
       const replies = sent.flatMap((entry) => entry.replies);
       const seen = (reply: string) => replies.filter((value) => value === reply).length;
       const givenBack = sent.reduce((sum, entry) => sum + entry.givenBack, 0);
-      assert.ok(passed >= 30 && perDay.size >= 4 && managers.size >= 5 && givenBack >= 1, `the run passed on ${passed} events on ${perDay.size} source-days through ${managers.size} Managers, ${givenBack} given back`);
+      assert.ok(passed >= 30 && perDay.size >= 4 && managers.size >= 5 && givenBack >= 3, `the run passed on ${passed} events on ${perDay.size} source-days through ${managers.size} Managers, ${givenBack} given back`);
       assert.ok(seen("duplicate") >= 5 && seen("held:per_day") >= 5 && seen("waiting") >= 5 && sent.filter((entry) => entry.approved).length >= 3, `the run met duplicates, limits and approvals: ${JSON.stringify(Object.fromEntries([...new Set(replies)].map((reply) => [reply, seen(reply)])))}`);
     });
   }
