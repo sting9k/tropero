@@ -51,14 +51,14 @@ describe("the token limit of a tree", () => {
       await until(async () => (await w.deliveries("builder-1")) === 1, "the stopped agent's result reaches the lead");
       const told = (await leadTexts(w)).find((text) => text.includes('<agent-result agent="builder-1"')) ?? "";
       assert.match(told, new RegExp(`<agent-result agent="builder-1" type="builder" task="Build" status="canceled" ref="result:builder-1#\\d+" attached="result:scout-1#\\d+" cause="tree_budget_exceeded" detail="${detail}">`));
-      assert.match(told, /A result with cause "tree_budget_exceeded" means the whole tree reached the token limit the user set, not that the agent did anything wrong\. No agent can be started or continued until the user raises the limit: tell the user what is left to do\./);
+      assert.match(told, /A result with cause "tree_budget_exceeded" means the whole tree reached the token limit the user set, not that the agent did anything wrong\. No agent can be started or continued until the user raises the limit: tell the user, and name what is left to do\./);
       assert.equal(await w.deliveries("scout-1"), 0, "an agent below is not reported apart from the agent that started it");
 
       const refused = await w.tool(w.lead, "delegate_agent", { agent_type: "scout", title: "More", task: busy("Z", 5_000), acceptance: [DONE] });
       assert.equal(refused.isError, true);
       assert.equal(
         refused.text,
-        'lead-1 and its agents have used 21k of the 20k tokens allowed for this tree, so no agent can be started or continued.\nOnly the user can raise the limit, with "tropero budget lead-1 --add <tokens>". Tell the user what is left to do; until then, do what you can yourself.',
+        'lead-1 and its agents have used 21k of the 20k tokens allowed for this tree, so no agent can be started or continued.\nOnly the user can raise the limit, with "tropero budget lead-1 --add <tokens>". Tell the user what is left to do.',
       );
       const ref = /ref="(result:builder-1#\d+)"/.exec(told)?.[1] as string;
       assert.match((await w.tool(w.lead, "resume_agent", { ref, task: busy("X2", 5_000), acceptance: [DONE] })).text, /^lead-1 and its agents have used 21k of the 20k tokens/);
@@ -204,5 +204,30 @@ describe("what waits for the user", () => {
     await w.ok(w.lead, "stop_agent", { agent: "scout-2" });
     assert.deepEqual(w.orchestrator.inbox(), []);
     await quiesce(w);
+  });
+});
+
+describe("raising the token limit of a tree while it is being stopped", () => {
+  it("leaves the agents not yet stopped running", async () => {
+    const w = await world({}, capped());
+    const first = await w.delegate("scout", "Map A", busy("A", 5_000));
+    const second = await w.delegate("scout", "Map B", busy("B", 5_000));
+    // Người dùng nới trần đúng lúc agent thứ nhất đang được dừng trên host.
+    const terminate = w.host.terminate.bind(w.host);
+    let raised = false;
+    w.host.terminate = async (id) => {
+      if (!raised) {
+        raised = true;
+        w.orchestrator.addBudget({ session: "lead-1", tokens: 100_000 });
+      }
+      return terminate(id);
+    };
+    await spend(w, 21_000);
+    await until(() => w.ledger.getSession(first.id)?.closedAt !== null, "the first agent to be stopped at the limit");
+    await quiesce(w);
+
+    assert.notEqual(w.ledger.openRequestOf(second.id), null, "the second agent keeps its task");
+    assert.equal((await w.host.getSession(second.hostSessionId))?.status, "running");
+    assert.equal(w.orchestrator.budgetOfTree("lead-1").budget.state, "open");
   });
 });

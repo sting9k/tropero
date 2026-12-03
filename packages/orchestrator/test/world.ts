@@ -180,7 +180,16 @@ export async function until(probe: () => boolean | Promise<boolean>, what: strin
   }
 }
 
-/** Chờ hệ thống lắng xuống rồi khẳng định không có lỗi nền và sổ cái nhất quán. */
+/** Số ngẫu nhiên lặp lại được, để một lần chạy hỏng có thể chạy lại y hệt. */
+export function seeded(seed: number): () => number {
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 export type World = Awaited<ReturnType<typeof world>>;
 
 /** Gắn một agent con vào `owner` mà không qua `delegate_agent`: uỷ quyền lồng nhau chưa mở cho agent. */
@@ -198,6 +207,7 @@ export async function nest(w: World, owner: SessionRow, handle: string, prompt: 
   );
 }
 
+/** Chờ hệ thống lắng xuống rồi khẳng định không có lỗi nền và sổ cái nhất quán. */
 export async function quiesce(w: World): Promise<void> {
   await sleep(60);
   await w.orchestrator.pump();

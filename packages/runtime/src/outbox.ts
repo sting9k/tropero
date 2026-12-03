@@ -1,6 +1,6 @@
 import { isTroperoError, messageMarker, systemClock, wrapMessage, type Clock, type MessageId, type SessionId } from "@tropero/core";
 import { neverSent, wasProcessed, type HostAdapter, type HostSession, type TranscriptEntry } from "@tropero/host";
-import type { Ledger, NewMessage, OutboxRow } from "@tropero/ledger";
+import type { Ledger, NewMessage, OutboxRow, SessionRow } from "@tropero/ledger";
 
 export interface OutboxDeps {
   host: HostAdapter;
@@ -47,6 +47,7 @@ export class Outbox {
   private readonly deepTranscriptLimit: number;
   private readonly resendGraceMs: number;
   private readonly confirmGraceMs: number;
+  private heldWhy: (recipient: SessionRow) => string | null = () => null;
 
   constructor(deps: OutboxDeps) {
     this.host = deps.host;
@@ -57,6 +58,14 @@ export class Outbox {
     this.deepTranscriptLimit = deps.deepTranscriptLimit ?? 2_000;
     this.resendGraceMs = deps.resendGraceMs ?? 15_000;
     this.confirmGraceMs = deps.confirmGraceMs ?? 120_000;
+  }
+
+  /**
+   * Đặt luật giữ tin: `why` trả về lý do (ví dụ `"recipient is moving to a new host session"`) thì mọi tin của người nhận đó
+   * nằm yên, không gửi, không xác nhận, không đánh hỏng, cho tới khi `why` trả về `null`.
+   */
+  holdWhile(why: (recipient: SessionRow) => string | null): void {
+    this.heldWhy = why;
   }
 
   /** Ghi tin vào sổ cái rồi thử gửi ngay. Lỗi gửi không ném ra; tin chờ `flush`. */
@@ -83,6 +92,11 @@ export class Outbox {
         this.fail(message, "recipient is closed", report);
         continue;
       }
+      const held = this.heldWhy(session);
+      if (held !== null) {
+        report.deferred.push({ id: message.id, reason: held });
+        continue;
+      }
       if (!this.host.isConnected()) {
         report.deferred.push({ id: message.id, reason: "host is disconnected" });
         continue;
@@ -99,12 +113,12 @@ export class Outbox {
       }
       const view = views.get(session.id) as RecipientView | Error;
       if (view instanceof Error) {
-        if (isTroperoError(view) && view.category === "target_not_found") this.fail(message, "recipient is gone from the host", report);
+        if (isTroperoError(view) && view.category === "target_not_found") this.gone(message, session, report);
         else report.deferred.push({ id: message.id, reason: view.message });
         continue;
       }
       if (!view.session) {
-        this.fail(message, "recipient is gone from the host", report);
+        this.gone(message, session, report);
         continue;
       }
 
@@ -167,12 +181,23 @@ export class Outbox {
     report.failed.push({ id: message.id, reason });
   }
 
+  /**
+   * Người nhận không còn trên host. Agent thì tin hỏng: nhiệm vụ của nó sắp được kết thúc. Phiên gốc thì tin chờ:
+   * người dùng đổi phiên cho nó (D51), hoặc host tìm lại được phiên, và tin tới nơi lúc đó.
+   */
+  private gone(message: OutboxRow, session: SessionRow, report: FlushReport): void {
+    const reason = "recipient is gone from the host";
+    if (session.role === "agent") this.fail(message, reason, report);
+    else report.deferred.push({ id: message.id, reason });
+  }
+
   private async attempt(message: OutboxRow): Promise<"sent" | "deferred" | "failed"> {
     const session = this.ledger.getSession(message.recipientId);
     if (!session || session.closedAt !== null) {
       this.ledger.failMessage(message.id, "recipient is closed");
       return "failed";
     }
+    if (this.heldWhy(session) !== null) return "deferred";
     try {
       await this.host.deliver(
         session.hostSessionId,
@@ -183,6 +208,11 @@ export class Outbox {
       return "sent";
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
+      if (isTroperoError(error) && error.category === "target_not_found" && session.role !== "agent") {
+        // Phiên gốc mất khỏi host: tin chờ phiên host mới, như trong `flush`.
+        this.ledger.noteDeliveryError(message.id, reason);
+        return "deferred";
+      }
       if (isTroperoError(error) && (error.category === "target_not_found" || error.category === "invalid_request")) {
         this.ledger.failMessage(message.id, reason);
         return "failed";

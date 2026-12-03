@@ -357,7 +357,7 @@ describe("tropero daemon", () => {
       const raised = await s.cli("budget", "lead-1", "--add", "5k");
       assert.deepEqual(
         [raised.code, raised.out],
-        [0, "Limit raised. lead-1 and its agents have used 21k of 26k tokens.\nlead-1 can start and continue agents. Agents that were stopped at the limit stay stopped until lead-1 continues them.\nThe tree is still close to the new limit."],
+        [0, "Limit raised. lead-1 and its agents have used 21k of 26k tokens.\nlead-1 can start and continue agents. An agent that was stopped at the limit stays stopped until lead-1 continues it.\nThe tree is still close to the new limit."],
       );
       assert.match((await s.cli("inbox")).out, /^1\. The tree of lead-1 is close to its token limit \(budget: warned\)\n/);
       assert.match(textOf(await lead.callTool({ name: "delegate_agent", arguments: { ...task, title: "Look again" } })), /^Accepted: scout-2 /);

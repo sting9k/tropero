@@ -247,10 +247,26 @@ export class FakeHost implements HostAdapter {
     const state = this.state(id, "host.terminate");
     const refusal = this.stuck.get(id);
     if (refusal) throw new TroperoError({ category: "internal_failure", operation: "host.terminate", message: refusal, ids: { hostSessionId: id } });
+    this.archive(state);
+  }
+
+  async detach(id: HostSessionId): Promise<void> {
+    this.requireConnected("host.detach");
+    const state = this.state(id, "host.detach");
+    if (state.session.parentId === null) return;
+    state.session = { ...state.session, parentId: null };
+    this.emit({ type: "session", session: { ...state.session } });
+  }
+
+  /** Như Paseo (đo ngày 2026-12-03): dừng hẳn một phiên thì mọi phiên con còn gắn với nó cũng bị dừng hẳn. */
+  private archive(state: FakeSessionState): void {
     if (state.turn) this.abortTurn(state, true);
     state.queue = [];
     state.session = { ...state.session, status: "closed", archived: true };
     this.emit({ type: "session", session: { ...state.session } });
+    for (const child of this.sessions.values()) {
+      if (child.session.parentId === state.session.id && !child.session.archived) this.archive(child);
+    }
   }
 
   async readTranscript(id: HostSessionId, options: { limit?: number } = {}): Promise<TranscriptEntry[]> {

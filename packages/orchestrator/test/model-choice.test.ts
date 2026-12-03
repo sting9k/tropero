@@ -83,7 +83,7 @@ describe("choosing a model for one delegation", () => {
     const strict = await world(HOST, { ...TOOLS, rosterFor: () => roster, onUnsupported: "fail" });
     const refused = await strict.tool(strict.lead, "delegate_agent", thinker);
     assert.equal(refused.isError, true);
-    assert.match(refused.text, /Model fake\/deep has no reasoning level "ultra" \(it has: low, medium, high\)\..*Tell the user that the "thinker" agent type asks for a level its model does not have\./s);
+    assert.match(refused.text, /Model fake\/deep has no reasoning level "ultra" \(it has: low, medium, high\)\..*Use another agent type for now, and tell the user that the "thinker" agent type asks for a reasoning level its model does not have\./s);
     assert.equal(agents(strict), 0);
   });
 });

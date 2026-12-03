@@ -188,22 +188,31 @@ export async function renewTrackedSession(
   }
 }
 
+/** Phiên đã không còn trên host thì việc cần làm với nó coi như xong. */
+async function unlessGone(step: Promise<void>): Promise<void> {
+  try {
+    await step;
+  } catch (error) {
+    if (!(isTroperoError(error) && error.category === "target_not_found")) throw error;
+  }
+}
+
 /**
  * Kết thúc một ý định đổi phiên, lúc vừa làm xong hoặc sau khi tiến trình chết giữa chừng. Phiên đã chuyển sang phiên host mới
- * thì dừng phiên cũ; chưa chuyển thì dừng phiên mới (`created`, nếu host đã tạo) và thu hồi token của nó.
+ * thì cắt các phiên con khỏi phiên cũ rồi dừng phiên cũ; chưa chuyển thì dừng phiên mới (`created`, nếu host đã tạo) và thu hồi token của nó.
  * Trả về phiên đã chuyển hay chưa. Ném lỗi khi phiên host thừa chưa dừng được: ý định còn mở để thử lại.
  */
 export async function settleRenewal(deps: { host: HostAdapter; ledger: Ledger }, operationId: OperationId, intent: RenewSessionIntent, created: HostSessionId | null): Promise<boolean> {
   const { host, ledger } = deps;
   const moved = (ledger.getSession(intent.sessionId)?.hostSessionId ?? intent.from) !== intent.from;
   const leftover = moved ? intent.from : created;
-  if (leftover) {
-    try {
-      await host.terminate(leftover);
-    } catch (error) {
-      if (!(isTroperoError(error) && error.category === "target_not_found")) throw error;
+  if (moved) {
+    // Host dừng một phiên thì dừng luôn các phiên mở dưới nó (D54): agent của phiên cũ phải được cắt ra trước, kẻo chết theo.
+    for (const live of await host.listSessions()) {
+      if (live.parentId === intent.from) await unlessGone(host.detach(live.id));
     }
   }
+  if (leftover) await unlessGone(host.terminate(leftover));
   ledger.transaction(() => {
     ledger.settleOperation(operationId, moved ? "committed" : "rolled_back", moved ? intent.sessionId : "the session was not moved to a new host session");
     if (!moved && intent.tokenHash) ledger.revokeToken(intent.tokenHash);

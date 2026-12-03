@@ -458,6 +458,12 @@ export class PaseoHost implements HostAdapter {
     this.untrack(id);
   }
 
+  async detach(id: HostSessionId): Promise<void> {
+    const operation = "host.detach";
+    const client = this.requireClient(operation);
+    await this.guard(operation, () => client.agents.ref(id).detach(), { hostSessionId: id });
+  }
+
   async readTranscript(id: HostSessionId, options: { limit?: number } = {}): Promise<TranscriptEntry[]> {
     return this.readTimeline("host.readTranscript", id, { direction: "tail", limit: options.limit ?? 200 });
   }

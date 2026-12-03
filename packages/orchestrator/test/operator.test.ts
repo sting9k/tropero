@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { isTroperoError } from "@tropero/core";
+import { isTroperoError, sleep } from "@tropero/core";
 import { DONE, TOOLS, busy, definition, quiesce, reply, rosterOf, until, world, type World } from "./world.ts";
 
 const TREE = rosterOf(definition("builder", { agents: ["scout"] }), definition("scout", { capabilities: ["read", "search"] }));
@@ -34,7 +34,7 @@ describe("the user acting from the command line", () => {
       ),
       told,
     );
-    assert.match(told, /\nThe user took those actions from the command line, in your place\. They are done: do not repeat or undo them, and plan from the state they leave\./);
+    assert.match(told, /\nThe user took those actions from the command line, in your place\. Do not repeat or undo them: plan from the state each one reports\./);
     assert.equal(await w.deliveries("builder-1"), 0, "a stopped agent delivers no result message");
 
     // Dừng bởi người là một lần dừng sạch: chủ tiếp tục được agent đó nếu người bảo vậy.
@@ -127,7 +127,7 @@ describe("the mode a lead is opened in", () => {
     // Thứ thực thi là bộ tool của phiên, không phải lời dặn.
     const spec = w.host.specOf(lead.hostSessionId);
     assert.deepEqual(spec?.capabilities, ["read", "search", "skills"]);
-    assert.match(spec?.systemPrompt ?? "", /\n- You coordinate and do not carry out the work: this session can read and search, but has no tools to change files or run commands\. Every edit, every command and every test run goes to an agent\./);
+    assert.match(spec?.systemPrompt ?? "", /\n- You coordinate and do not carry out the work: this session can read and search, but has no tools to change files or run commands\. Every edit, every command and every test run goes to an agent; put small related steps into one task rather than one agent each\./);
     assert.doesNotMatch(spec?.systemPrompt ?? "", /Do small things yourself/);
 
     const flexible = w.host.specOf(w.lead.hostSessionId);
@@ -158,5 +158,55 @@ describe("the mode a lead is opened in", () => {
     });
     assert.deepEqual(w.ledger.listOpenSessions().map((session) => session.handle), ["lead-1"]);
     assert.equal((await w.orchestrator.createLead({ provider: "fake/model", cwd: "/tmp" })).handle, "lead-2", "a refused lead uses up no name");
+  });
+});
+
+describe("the user acting from the command line while other things happen", () => {
+  it("keeps what the user typed when the lead's words are being read at the same moment", async () => {
+    const w = await world({}, TOOLS);
+    await w.say("Please build the importer.");
+    const scout = await w.delegate("scout", "Map A", busy("A", 5_000));
+    // Một lần đọc lời của người đang chờ transcript của Lead đúng lúc người gõ lệnh.
+    const read = w.host.readTranscript.bind(w.host);
+    let slowed = false;
+    w.host.readTranscript = async (id, options) => {
+      if (id === w.lead.hostSessionId && !slowed) {
+        slowed = true;
+        await sleep(300);
+      }
+      return read(id, options);
+    };
+    const reading = w.orchestrator.intentOf("lead-1");
+    await sleep(20);
+    const steered = await w.orchestrator.callAsUser({ session: "lead-1", tool: "steer_agent", args: { agent: scout.handle, message: "Skip the legacy tables." } });
+    assert.equal(steered.isError ?? false, false, steered.text);
+    await reading;
+    w.host.readTranscript = read;
+
+    assert.match((await w.orchestrator.intentOf("lead-1"))?.text ?? "", /Please build the importer\.[\s\S]*Skip the legacy tables\./);
+    await quiesce(w);
+  });
+
+  it("stops the rest of a lead's agents when one of them finishes on its own in the meantime", async () => {
+    const w = await world({}, TOOLS);
+    const slow = await w.delegate("scout", "Map A", busy("A", 5_000));
+    const quick = await w.delegate("scout", "Map B", busy("B", 150));
+    // scout-2 báo cáo xong đúng lúc scout-1 đang được dừng trên host: kết quả của nó được ghi ngay sau lượt dừng đó, trước lượt dừng chính nó.
+    const terminate = w.host.terminate.bind(w.host);
+    let once = false;
+    w.host.terminate = async (id) => {
+      if (id === slow.hostSessionId && !once) {
+        once = true;
+        await w.report(quick, "B is mapped.");
+        await sleep(200);
+      }
+      return terminate(id);
+    };
+
+    const done = await w.orchestrator.stopAsUser({ session: "lead-1" });
+    assert.deepEqual(done.map((entry) => [entry.agent, entry.report.stopped]), [["scout-1", ["scout-1"]]]);
+    await until(async () => (await w.deliveries("scout-2")) === 1, "the result of the agent that finished to reach the lead");
+    assert.deepEqual(w.ledger.resultsOf(quick.id).map((result) => result.status), ["completed"]);
+    await quiesce(w);
   });
 });

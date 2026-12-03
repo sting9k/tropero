@@ -7,7 +7,7 @@ description: Have several read-only agents review the same change, each looking 
 
 Use this for a change that is large, touches several concerns at once, or will
 be hard to undo. For an ordinary change one `reviewer` is enough, and for a
-small one you can read the diff yourself.
+small one you can read the changed files yourself.
 
 Several reviewers given the same instruction find the same things. The panel is
 worth its cost only when each member looks for something different.
@@ -20,9 +20,9 @@ worth its cost only when each member looks for something different.
    were wrong. Do not add a lens just to fill the panel.
 3. **Delegate one `reviewer` per lens, all in one turn.** Each task states the
    change, the one lens, and that findings need an exact location and the
-   evidence for them. Give all of them the original task text or the user's
-   request, so they can judge the change against what was asked. Reviewers are
-   read-only and need no lane.
+   evidence for them. Give all of them the original task text, so they can
+   judge the change against what was asked; tropero attaches the user's own
+   messages. Reviewers are read-only and need no lane.
 4. **Merge the findings yourself.** Drop duplicates. A finding is a claim, not
    a fact: before you act on one that would cost real work, check it, either by
    reading the code at the location given or by asking a `validator` to

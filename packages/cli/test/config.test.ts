@@ -63,7 +63,13 @@ describe("settings", () => {
     assert.throws(() => loadConfig(home(t, { rooms: "no" }), {}), /Setting "rooms" .* must be true or false; got "no"/);
     assert.throws(() => loadConfig(home(t, { lead: { mode: "solo" } }), {}), /Setting "lead\.mode" in .*config\.json must be one of flexible, orchestrate; got "solo"/);
     assert.throws(() => loadConfig(home(t, { port: 0 }), {}), /Setting "port" .* must be from 1 to 65535; got 0/);
-    assert.throws(() => loadConfig(home(t, { delegate: { models: ["opus"] } }), {}), /Setting "delegate\.models" .* must be a list of provider\/model names, for example \["claude\/claude-opus-5-5"\]; got \["opus"\]/);
+    assert.throws(() => loadConfig(home(t, { delegate: { models: ["opus"] } }), {}), /Setting "delegate\.models" .* must be a list of provider\/model names, such as claude\/claude-opus-5-5 and pi\/zai\/glm-5\.3-flash \(separated by commas on the command line, an array in config\.json\); got \["opus"\]/);
+    // Dán nguyên mảng JSON vào dòng lệnh: tên model không được mang theo ngoặc và dấu nháy.
+    assert.throws(() => loadConfig(home(t, { delegate: { models: ['["claude/claude-opus-5-5"]'] } }), {}), /Setting "delegate\.models" .* must be a list of provider\/model names/);
+    // 0 chỉ hợp lệ ở khoá mà 0 nghĩa là "tắt".
+    assert.throws(() => loadConfig(home(t, { limits: { batchMaxResults: 0 } }), {}), /Setting "limits\.batchMaxResults" .* must be 1 or more; got 0/);
+    assert.throws(() => loadConfig(home(t, { limits: { budgetWarnRatio: 0 } }), {}), /Setting "limits\.budgetWarnRatio" .* must be 0\.01 or more; got 0/);
+    assert.equal(loadConfig(home(t, { limits: { taskMaxTurns: 0 } }), {}).get("limits.taskMaxTurns"), 0);
     assert.throws(() => loadConfig(home(t, { limits: { activeStepMaxSeconds: 10 } }), {}), /Setting "limits\.activeStepMaxSeconds" .* must be 60 or more; got 10/);
     assert.throws(() => loadConfig(home(t), { TROPERO_QUESTION_REMIND_SECONDS: "5,,x" }), /in the environment variable TROPERO_QUESTION_REMIND_SECONDS must be a list of seconds/);
     assert.throws(() => loadConfig(home(t, "{ port: 1 "), {}), /config\.json is not valid JSON/);

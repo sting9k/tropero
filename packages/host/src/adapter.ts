@@ -206,8 +206,10 @@ export interface HostAdapter {
   waitForTurn(id: HostSessionId, timeoutMs: number): Promise<TurnWait>;
   /** Huỷ lượt đang chạy, giữ phiên. */
   cancelTurn(id: HostSessionId): Promise<void>;
-  /** Dừng hẳn: huỷ lượt, thu hồi tiến trình, gỡ khỏi danh sách. */
+  /** Dừng hẳn: huỷ lượt, thu hồi tiến trình, gỡ khỏi danh sách. Các phiên con (`parentId`) còn gắn với nó bị dừng theo. */
   terminate(id: HostSessionId): Promise<void>;
+  /** Cắt một phiên khỏi phiên cha trên host: cha bị dừng thì phiên này không bị dừng theo. Phiên không có cha thì không đổi gì. */
+  detach(id: HostSessionId): Promise<void>;
 
   /** Các mục gần nhất, cũ trước mới sau. */
   readTranscript(id: HostSessionId, options?: { limit?: number }): Promise<TranscriptEntry[]>;

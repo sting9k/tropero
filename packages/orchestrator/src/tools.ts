@@ -64,7 +64,7 @@ export function delegateTool(roster: string, maxActive: number, models: readonly
     description:
       "Start a separate agent on a task. Returns as soon as the agent is accepted; its result arrives later as a message in this conversation, so never poll for it. " +
       "The agent has its own context: it sees `task`, the criteria and limits you give here, and the user's recent messages, which tropero attaches unchanged. It does not see this conversation. " +
-      "Each agent starts from nothing, so use this for work that is separable and large enough to be worth explaining; do small or tightly coupled steps yourself. " +
+      "Each agent starts from nothing, so use this for work that is separable and large enough to be worth explaining. " +
       `At most ${maxActive} of your agents can work at once.\n\nAgent types:\n${roster}`,
     inputSchema: {
       type: "object",
@@ -85,7 +85,7 @@ export function delegateTool(roster: string, maxActive: number, models: readonly
               model: { type: "string", enum: [...models], description: "Run this agent on this model instead of its type's own. Leave it out unless the task calls for a particular model." },
               thinking: {
                 type: "string",
-                description: 'Reasoning effort for this agent, for example "high". The levels depend on the model: one it does not have is refused, with the list of those it has.',
+                description: 'Reasoning effort for this agent, for example "high". The levels depend on the model: one it does not have is refused, with the list of those it has. Leave it out unless the task needs more or less reasoning than its type gives it.',
               },
             }
           : {}),
@@ -152,7 +152,7 @@ export const OWNER_TOOLS: ToolDefinition[] = [
   {
     name: "resume_agent",
     description:
-      "Bring back an agent that already delivered a result and give it a follow-up task in the same session, so it keeps everything it learned. Works only with a result of one of your own agents that reported by itself (completed, partial or not_done) or that you stopped. Returns at once; the new result arrives later as a message.",
+      "Bring back an agent that already delivered a result and give it a follow-up task in the same session, so it keeps everything it learned. Works only with a result of one of your own agents that reported by itself (completed, partial or not_done), or that was stopped by you, by the user or at the tree's token limit. Returns at once; the new result arrives later as a message.",
     inputSchema: {
       type: "object",
       additionalProperties: false,

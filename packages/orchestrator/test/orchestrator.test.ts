@@ -541,6 +541,18 @@ describe("steering and interrupting", () => {
     await until(async () => (await w.deliveries("scout-1")) === 1 || ((await w.orchestrator.pump()), false), "the result reaches the lead");
   });
 
+  it("records the result of an agent that dies while guidance for it is still unconfirmed, without waiting for the periodic sweep", async () => {
+    // Vòng xử lý chạy chậm hơn chuỗi sự kiện: lúc nó xét agent, chỉ dẫn mới ở trạng thái đã gửi, chưa có biên nhận.
+    const w = await world({}, { ...TOOLS, debounceMs: 150 });
+    const scout = await w.delegate("scout", "Look", busy("X", 5_000));
+    await w.ok(w.lead, "steer_agent", { agent: "scout-1", message: "Skip the tests." });
+    await w.report(scout, "Looked.");
+    w.host.simulateCrash(scout.hostSessionId);
+    await until(async () => (await w.deliveries("scout-1")) === 1, "the result reaches the lead");
+    assert.deepEqual(w.ledger.resultsOf(scout.id).map((result) => [result.status, result.body]), [["completed", "Looked."]]);
+    await quiesce(w);
+  });
+
   it("refuses to steer an agent that is paused on a question or has already finished", async () => {
     const w = await world();
     const asker = await w.delegate("scout", "Paused", busy("WAITING", 30));

@@ -20,14 +20,14 @@ agree on has to be decided before either starts.
    lanes together and who checks the whole. If you cannot write a lane's line,
    that lane is not ready to delegate.
 2. **Decide the contract.** Where two lanes meet (a function signature, a file
-   format, a route, a table), fix the exact names and shapes yourself. Put the
-   contract in a file if it is longer than a few lines and pass that file in
-   `files` to every lane that depends on it; otherwise put the same text in each
-   task. Lanes that receive different wordings of the contract will build
+   format, a route, a table), fix the exact names and shapes yourself. If the
+   contract is longer than a few lines and you can write files, put it in a file
+   and pass that file in `files` to every lane that depends on it; otherwise put
+   the same text in each task. Lanes that receive different wordings of the contract will build
    different things.
 3. **Give each lane its own paths** in `writes`. tropero refuses a lane that
    overlaps one still running, so shared files (a lockfile, an index, a route
-   table) belong to exactly one lane, or to a last step you do after the others
+   table) belong to exactly one lane, or to a last step after the others
    finish. An agent that finds it needs a file outside its lane will ask you:
    answer with `reply_agent`, and pass the new lane in `writes` if you agree.
 4. **Delegate all lanes in one turn**, then end your turn. Results arrive as

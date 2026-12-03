@@ -33,41 +33,44 @@ export interface Setting {
 
 type LimitRow = [name: string, limit: keyof OrchestratorLimits, kind: Kind, describe: string, env?: string | null, min?: number];
 
-/** Mỗi trần của bộ điều phối có đúng một khoá `limits.*`. Tên khoá có đuôi `Seconds` thì trần tương ứng có đuôi `Ms`. */
+/**
+ * Mỗi trần của bộ điều phối có đúng một khoá `limits.*`. Tên khoá có đuôi `Seconds` thì trần tương ứng có đuôi `Ms`.
+ * Khoá mà 0 không có nghĩa "tắt" thì có mức nhỏ nhất: `batchMaxResults: 0` làm mọi kết quả kẹt lại mà không báo lỗi nào.
+ */
 const LIMITS: LimitRow[] = [
-  ["maxActiveAgents", "maxActiveAgents", "integer", "Agents one owner may run at the same time"],
-  ["maxAgentDepth", "maxAgentDepth", "integer", "Levels below a Lead: 2 is Lead, agent, agent's agent"],
-  ["maxTreeAgents", "maxTreeAgents", "integer", "Agents open at once under one Lead"],
+  ["maxActiveAgents", "maxActiveAgents", "integer", "Agents one owner may run at the same time", null, 1],
+  ["maxAgentDepth", "maxAgentDepth", "integer", "Levels below a Lead: 2 is Lead, agent, agent's agent", null, 1],
+  ["maxTreeAgents", "maxTreeAgents", "integer", "Agents open at once under one Lead", null, 1],
   ["maxDelegationsPerTask", "maxDelegationsPerTask", "integer", "Delegations an agent may make within one task"],
   ["maxResumes", "maxResumes", "integer", "Times one agent session may be continued"],
   ["taskMaxTurns", "taskMaxTurns", "integer", "Turns one task may take; 0 turns the limit off"],
   ["taskMaxTokens", "taskMaxTokens", "integer", "Input plus output tokens one task may use; 0 turns the limit off"],
   ["taskMaxWallSeconds", "taskMaxWallMs", "seconds", "Time one task may take, not counting waits for its owner; 0 turns the limit off"],
   ["treeMaxTokens", "treeMaxTokens", "integer", "Input plus output tokens a Lead and all of its agents may use together; 0 turns the limit off"],
-  ["budgetWarnRatio", "budgetWarnRatio", "ratio", "Share of a limit at which the owner is warned"],
+  ["budgetWarnRatio", "budgetWarnRatio", "ratio", "Share of a limit at which the owner is warned", null, 0.01],
   ["stalledAfterSeconds", "stalledAfterMs", "seconds", "A running agent with no new step for this long is reported; 0 turns it off"],
-  ["repeatNoteAt", "repeatNoteAt", "integer", "Identical tool calls in a row before the agent is told"],
-  ["repeatAlertAt", "repeatAlertAt", "integer", "Identical tool calls in a row before the owner is told"],
+  ["repeatNoteAt", "repeatNoteAt", "integer", "Identical tool calls in a row before the agent is told", null, 1],
+  ["repeatAlertAt", "repeatAlertAt", "integer", "Identical tool calls in a row before the owner is told", null, 1],
   ["maxReportNudges", "maxReportNudges", "integer", "Reminders to report before a task is recorded as failed"],
   ["maxQuestionsPerTask", "maxQuestionsPerTask", "integer", "Questions an agent may ask its owner within one task"],
   ["maxNotesPerTask", "maxNotesPerTask", "integer", "Notes an agent may send its owner within one task"],
   ["questionRemindAfterSeconds", "questionRemindAfterMs", "secondsList", "Waits before each reminder of an unanswered question", "TROPERO_QUESTION_REMIND_SECONDS"],
   ["questionEscalateAfterSeconds", "questionEscalateAfterMs", "seconds", "Wait before an unanswered question moves one level up; 0 turns it off", "TROPERO_QUESTION_ESCALATE_SECONDS"],
-  ["humanRepeatSeconds", "humanRepeatMs", "seconds", "Wait before you are told again about something still waiting for you"],
+  ["humanRepeatSeconds", "humanRepeatMs", "seconds", "Wait before you are told again about something still waiting for you", null, 1],
   ["intentMaxChars", "intentMaxChars", "integer", "Characters of your own words copied into each assignment; 0 stops copying them"],
-  ["intentStoreChars", "intentStoreChars", "integer", "Characters of your own words kept for agents to read back"],
-  ["resultMaxChars", "resultMaxChars", "integer", "Characters of one result shown to its owner; the full text stays readable by ref"],
-  ["batchMaxResults", "batchMaxResults", "integer", "Results delivered in one message"],
-  ["evidenceMaxChars", "evidenceMaxChars", "integer", "Characters of evidence shown per acceptance criterion"],
-  ["noticeMaxChars", "noticeMaxChars", "integer", "Characters of one question or note"],
-  ["entryMaxChars", "entryMaxChars", "integer", "Characters of one transcript entry when an agent's work is read"],
-  ["transcriptMaxChars", "transcriptMaxChars", "integer", "Characters of one transcript read"],
+  ["intentStoreChars", "intentStoreChars", "integer", "Characters of your own words kept for agents to read back", null, 1],
+  ["resultMaxChars", "resultMaxChars", "integer", "Characters of one result shown to its owner; the full text stays readable by ref", null, 1],
+  ["batchMaxResults", "batchMaxResults", "integer", "Results delivered in one message", null, 1],
+  ["evidenceMaxChars", "evidenceMaxChars", "integer", "Characters of evidence shown per acceptance criterion", null, 1],
+  ["noticeMaxChars", "noticeMaxChars", "integer", "Characters of one question or note", null, 1],
+  ["entryMaxChars", "entryMaxChars", "integer", "Characters of one transcript entry when an agent's work is read", null, 1],
+  ["transcriptMaxChars", "transcriptMaxChars", "integer", "Characters of one transcript read", null, 1],
   ["maxAttachments", "maxAttachments", "integer", "Attachments on one assignment"],
-  ["attachmentMaxBytes", "attachmentMaxBytes", "integer", "Size of one attached file"],
+  ["attachmentMaxBytes", "attachmentMaxBytes", "integer", "Size of one attached file", null, 1],
   ["attachmentInlineChars", "attachmentInlineChars", "integer", "Characters of an attached result copied into the assignment"],
-  ["largeContextTokens", "largeContextTokens", "integer", "Context size at which the owner is advised to start a fresh agent"],
-  ["retireContextTokens", "retireContextTokens", "integer", "Context size above which an agent's session cannot be continued, and at which you are advised to renew a Lead"],
-  ["compactionMinTokens", "compactionMinTokens", "integer", "Smallest context whose halving counts as a compaction"],
+  ["largeContextTokens", "largeContextTokens", "integer", "Context size at which the owner is advised to start a fresh agent", null, 1],
+  ["retireContextTokens", "retireContextTokens", "integer", "Context size above which an agent's session cannot be continued, and at which you are advised to renew a Lead", null, 1],
+  ["compactionMinTokens", "compactionMinTokens", "integer", "Smallest context whose halving counts as a compaction", null, 1],
   ["renewNoteWaitSeconds", "renewNoteWaitMs", "seconds", 'How long "tropero renew" waits for the earlier session to write its handoff note'],
   // Dưới một phút thì bước cộng dồn có thể ngắn hơn chu kỳ quét, và trần thời gian sẽ đếm thiếu.
   ["activeStepMaxSeconds", "activeStepMaxMs", "seconds", "Longest gap between two checks of an agent that counts as work; a longer one (the machine asleep) counts as this much", null, 60],
@@ -150,10 +153,12 @@ function check(setting: Setting, value: unknown, where: string | null, written: 
       if (!number(value, false) || (value as number) > 1) throw bad("a number from 0 to 1");
       break;
     case "secondsList":
-      if (!Array.isArray(value) || !value.every((item) => number(item, false))) throw bad("a list of seconds, for example [300, 600]");
+      if (!Array.isArray(value) || !value.every((item) => number(item, false))) throw bad("a list of seconds, such as 300 and 600 (separated by commas on the command line, an array in config.json)");
       break;
     case "models":
-      if (!Array.isArray(value) || !value.every((item) => typeof item === "string" && /^[^/\s]+\/\S+$/.test(item))) throw bad('a list of provider/model names, for example ["claude/claude-opus-5-5"]');
+      if (!Array.isArray(value) || !value.every((item) => typeof item === "string" && /^[\w.-]+\/[^\s"'[\],]+$/.test(item))) {
+        throw bad("a list of provider/model names, such as claude/claude-opus-5-5 and pi/zai/glm-5.3-flash (separated by commas on the command line, an array in config.json)");
+      }
       break;
   }
   if (typeof value === "number" && ((setting.min !== undefined && value < setting.min) || (setting.max !== undefined && value > setting.max))) {

@@ -357,12 +357,17 @@ export const MIGRATIONS: readonly string[] = [
   `
   -- Cây của một phiên là phiên gốc mà nó phục vụ. Chỉ agent thừa kế cây của chủ; mọi vai khác là gốc của cây riêng.
   ALTER TABLE sessions ADD COLUMN tree_id TEXT;
+  -- Qua một bảng tạm có khoá chính, và nối theo thứ tự đi xuống cây: sổ cái vài chục nghìn phiên vẫn mở trong vài giây.
+  CREATE TEMP TABLE tree_of (id TEXT PRIMARY KEY, root TEXT NOT NULL);
+  INSERT OR IGNORE INTO tree_of
   WITH RECURSIVE up(id, root) AS (
     SELECT s.id, s.id FROM sessions s WHERE s.role <> 'agent' OR s.id NOT IN (SELECT child_id FROM ownership_edges)
     UNION ALL
-    SELECT e.child_id, up.root FROM ownership_edges e JOIN up ON e.owner_id = up.id JOIN sessions c ON c.id = e.child_id WHERE c.role = 'agent'
+    SELECT e.child_id, up.root FROM up CROSS JOIN ownership_edges e ON e.owner_id = up.id CROSS JOIN sessions c ON c.id = e.child_id WHERE c.role = 'agent'
   )
-  UPDATE sessions SET tree_id = (SELECT root FROM up WHERE up.id = sessions.id);
+  SELECT id, root FROM up;
+  UPDATE sessions SET tree_id = (SELECT root FROM tree_of WHERE tree_of.id = sessions.id);
+  DROP TABLE tree_of;
   UPDATE sessions SET tree_id = id WHERE tree_id IS NULL;
   CREATE INDEX sessions_by_tree ON sessions(tree_id, created_at);
   -- Lượt và token của cả đời một phiên, kể cả phiên gốc. Bộ đếm trên requests là của một nhiệm vụ và về 0 khi đổi việc.

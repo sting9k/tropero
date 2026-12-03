@@ -251,6 +251,25 @@ export function defineHostContract(name: string, setup: () => Promise<ContractHa
       assert.ok(!(await h.host.listSessions()).some((s) => s.id === session.id));
     });
 
+    it("terminate also stops the sessions started under it, except one that was detached first", async () => {
+      const { spec, busy } = h.busySession();
+      const parent = await create({ prompt: h.replyPrompt("PARENT") });
+      await h.host.waitForTurn(parent.id, h.turnTimeoutMs);
+      const [bound, freed] = [await create({ ...spec, parentId: parent.id }), await create({ ...spec, parentId: parent.id })];
+      const turns = [busy("NEVERREACHED"), busy("FREED")];
+      for (const [i, child] of [bound, freed].entries()) {
+        await h.host.deliver(child.id, { messageId: nextMessageId(), text: turns[i]?.prompt as string, behavior: "queue" });
+        await turns[i]?.started();
+      }
+
+      await h.host.detach(freed.id);
+      assert.equal((await h.host.getSession(freed.id))?.parentId, null);
+      await h.host.terminate(parent.id);
+      await until(async () => (await h.host.getSession(bound.id))?.archived === true, 30_000, "the child still linked to the parent to be stopped with it");
+      assert.equal((await h.host.getSession(freed.id))?.archived, false, "the detached child is left alone");
+      await replied(freed.id, "FREED");
+    });
+
     it("a terminated session comes back when it receives a message, with its history intact", async () => {
       const session = await create({ prompt: h.replyPrompt("FIRSTLIFE") });
       await h.host.waitForTurn(session.id, h.turnTimeoutMs);

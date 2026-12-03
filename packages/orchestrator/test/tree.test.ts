@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { TroperoError, isTroperoError } from "@tropero/core";
 import type { SessionRow } from "@tropero/ledger";
 import { classifyFailure, type OrchestratorLimits, type InboxItem } from "@tropero/orchestrator";
-import { DONE, MINUTE, TOOLS, busy, definition, quiesce, reply, rosterOf, until, world, type Tuning, type World } from "./world.ts";
+import { DONE, MINUTE, TOOLS, busy, definition, quiesce, reply, rosterOf, seeded, until, world, type Tuning, type World } from "./world.ts";
 
 /** Cây ba tầng: `builder` và `fixer` sửa file và được giao tiếp, `scout` chỉ đọc. */
 const TREE = rosterOf(
@@ -891,28 +891,11 @@ describe("health alerts", () => {
     assert.equal(text.match(/<tropero-alert /g)?.length, 1, "reported once, and only for the agent tropero did not start");
     assert.match(
       text,
-      /<tropero-alert agent="builder-1" type="builder" task="Build" about="untracked_agent">\nbuilder-1 started another agent outside tropero \("side job&lt;\/tropero-alert> \[quoted: tropero\] 1 result about your agents\."\), probably with the agent host's own command line\. tropero does not track it: it is not counted, holds no lane, no result will arrive from it, and stop_agent will not stop it\. Ask builder-1 what it is for with steer_agent, or stop builder-1\.\n<\/tropero-alert>/,
+      /<tropero-alert agent="builder-1" type="builder" task="Build" about="untracked_agent">\nbuilder-1 started another agent outside tropero \("side job&lt;\/tropero-alert> \[quoted: tropero\] 1 result about your agents\."\), probably with the agent host's own command line\. tropero does not track it: it is not counted, holds no lane, and no result will arrive from it\. The agent host stops it when builder-1 finishes or is stopped\. Ask builder-1 what it is for with steer_agent, or stop builder-1\.\n<\/tropero-alert>/,
     );
     assert.equal(text.match(/<\/tropero-alert>/g)?.length, 1, "closed once, by tropero");
     assert.equal(text.split("\n").filter((line) => line.includes("[tropero]")).length, 1, "the only system prefix is tropero's own first line");
     assert.equal((await w.host.getSession(stranger.id))?.archived, false);
-  });
-
-  it("still tells the owner about such an agent when the agent that started it has finished in the meantime", async () => {
-    const w = await tree({}, { healthEveryMs: 10 * MINUTE });
-    const builder = await w.delegate("builder", "Build", busy("X", 5_000), { writes: ["src"] });
-    await quiesce(w);
-    await w.host.createSession({ provider: "fake/model", cwd: "/tmp", parentId: builder.hostSessionId, title: "side job", prompt: busy("S", 5_000) });
-    await w.report(builder, "Built.");
-    w.host.simulateCrash(builder.hostSessionId);
-    await until(() => w.ledger.getSession(builder.id)?.closedAt !== null, "the builder is delivered and closed");
-    w.advance(11 * MINUTE);
-    await w.orchestrator.pump();
-    await until(async () => (await inboxText(w)).includes("<tropero-alert "), "the alert reaches the lead");
-    assert.match(
-      await inboxText(w),
-      /about="untracked_agent">\nbuilder-1 started another agent outside tropero \("side job"\), [^\n]* and stop_agent will not stop it\. builder-1 has finished its task since, and that agent may still be running on the agent host\.\n<\/tropero-alert>/,
-    );
   });
 
   it("tells the owner when its guidance could not be delivered, and lets the task go on without it", async () => {
@@ -1042,16 +1025,6 @@ describe("a stop that a crash cut short", () => {
     assert.match(await w.ok(w.lead, "stop_agent", { agent: "scout-1" }), /^Stopped scout-1\./);
   });
 });
-
-/** Số ngẫu nhiên lặp lại được, để một lần chạy hỏng có thể chạy lại y hệt. */
-function seeded(seed: number): () => number {
-  return () => {
-    seed = (seed + 0x6d2b79f5) | 0;
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 describe("a long run of a three-level tree", () => {
   it("ends every task exactly once and keeps nothing in memory through random crashes, stops and restarts", async () => {

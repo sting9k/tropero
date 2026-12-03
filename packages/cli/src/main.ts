@@ -9,7 +9,7 @@ const USAGE = `Usage: tropero <command> [options]
 Commands:
   serve [--paseo <ws-url>] [--port <n>] [--strict] [--no-rooms] [--notify <command>] [--no-supervise]
                                        Run the tropero daemon in the foreground; it restarts itself after a crash
-  lead --provider <provider/model> [--mode <flexible|orchestrate>] [--cwd <dir>] [--title <text>] [prompt...]
+  lead [--provider <provider/model>] [--mode <flexible|orchestrate>] [--cwd <dir>] [--title <text>] [prompt...]
                                        Open a Lead session that can delegate work; in orchestrate mode it cannot change files or run commands itself
   config [--json]                      Show every setting, its value and where the value comes from
   config set <setting> <value>         Change a setting in config.json (applies when the daemon next starts)
@@ -221,7 +221,7 @@ async function lead(args: Parsed, io: CliIo): Promise<number> {
   const config = loadConfig(troperoHome());
   const provider = args.flags.get("provider") ?? config.get<string>("lead.provider");
   if (typeof provider !== "string" || !provider.includes("/")) {
-    throw new Error('lead needs --provider <provider/model>, for example "--provider claude/claude-sonnet-5-5"');
+    throw new Error('lead needs --provider <provider/model>, for example "--provider claude/claude-sonnet-5-5"; or set it once with: tropero config set lead.provider <provider/model>');
   }
   const cwd = path.resolve(String(args.flags.get("cwd") ?? process.cwd()));
   const prompt = args.positional.slice(1).join(" ");
@@ -346,7 +346,7 @@ async function budget(args: Parsed, io: CliIo): Promise<number> {
     io.err(`That is still at the limit, so ${root} cannot start agents yet. Add more with: tropero budget ${root} --add <tokens>`);
     return 1;
   }
-  io.out(`${root} can start and continue agents. Agents that were stopped at the limit stay stopped until ${root} continues them.`);
+  io.out(`${root} can start and continue agents. An agent that was stopped at the limit stays stopped until ${root} continues it.`);
   if (now.state === "warned") io.out("The tree is still close to the new limit.");
   return 0;
 }
@@ -501,7 +501,7 @@ async function stop(args: Parsed, io: CliIo): Promise<number> {
   }
   const owners = [...new Set(stopped.flatMap((entry) => (entry.owner && entry.report.stopped.length > 0 ? [entry.owner] : [])))];
   if (owners.length > 0) io.out(`${owners.join(", ")} ${owners.length === 1 ? "is" : "are"} told what you stopped.`);
-  if (left > 0) io.err('Some agents are still running. Run "tropero stop" again in a moment.');
+  if (left > 0) io.err(`Some agents are still running. Run "tropero stop ${session}" again in a moment.`);
   return left > 0 ? 1 : 0;
 }
 
@@ -554,7 +554,7 @@ async function config(args: Parsed, io: CliIo): Promise<number> {
     const entry = loadConfig(home).entries.find((candidate) => candidate.key === key);
     io.out(action === "set" ? `${key} = ${shown(written.value)} in ${written.file}` : `${key} removed from ${written.file}; the default is ${shown(written.value)}`);
     if (entry && entry.source !== "config.json" && entry.source !== "default") io.out(`Note: ${entry.source} is set and overrides the file; the value in effect is ${shown(entry.value)}.`);
-    io.out('The daemon reads the file when it starts: restart "tropero serve" to apply this.');
+    io.out(key.startsWith("lead.") ? '"tropero lead" reads this each time it runs; the daemon does not need a restart.' : 'The daemon reads the file when it starts: restart "tropero serve" to apply this.');
     return 0;
   }
   if (action !== undefined) throw new Error(`unknown config command "${action}"; use "tropero config", "tropero config set <setting> <value>" or "tropero config unset <setting>"`);

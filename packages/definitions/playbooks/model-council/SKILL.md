@@ -25,7 +25,7 @@ mistake.
    right.
 4. **Check the disagreements.** Each point where the members differ is a claim
    that can usually be tested: read the code, run the case, find the document.
-   Do that yourself or delegate it to a `validator`. A disagreement you cannot
+   Do that yourself where reading is enough, or delegate it to a `validator`. A disagreement you cannot
    test is not yours to settle: pass it on to whoever gave you the question,
    with both positions stated fairly.
 5. **Report** the answer you settled on, which disagreements you resolved and

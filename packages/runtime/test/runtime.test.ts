@@ -188,15 +188,27 @@ describe("moving a session to a new host session", () => {
     assert.deepEqual(ledger.openOperations(), []);
   });
 
-  it("crash after the move: reconciliation stops the old host session", async () => {
-    const { host, ledger, runtime, spec, lead, intent } = await leadWithToken();
+  it("crash after the move: reconciliation stops the old host session, and not the sessions started under it", async () => {
+    const { host, ledger, runtime, deps, spec, lead, intent } = await leadWithToken();
+    const child = await createTrackedSession(deps, { ...spec, parentId: lead.hostSessionId, prompt: "[[sleep:5000]] Reply with exactly BUSY." }, { role: "agent", ownerId: lead.id });
     const operation = ledger.beginOperation(RENEW_SESSION, intent);
     const next = await host.createSession({ ...spec, labels: { [OPERATION_LABEL]: operation.id } });
     assert.equal(ledger.renewSession(lead.id, { from: lead.hostSessionId, to: next.id, mode: intent.mode, definitionHash: intent.definitionHash, keepTokenHash: intent.tokenHash }), true);
 
+    // Chưa cắt được phiên con thì phiên cũ chưa bị dừng: dừng nó lúc này là dừng luôn phiên con.
+    const detach = host.detach.bind(host);
+    host.detach = async () => {
+      throw new TroperoError({ category: "host_unavailable", operation: "host.detach", message: "The host is restarting." });
+    };
+    await runtime.reconcile();
+    assert.deepEqual((await openOnHost(host)).sort(), [lead.hostSessionId, child.hostSessionId, next.id].sort());
+    assert.equal(ledger.openOperations().length, 1, "the renewal is still to be finished");
+    host.detach = detach;
+
     const report = await runtime.reconcile();
     assert.deepEqual(report.operations.adopted, [operation.id]);
-    assert.deepEqual(await openOnHost(host), [next.id]);
+    assert.deepEqual((await openOnHost(host)).sort(), [child.hostSessionId, next.id].sort());
+    assert.equal((await host.getSession(child.hostSessionId))?.status, "running");
     assert.equal(ledger.getSession(lead.id)?.hostSessionId, next.id);
     assert.deepEqual(ledger.openOperations(), []);
   });

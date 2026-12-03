@@ -140,7 +140,7 @@ describe("a lead whose session is gone from the agent host", () => {
         title: "",
         what: "The session of lead-1 is gone from the agent host",
         text: "tropero can no longer find the session of lead-1 on the agent host, so nothing can be delivered to it.",
-        done: "Nothing can be done from here. The agents of lead-1 keep working and their results are kept; a fresh session starts from them.",
+        done: "tropero can deliver nothing to it. The agents of lead-1 keep working and their results are kept; a fresh session starts from them.",
         next: ["tropero renew lead-1"],
         since: 0,
         waitingMs: 0,
@@ -154,5 +154,39 @@ describe("a lead whose session is gone from the agent host", () => {
     assert.notEqual(await w.host.getSession(leadNow(w).hostSessionId), null);
     assert.deepEqual(advice(w), []);
     await quiesce(w);
+  });
+});
+
+describe("a lead with messages waiting when its turn or its session is lost", () => {
+  it("is given the cut message again even when another message from tropero was already queued behind that turn", async () => {
+    const w = await world({}, { ...TOOLS, limits: { treeMaxTokens: 1_000 } });
+    await leadReads(w, "[[sleep:2500]]");
+    // Cây tới ngưỡng cảnh báo trong lúc Lead còn đọc: tin báo xếp hàng sau lượt đó.
+    await w.delegate("scout", "Map B", `[[tokens:900]] ${reply("B")}`);
+    await until(() => w.ledger.unconfirmedMessages(w.lead.id).some((message) => message.state === "sent"), "the budget warning to be queued behind the turn");
+    await w.host.simulateRestart();
+
+    await until(async () => (await copies(w)).length === 2, "the result to be delivered again");
+    await settleTwice(w);
+    assert.equal((await copies(w)).length, 2, "and only once more");
+  });
+
+  it("keeps what its agents send while its session is gone from the host, and delivers it to the session that replaces it", async () => {
+    const w = await world({}, { ...TOOLS, limits: { renewNoteWaitMs: 300 } });
+    const scout = await w.delegate("scout", "Map the module", reply("MAPPED"));
+    w.host.simulateDeletion(w.lead.hostSessionId);
+    await w.ok(scout, "notify_owner", { message: "NOTE-ONE: the schema changed." });
+    await w.report(scout, "RESULT-ONE body.");
+    await quiesce(w);
+    await quiesce(w);
+    assert.deepEqual(advice(w).map((item) => item.subject), ["gone"]);
+
+    await w.orchestrator.renewLead({ session: "lead-1" });
+    const received = async () =>
+      (await w.host.readTranscript(leadNow(w).hostSessionId, { limit: 200 })).filter((entry) => entry.role === "user" && entry.text.startsWith("[tropero]")).map((entry) => entry.text);
+    await until(async () => (await received()).some((text) => text.includes("NOTE-ONE") && text.includes("RESULT-ONE body.")), "the note and the result to reach the new session");
+    await quiesce(w);
+    assert.equal((await received()).filter((text) => text.includes("RESULT-ONE body.")).length, 1);
+    assert.deepEqual(w.ledger.check(), []);
   });
 });

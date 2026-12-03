@@ -7,7 +7,7 @@ description: Have one agent do a piece of work and a second, fresh agent check i
 
 Use this for one piece of work that matters enough to pay for twice: a change
 that is risky, that other work will build on, or that the user asked to have
-verified. For a small or easily reversed change, read the diff yourself instead;
+verified. For a small or easily reversed change, read the changed files yourself instead;
 a second agent costs more than it saves.
 
 The checker is useful only if it does not inherit the maker's conclusions. An
@@ -21,12 +21,12 @@ agent that reads "all tests pass" tends to agree with it.
    missing first: continue the same agent with `resume_agent`, or delegate the
    rest. Do not send unfinished work to a checker.
 3. **Delegate the check** to a `validator` (does it work?) or a `reviewer` (is
-   it right?). Give it the same task text and the same acceptance criteria the
-   maker had, and name the files or the diff to look at. Do not pass the maker's
-   result ref and do not summarise what the maker said: the checker should find
-   out for itself. Its own criteria should ask for evidence, for example "each
-   criterion of the task is answered with a command that was run and its
-   output".
+   it right?). Put the maker's task text and its acceptance criteria in the
+   checker's `task`, and name the files or the diff to look at. Do not pass the
+   maker's result ref and do not summarise what the maker said: the checker
+   should find out for itself. The checker's own `acceptance` asks for evidence,
+   for example "each criterion of the task is answered with a command that was
+   run and its output".
 4. **Compare.** Where the checker confirms a criterion with its own evidence,
    treat it as checked. Where it disagrees with the maker, or could not check,
    that is the open point: send it back to the maker with `resume_agent` and the

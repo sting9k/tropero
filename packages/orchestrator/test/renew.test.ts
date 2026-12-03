@@ -104,7 +104,7 @@ describe("renewing a lead", () => {
       "</agent-handoff-note>",
       "",
       "# What to do now",
-      "Carry on with what the user asked, from where these records show it stands. An agent that is still working, and a result listed above, are work already under way or done: do not delegate it again. If the records do not show what the next step is, tell the user what you see and ask, instead of guessing.",
+      "Carry on with what the user asked, from where these records show it stands. An agent that is still working, and a result listed above as completed, are work already under way or done: do not delegate it again. Read a result with any other status before you decide what to do about its task. If the records do not show what the next step is, tell the user what you see and ask, instead of guessing.",
     ].join("\n");
     assert.match(spec?.prompt ?? "", new RegExp(`^${escape(expected).replace("AGE", "\\d+s")}$`));
 
@@ -187,8 +187,13 @@ describe("renewing a lead", () => {
 
     const first = w.orchestrator.renewLead({ session: "lead-1" });
     await until(() => note.asked === 1, "the first renewal to ask for the note");
-    assert.deepEqual(await refusal({ session: "lead-1" }), ["agent_busy", "lead-1 is already being renewed.", null]);
+    assert.deepEqual(await refusal({ session: "lead-1" }), ["agent_busy", "lead-1 is already being renewed.", "Wait for that renewal to finish."]);
+    // Agent tạo ra lúc này sẽ nằm dưới phiên host sắp bị dừng.
+    const refused = await w.tool(w.lead, "delegate_agent", { agent_type: "scout", title: "Two", task: reply("B"), acceptance: ["The task is done."] });
+    assert.equal(refused.isError, true);
+    assert.match(refused.text, /lead-1 is being moved to a new session, so no agent can be started for it right now\..*Delegate again in a moment\./s);
     assert.equal((await first).generation, 2);
+    await w.delegate("scout", "Two", busy("B", 5_000), {}, leadNow(w));
     await quiesce(w);
   });
 
@@ -232,6 +237,36 @@ describe("renewing a lead", () => {
     assert.deepEqual(advice(), []);
     assert.deepEqual(told.map((entry) => entry.kind), ["renew", "renew"]);
     await sleep(30);
+    await quiesce(w);
+  });
+});
+
+describe("what agents send while their lead is being renewed", () => {
+  it("is kept for the new session and delivered there once, not to the session about to be stopped", async () => {
+    const w = await world({}, { ...TOOLS, ...QUICK });
+    const old = w.lead.hostSessionId;
+    const noter = await w.delegate("scout", "Map A", busy("A", 5_000));
+    const reporter = await w.delegate("scout", "Map B", reply("B"));
+    // Lead đang bận một lượt dài: ghi chú và kết quả xếp hàng sau lượt đó. Câu này là lời người dùng nên cũng vào bản bàn giao,
+    // và phiên mới bận ngần ấy thời gian ở lượt đầu.
+    await w.host.deliver(old, { messageId: "user-busy", text: "[[sleep:1000]] Reply with exactly OK and nothing else.", behavior: "queue" });
+    await w.ok(noter, "notify_owner", { message: "NOTE-ONE: the schema changed." });
+    await w.report(reporter, "RESULT-B body.");
+    await until(() => w.ledger.undeliveredNotices(w.lead.id).length === 1 && w.ledger.undeliveredResults(w.lead.id).length === 1, "both to wait behind the lead's turn");
+    // Phiên host mới mất một lúc mới có; phiên cũ viết xong ghi chú bàn giao thì đã rảnh từ trước đó.
+    const create = w.host.createSession.bind(w.host);
+    w.host.createSession = async (spec) => {
+      await sleep(400);
+      return create(spec);
+    };
+    await w.orchestrator.renewLead({ session: "lead-1" });
+    w.host.createSession = create;
+
+    await until(async () => (await received(w)).some((text) => text.includes("NOTE-ONE") && text.includes("RESULT-B body.")), "both to reach the new session");
+    await quiesce(w);
+    assert.equal((await received(w)).filter((text) => text.includes("RESULT-B body.")).length, 1, "delivered once");
+    assert.doesNotMatch((await w.host.readTranscript(old, { limit: 200 })).map((entry) => entry.text).join("\n"), /NOTE-ONE|RESULT-B body\./, "nothing went to the session about to be stopped");
+    assert.doesNotMatch(promptOf(w), /result:scout-2#/, "a result the earlier session never received is not listed as delivered");
     await quiesce(w);
   });
 });

@@ -23,12 +23,12 @@ or a different model, and none of them sees another's work.
    output is an answer, a plan or a design, or give each attempt its own
    directory in `writes` (for example `attempts/a`, `attempts/b`). Do not try to
    run several attempts at the same source files.
-3. **Delegate two or three attempts in one turn.** Give each the same task and
+3. **Delegate two or three attempts in one turn.** Give each the same goal and
    the same acceptance criteria, built from the check. Make them differ on
    purpose: state a different approach in each task, or use a different `model`
    for each.
-4. **Run the check yourself, or with one `validator`,** on every attempt, the
-   same way. Do not pick a winner from what the attempts say about themselves.
+4. **Run the check on every attempt, the same way,** with one `validator`, or
+   yourself if you can run commands. Do not pick a winner from what the attempts say about themselves.
 5. **Keep one, and say why**: which attempt passed, on what
    evidence, and what the others got wrong. If none passes, report that; do not
    merge pieces of failed attempts into a new one without checking it again.
