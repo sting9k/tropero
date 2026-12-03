@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 
 /** Sàn phiên bản: `merge-tree --write-tree` có từ 2.38 (D81). */
 export const MIN_GIT: readonly [number, number] = [2, 38];
@@ -66,6 +66,46 @@ export function runGit(cwd: string, args: readonly string[], options: GitOptions
       },
     );
     if (options.input !== undefined) child.stdin?.end(options.input);
+  });
+}
+
+/**
+ * Lệnh nói chuyện với một máy khác (D101): chỉ qua `https` và `ssh`, không lấy bundle từ địa chỉ máy chủ gợi ý, không đi vào
+ * submodule. Git sinh tiến trình con cho việc này (`ssh`, `git-remote-https`), nên lệnh chạy trong một nhóm tiến trình riêng và
+ * hết giờ hay bị huỷ thì cả nhóm bị dừng.
+ */
+const REMOTE = ["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always", "-c", "transfer.bundleURI=false", "-c", "submodule.recurse=false"] as const;
+const REMOTE_OUTPUT_MAX = 1024 * 1024;
+
+export function runRemoteGit(cwd: string, args: readonly string[], options: { timeoutMs: number; signal?: AbortSignal }): Promise<GitResult> {
+  return new Promise((resolve, reject) => {
+    if (options.signal?.aborted) return reject(new GitError(args, null, "", "was canceled"));
+    // LFS không tải gì về lúc checkout: thứ được lấy là đúng những gì nằm trong repo.
+    const child = spawn("git", [...HARDENED, ...REMOTE, ...args], { cwd, env: { ...cleanEnv(), GIT_LFS_SKIP_SMUDGE: "1" }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let stopped: string | null = null;
+    const stop = (reason: string) => {
+      stopped ??= reason;
+      try {
+        if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
+      } catch {
+        // Nhóm đã thoát.
+      }
+    };
+    const timer = setTimeout(() => stop("did not finish in time"), options.timeoutMs);
+    const onAbort = () => stop("was canceled");
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout.length < REMOTE_OUTPUT_MAX ? (stdout += chunk) : stop("wrote more than tropero reads")));
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr = (stderr + chunk).slice(-REMOTE_OUTPUT_MAX)));
+    const settle = (code: number | null, failure: string | null) => {
+      clearTimeout(timer);
+      options.signal?.removeEventListener("abort", onAbort);
+      if (stopped === null && failure === null && code === 0) return resolve({ code: 0, stdout, stderr });
+      reject(new GitError(args, code, stderr.trim(), stopped ?? failure ?? `exited with ${code}`));
+    };
+    child.on("error", (error) => settle(null, `could not run (${error.message})`));
+    child.on("close", (code) => settle(code, null));
   });
 }
 
