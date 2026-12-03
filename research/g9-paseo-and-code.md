@@ -624,3 +624,15 @@ Mỗi quyết định có hai hoặc ba phương án, kèm hệ quả cho G10 (C
 - G10: `resume_manager` của Chief.
 - G11: Manager trên máy khác.
 - G12: panel cho thấy phân công nào đang không có Manager.
+
+## Phần D. Đo trên Paseo thật trước khi viết mã (2026-12-03)
+
+Daemon thử 0.18.2, provider `claude/claude-haiku-5-5`, script đo nằm ngoài Git. Mỗi dòng là thứ đã thấy, không suy ra.
+
+| # | Câu hỏi | Thấy gì | Hệ quả cho G9 |
+| --- | --- | --- | --- |
+| S1 | Phiên có `cwd` là worktree do `git worktree add` tạo | Phiên chạy đúng thư mục (`pwd` trả đúng đường dẫn), Paseo cấp cho nó một `workspaceId` riêng. `terminate` không đụng tới thư mục và không đổi `git worktree list` | D71 đứng được: tropero tự tạo và tự gỡ worktree, Paseo chỉ thấy một thư mục |
+| S2 | Agent có `parentId`, `cwd` khác thư mục của cha, tạo bằng `client.agents.create` | Paseo đặt nó vào **thư mục và workspace của cha**; `cwd` xin bị bỏ qua, không báo lỗi | Agent `isolation: "worktree"` không tạo được theo đường thường |
+| S2b | `client.workspaces.open(<thư mục>)` rồi tạo agent có `parentId` qua `workspaces.ref(id).agents.create` | `open` trên thư mục của cha trả đúng workspace của cha (gọi lại không tạo mới). `open` trên worktree khác trả workspace mới; agent tạo trong đó chạy đúng thư mục và vẫn giữ `parentId` | D78: adapter mở workspace cho thư mục của agent cách ly rồi tạo agent trong đó. Một phép gọi thêm, không cần bỏ quan hệ cha con |
+| S2c | Dừng cha khi con nằm ở workspace khác | Con vẫn `idle`, không bị lưu trữ | Không dựa vào Paseo để dừng con. `stopTree` của tropero vốn dừng từng phiên một nên không phải đổi |
+| S3 | Thư mục bị gỡ sau khi phiên đã dừng | `getSession` trả `closed`, `archived: true`. Transcript vẫn đọc được. `deliver` trả `accepted: true`, rồi phiên thành `idle`, `archived: true`, `lastError: null`: Paseo không từ chối và không báo gì | tropero phải tự chặn: không giao tin tới phiên của một phân công đã đóng, vì Paseo sẽ mở lại nó trong một thư mục không còn |
