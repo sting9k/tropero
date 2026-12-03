@@ -222,6 +222,8 @@ export interface OrchestratorOptions {
    * `drop` (mặc định) vẫn chạy và báo rõ cho chủ; `fail` từ chối giao việc.
    */
   onUnsupported?: "fail" | "drop";
+  /** Kênh peer giữa các ghế cùng vai (D61). Mặc định tắt: khi đó không phiên nào thấy `list_peers` và `message_peer`. */
+  peers?: boolean;
   /** Model mà Lead và agent được chọn cho từng lần giao, dạng `provider/model` (D52). Rỗng (mặc định): không có lựa chọn nào. */
   modelChoices?: readonly string[];
   /** Chu kỳ quét toàn bộ, phòng khi lỡ sự kiện. */

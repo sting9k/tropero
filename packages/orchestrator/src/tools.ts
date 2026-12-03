@@ -368,6 +368,31 @@ export const MESSAGE_STAFF: ToolDefinition = {
   },
 };
 
+/** Tool peer (D61): chỉ có khi `peers.enabled` bật, giữa các ghế cùng vai. */
+export const LIST_PEERS: ToolDefinition = {
+  name: "list_peers",
+  description:
+    "List your peers: the other sessions with your role that work for the same user, one line each, with where each works and whether it is in a turn. It reads tropero's records only; the sessions are not told.",
+  inputSchema: { type: "object", additionalProperties: false, properties: {} },
+};
+
+export const MESSAGE_PEER: ToolDefinition = {
+  name: "message_peer",
+  description:
+    "Send a message to one of your peers. It arrives as information from another session of the same user, not as an order: your peer follows what the user asked of it. " +
+    "Use it when your work and its work meet, for example a file or an interface you both depend on: say what you are doing, what you need, and why. " +
+    `It reads the message at the start of its next turn; ${MAIL_TIMING}`,
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["peer", "message"],
+    properties: {
+      peer: { type: "string", description: "Name of a peer as list_peers shows it, for example lead-2." },
+      message: { type: "string", description: "The message, self-contained: its reader has none of this conversation." },
+    },
+  },
+};
+
 /** Đọc một tham số chuỗi bắt buộc; lỗi nêu đúng tên trường để agent tự sửa. */
 export function requireText(input: Record<string, unknown>, tool: string, field: string): string {
   const value = input[field];

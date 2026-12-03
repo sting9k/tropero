@@ -71,6 +71,7 @@ import { Supervision, staffOf, supervisorOf } from "./supervision.ts";
 import { frameTranscript } from "./transcript.ts";
 import {
   AGENT_TOOLS,
+  MESSAGE_PEER,
   MESSAGE_STAFF,
   MESSAGE_SUPERVISOR,
   OWNER_TOOLS,
@@ -119,7 +120,7 @@ const STOP_RECOVERY_WINDOW_MS = 10 * 60_000;
 /** Các tool agent dùng để nói về nhiệm vụ đang làm của chính nó. */
 const WORKER_TOOLS = new Set(["report_result", "await_owner", "notify_owner", "attach_handoff"]);
 /** Tool thư giữa các ghế (D59). Như tool của agent, đó là lời của chính phiên gọi: người không gọi thay được. */
-const MAIL_TOOLS = new Set([MESSAGE_SUPERVISOR.name, MESSAGE_STAFF.name]);
+const MAIL_TOOLS = new Set([MESSAGE_SUPERVISOR.name, MESSAGE_STAFF.name, MESSAGE_PEER.name]);
 /**
  * Tool của chủ làm thay đổi cây, và phần lời mà người gõ khi gọi nó từ dòng lệnh: tham số nào, và lời đó là gì đối với agent được nhắc tới.
  * Tool không có ở đây chỉ đọc: gọi thay thì không ai cần được báo.
@@ -322,6 +323,7 @@ export class Orchestrator implements ToolSurface {
       budgets: this.budgets,
       touch: (id) => this.touch(id),
       heldWhy: (recipient) => this.heldWhy(recipient),
+      peers: options.peers === true,
     });
   }
 
@@ -1622,9 +1624,13 @@ export class Orchestrator implements ToolSurface {
           return { text: `Note sent to ${owner}. There will be no reply; keep working.` };
         }
         case "message_supervisor":
-          return { text: this.supervision.send(session, null, text("message")) };
+          return { text: this.supervision.send(session, { supervisor: true }, text("message")) };
         case "message_staff":
-          return { text: this.supervision.send(session, text("staff"), text("message")) };
+          return { text: this.supervision.send(session, { staff: text("staff") }, text("message")) };
+        case "message_peer":
+          return { text: this.supervision.send(session, { peer: text("peer") }, text("message")) };
+        case "list_peers":
+          return { text: this.supervision.peers(session) };
         case "list_staff":
           return { text: this.supervision.list(session) };
         case "inspect_staff":

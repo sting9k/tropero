@@ -28,7 +28,7 @@ export interface DaemonOptions {
   /** Cổng của MCP và API điều khiển. `0`: để hệ điều hành chọn (chỉ dùng cho kiểm thử). */
   port?: number;
   log?: (line: string) => void;
-  orchestrator?: Pick<OrchestratorOptions, "onUnsupported" | "limits" | "coalesceMs" | "sweepMs" | "debounceMs" | "retentionMs" | "healthEveryMs" | "modelChoices">;
+  orchestrator?: Pick<OrchestratorOptions, "onUnsupported" | "limits" | "coalesceMs" | "sweepMs" | "debounceMs" | "retentionMs" | "healthEveryMs" | "modelChoices" | "peers">;
   outbox?: { deliverTimeoutMs?: number; resendGraceMs?: number; confirmGraceMs?: number };
   /** `false`: agent chạy với cấu hình của máy thay vì trong room. Mặc định: room ở `<home>/rooms`. */
   rooms?: Rooms | false;

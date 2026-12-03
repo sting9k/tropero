@@ -204,6 +204,7 @@ async function serve(args: Parsed, io: CliIo, argv: string[]): Promise<number> {
         limits: config.limits(),
         healthEveryMs: config.get<number>("limits.healthEverySeconds") * 1000,
         modelChoices: config.get<string[]>("delegate.models"),
+        peers: config.get<boolean>("peers.enabled"),
       },
       onFatal: fatal,
       maxRssMb: config.get<number>("maxRssMb"),

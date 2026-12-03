@@ -94,6 +94,7 @@ export const SETTINGS: Setting[] = [
   { key: "rooms", kind: "boolean", fallback: true, describe: "Run agents with tropero's own agent configuration instead of this machine's" },
   { key: "lead.provider", kind: "string", fallback: "", env: "TROPERO_LEAD_PROVIDER", describe: 'Provider and model for "tropero lead" when --provider is not given' },
   { key: "lead.mode", kind: "string", fallback: "flexible", choices: LEAD_MODES, describe: 'Mode for "tropero lead" when --mode is not given: flexible (the Lead may also work itself) or orchestrate (it only reads and delegates)' },
+  { key: "peers.enabled", kind: "boolean", fallback: false, describe: "Let Leads write to other Leads, and Managers to other Managers, with list_peers and message_peer" },
   {
     key: "delegate.models",
     kind: "models",

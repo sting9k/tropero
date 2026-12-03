@@ -7,7 +7,7 @@ import { formatTokens, spent } from "./format.ts";
 import type { Intents } from "./intent.ts";
 import { describeLane } from "./lanes.ts";
 import { SEAT_TITLE, SYSTEM_PREFIX, criterionId, describeAge, plural, quoteAgentText, truncateMiddle, type HandoffMail } from "./messages.ts";
-import { INSPECT_STAFF, LIST_STAFF, MESSAGE_STAFF, MESSAGE_SUPERVISOR, READ_STAFF_TRANSCRIPT, STAFF_EVIDENCE } from "./tools.ts";
+import { INSPECT_STAFF, LIST_PEERS, LIST_STAFF, MESSAGE_PEER, MESSAGE_STAFF, MESSAGE_SUPERVISOR, READ_STAFF_TRANSCRIPT, STAFF_EVIDENCE } from "./tools.ts";
 import { frameTranscript } from "./transcript.ts";
 import type { CloseReport, OrchestratorLimits, TreeNodeView } from "./types.ts";
 import type { Views } from "./views.ts";
@@ -27,6 +27,14 @@ export function supervisorOf(seat: Pick<SessionRow, "role" | "project">, open: r
 export function staffOf(seat: SessionRow, open: readonly SessionRow[]): SessionRow[] {
   return seat.role === "lead" || seat.role === "agent" ? [] : open.filter((other) => supervisorOf(other, open)?.id === seat.id);
 }
+
+/** Peer của một ghế (D61): các ghế khác cùng vai đang mở, cũ trước. Chief chỉ có một nên không có peer. */
+export function peersOf(seat: SessionRow, open: readonly SessionRow[]): SessionRow[] {
+  return seat.role === "agent" ? [] : open.filter((other) => other.role === seat.role && other.id !== seat.id);
+}
+
+/** Thư đi đâu: lên cấp trên hiện tại, xuống một cấp dưới trực tiếp, hoặc sang một peer. */
+export type MailTo = { supervisor: true } | { staff: string } | { peer: string };
 
 /** Số thư gần nhất, theo cả hai chiều, đi vào bản bàn giao của một ghế đổi người; và số ký tự của mỗi thư ở đó. */
 const HANDOFF_MAIL = 10;
@@ -64,6 +72,8 @@ export interface SupervisionDeps {
   touch(id: SessionId): void;
   /** Vì sao tin của một người nhận phải nằm yên lúc này, hoặc `null` (D55). */
   heldWhy(recipient: SessionRow): string | null;
+  /** Kênh peer có bật không (D61). */
+  peers: boolean;
 }
 
 /**
@@ -84,13 +94,14 @@ export class Supervision {
   }
 
   /**
-   * Tool thư và tool giám sát của một ghế. Thư hướng lên chỉ có khi ghế đang có cấp trên; agent không có tool nào ở đây.
-   * Quyền được kiểm lại lúc gọi: danh sách này chỉ là thứ phiên thấy lúc nó hỏi.
+   * Tool thư và tool giám sát của một ghế. Thư hướng lên chỉ có khi ghế đang có cấp trên; tool peer chỉ có khi kênh peer bật,
+   * và Chief không có peer; agent không có tool nào ở đây. Quyền được kiểm lại lúc gọi: danh sách này chỉ là thứ phiên thấy lúc nó hỏi.
    */
   tools(seat: Pick<SessionRow, "role" | "project">): ToolDefinition[] {
     if (seat.role === "agent") return [];
     const up = supervisorOf(seat, this.ledger.openSeats()) ? [MESSAGE_SUPERVISOR] : [];
-    return seat.role === "lead" ? up : [LIST_STAFF, INSPECT_STAFF, READ_STAFF_TRANSCRIPT, STAFF_EVIDENCE, MESSAGE_STAFF, ...up];
+    const across = this.deps.peers && seat.role !== "chief" ? [LIST_PEERS, MESSAGE_PEER] : [];
+    return seat.role === "lead" ? [...up, ...across] : [LIST_STAFF, INSPECT_STAFF, READ_STAFF_TRANSCRIPT, STAFF_EVIDENCE, MESSAGE_STAFF, ...up, ...across];
   }
 
   /** `callerId` có giám sát trực tiếp ghế gốc của cây `treeId` không: khi đó nó đọc được bằng chứng trong cây ấy (D60). */
@@ -135,13 +146,37 @@ export class Supervision {
     return mail.messageId !== null && this.ledger.getMessage(mail.messageId)?.state === "confirmed";
   }
 
+  /** Peer mang tên `name` của một ghế. Tên lạ và ghế không cùng vai bị từ chối kèm danh sách peer. */
+  private requirePeer(caller: SessionRow, name: string, operation: string): SessionRow {
+    const peers = peersOf(caller, this.ledger.openSeats());
+    const peer = peers.find((seat) => seat.handle === name);
+    if (peer) return peer;
+    const role = `${SEAT_TITLE[caller.role as SeatRole]}s`;
+    const target = this.ledger.findSessionByHandle(name);
+    const why = !target ? `No session is called "${name}".` : target.id === caller.id ? "That is you." : target.closedAt !== null ? `${name} is closed.` : `${name} is not a peer of yours: your peers are the other ${role}.`;
+    throw new TroperoError({
+      category: "target_not_found",
+      operation,
+      message: why,
+      nextAction: peers.length > 0 ? `Your peers: ${peers.map((seat) => seat.handle ?? seat.id).join(", ")}.` : `You have no peers right now: no other ${role.slice(0, -1)} is open.`,
+    });
+  }
+
+  /** `list_peers`: mỗi ghế cùng vai một dòng, đọc từ sổ cái. */
+  peers(caller: SessionRow): string {
+    const peers = peersOf(caller, this.ledger.openSeats());
+    const role = SEAT_TITLE[caller.role as SeatRole];
+    if (peers.length === 0) return `You have no peers right now: no other ${role} is open.`;
+    return [`You have ${plural(peers.length, "peer", "peers")}:`, ...peers.map((seat) => `- ${seat.handle ?? seat.id} (${role}) in ${seat.cwd}: ${seat.turnState === "running" ? "in a turn" : "idle"}`)].join("\n");
+  }
+
   /**
-   * Một ghế gửi thư cho ghế khác. `to === null`: lên cấp trên hiện tại; có tên: xuống một cấp dưới trực tiếp.
+   * Một ghế gửi thư cho ghế khác: lên cấp trên hiện tại, xuống một cấp dưới trực tiếp, hoặc sang một peer.
    * Thư không mở lượt riêng: nó đi trong lô cập nhật kế tiếp của ghế nhận. Trả về câu trả lời của tool.
    */
-  send(sender: SessionRow, to: string | null, body: string): string {
-    const operation = `tool.${to === null ? MESSAGE_SUPERVISOR.name : MESSAGE_STAFF.name}`;
-    const recipient = to === null ? supervisorOf(sender, this.ledger.openSeats()) : this.requireStaff(sender, to, operation);
+  send(sender: SessionRow, to: MailTo, body: string): string {
+    const operation = `tool.${"supervisor" in to ? MESSAGE_SUPERVISOR.name : "staff" in to ? MESSAGE_STAFF.name : MESSAGE_PEER.name}`;
+    const recipient = "supervisor" in to ? supervisorOf(sender, this.ledger.openSeats()) : "staff" in to ? this.requireStaff(sender, to.staff, operation) : this.requirePeer(sender, to.peer, operation);
     if (!recipient) {
       throw new TroperoError({
         category: "target_not_found",
@@ -170,9 +205,10 @@ export class Supervision {
     if (sent >= mailPerHour) {
       throw refuse(`You have sent ${plural(sent, "message", "messages")} in the last hour, and the limit is ${mailPerHour}.`, "Carry on without sending more for now. Keep messages for what the other session cannot see for itself.");
     }
-    this.ledger.insertMail({ senderId: sender.id, senderGeneration: sender.generation, recipientId: recipient.id, relation: to === null ? "staff" : "supervisor", body });
+    // `relation` là người gửi đối với người nhận: thư đi lên là của một cấp dưới.
+    this.ledger.insertMail({ senderId: sender.id, senderGeneration: sender.generation, recipientId: recipient.id, relation: "supervisor" in to ? "staff" : "staff" in to ? "supervisor" : "peer", body });
     this.deps.touch(recipient.id);
-    const who = to !== null ? name : recipient.role === "chief" ? `${name}, the Chief` : `${name}, the Manager of your project`;
+    const who = !("supervisor" in to) ? name : recipient.role === "chief" ? `${name}, the Chief` : `${name}, the Manager of your project`;
     // Ghế nhận không có phiên đọc được thư lúc này: nói thật, để người gửi không ngồi chờ.
     const kept =
       this.deps.heldWhy(recipient) !== null || recipient.renewReason === "gone" ? ` ${name} has no session that can read it right now: the message is kept and is delivered once the user has renewed ${name}.` : "";

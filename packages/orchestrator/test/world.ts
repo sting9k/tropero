@@ -44,7 +44,7 @@ export const ROSTER = rosterOf(
 );
 
 export type Tuning = Partial<
-  Pick<OrchestratorOptions, "limits" | "coalesceMs" | "onUnsupported" | "mcpUrl" | "neverStartedGraceMs" | "debounceMs" | "sessionDefaults" | "onNeedsHuman" | "retentionMs" | "transcriptLimit" | "healthEveryMs" | "modelChoices" | "rosterFor">
+  Pick<OrchestratorOptions, "limits" | "coalesceMs" | "onUnsupported" | "mcpUrl" | "neverStartedGraceMs" | "debounceMs" | "sessionDefaults" | "onNeedsHuman" | "retentionMs" | "transcriptLimit" | "healthEveryMs" | "modelChoices" | "rosterFor" | "peers">
 >;
 
 /** Có URL MCP thì agent có tool của tropero, và phải kết thúc bằng `report_result`. */
