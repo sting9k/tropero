@@ -35,11 +35,17 @@ export function locateProject(cwd: string): ProjectLocation {
  * thư mục không thuộc repo nào thì là chính nó. Ví dụ `/repo/.worktrees/a` → `/repo/.git`.
  */
 export function projectKey(cwd: string): string {
-  const located = locateProject(cwd);
-  return located.gitCommonDir ?? located.root;
+  return keyOf(locateProject(cwd));
 }
 
-/** Danh sách dự án người dùng đã tin cậy, lưu ở `<home>/trust.json`. */
+export function keyOf(project: ProjectLocation): string {
+  return project.gitCommonDir ?? project.root;
+}
+
+/**
+ * Danh sách dự án người dùng đã tin cậy, lưu ở `<home>/trust.json`. Mỗi mục là một khoá dự án (D80): tin một repo là tin mọi
+ * worktree của nó, kể cả worktree tropero tạo về sau.
+ */
 export class TrustStore {
   private readonly file: string;
 
@@ -49,26 +55,31 @@ export class TrustStore {
 
   list(): string[] {
     if (!existsSync(this.file)) return [];
-    const parsed = JSON.parse(readFileSync(this.file, "utf8")) as { projects?: unknown };
-    return Array.isArray(parsed.projects) ? parsed.projects.filter((p): p is string => typeof p === "string") : [];
+    const parsed = JSON.parse(readFileSync(this.file, "utf8")) as { version?: unknown; projects?: unknown };
+    const projects = Array.isArray(parsed.projects) ? parsed.projects.filter((p): p is string => typeof p === "string") : [];
+    if (parsed.version === 2) return projects;
+    // Bản 1 ghi gốc của checkout. Thư mục còn đó thì đổi sang khoá dự án; đã mất thì giữ nguyên, nó không khớp gì nữa.
+    const keys = [...new Set(projects.map((root) => (existsSync(root) ? projectKey(root) : root)))].sort();
+    this.write(keys);
+    return keys;
   }
 
-  isTrusted(root: string): boolean {
-    return this.list().includes(root);
+  isTrusted(key: string): boolean {
+    return this.list().includes(key);
   }
 
-  trust(root: string): void {
-    this.write([...new Set([...this.list(), root])].sort());
+  trust(key: string): void {
+    this.write([...new Set([...this.list(), key])].sort());
   }
 
-  untrust(root: string): void {
-    this.write(this.list().filter((entry) => entry !== root));
+  untrust(key: string): void {
+    this.write(this.list().filter((entry) => entry !== key));
   }
 
   private write(projects: string[]): void {
     mkdirSync(path.dirname(this.file), { recursive: true });
     const temp = `${this.file}.${process.pid}.tmp`;
-    writeFileSync(temp, `${JSON.stringify({ version: 1, projects }, null, 2)}\n`);
+    writeFileSync(temp, `${JSON.stringify({ version: 2, projects }, null, 2)}\n`);
     renameSync(temp, this.file);
   }
 }
@@ -92,7 +103,7 @@ export function resolveRosterDirs(options: { cwd: string; home?: string; trust?:
   const home = options.home ?? troperoHome();
   const trust = options.trust ?? new TrustStore(home);
   const project = locateProject(options.cwd);
-  const trusted = trust.isTrusted(project.root);
+  const trusted = trust.isTrusted(keyOf(project));
   return {
     project,
     trusted,

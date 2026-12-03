@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import path from "node:path";
 import { isTroperoError } from "@tropero/core";
-import { TrustStore, loadRoster, locateProject, resolveRosterDirs, troperoHome, type AgentDefinition } from "@tropero/definitions";
+import { TrustStore, keyOf, loadRoster, locateProject, resolveRosterDirs, troperoHome, type AgentDefinition } from "@tropero/definitions";
 import { Rooms, loginCommand } from "@tropero/rooms";
 
 const USAGE = `Usage: tropero <command> [options]
@@ -110,9 +110,11 @@ function definitions(args: Parsed, io: CliIo): number {
 function trust(args: Parsed, io: CliIo, trusted: boolean): number {
   const project = locateProject(args.positional[1] ?? process.cwd());
   const store = new TrustStore(troperoHome());
-  if (trusted) store.trust(project.root);
-  else store.untrust(project.root);
-  io.out(`${trusted ? "trusted" : "no longer trusted"}: ${project.root}`);
+  if (trusted) store.trust(keyOf(project));
+  else store.untrust(keyOf(project));
+  // Tin một repo là tin mọi worktree của nó (D80): nói rõ, vì người chỉ gõ một thư mục.
+  const scope = project.gitCommonDir === null ? project.root : `the Git repository at ${path.dirname(project.gitCommonDir)}, every worktree of it included`;
+  io.out(`${trusted ? "trusted" : "no longer trusted"}: ${scope}`);
   return 0;
 }
 

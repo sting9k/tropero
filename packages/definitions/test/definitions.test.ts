@@ -8,9 +8,11 @@ import { FakeHost, git } from "@tropero/host";
 import {
   BUNDLED_AGENTS_DIR,
   TrustStore,
+  keyOf,
   loadRoster,
   parseDefinition,
   planLaunch,
+  projectKey,
   resolveRosterDirs,
   type AgentDefinition,
 } from "@tropero/definitions";
@@ -182,14 +184,61 @@ describe("project trust", () => {
       assert.equal(before.dirs.private, null);
       assert.ok(!loadRoster(before.dirs).definitions.has("local"));
 
-      trust.trust(before.project.root);
+      trust.trust(keyOf(before.project));
       const after = resolveRosterDirs({ cwd: path.join(repo, ".tropero"), home, trust });
       assert.equal(after.trusted, true, "trust applies to the project root, whatever the cwd inside it");
       const names = [...loadRoster(after.dirs).definitions.keys()];
       assert.ok(names.includes("local") && names.includes("secret") && names.includes("scout"));
 
-      trust.untrust(before.project.root);
+      trust.untrust(keyOf(before.project));
       assert.ok(!loadRoster(resolveRosterDirs({ cwd: repo, home, trust }).dirs).definitions.has("local"));
+    } finally {
+      w.cleanup();
+    }
+  });
+
+  it("covers every worktree of a trusted repository: each loads the project layer of its own checkout and the one private layer", () => {
+    const w = workspace();
+    try {
+      const repo = w.dir("repo");
+      git(repo, ["init", "-q", "-b", "main"]);
+      w.write(path.join(repo, ".tropero", "agents"), "local.md", definition("name: local"));
+      git(repo, ["add", "-A"]);
+      git(repo, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "first"]);
+      w.write(path.join(repo, ".git", "tropero", "agents"), "secret.md", definition("name: secret"));
+      const tree = path.join(w.dir("elsewhere"), "tree");
+      git(repo, ["worktree", "add", "-q", "-b", "side", tree]);
+      const home = w.dir("home");
+      const trust = new TrustStore(home);
+
+      assert.equal(resolveRosterDirs({ cwd: tree, home, trust }).trusted, false);
+      trust.trust(projectKey(repo));
+      const inTree = resolveRosterDirs({ cwd: tree, home, trust });
+      assert.equal(inTree.trusted, true);
+      assert.equal(inTree.dirs.project, path.join(realpathSync(tree), ".tropero", "agents"));
+      const names = [...loadRoster(inTree.dirs).definitions.keys()];
+      assert.ok(names.includes("local") && names.includes("secret"));
+      // Bản clone khác của cùng mã là một dự án khác.
+      const clone = path.join(w.dir("clones"), "clone");
+      git(w.dir("clones"), ["clone", "-q", repo, clone]);
+      assert.equal(resolveRosterDirs({ cwd: clone, home, trust }).trusted, false);
+    } finally {
+      w.cleanup();
+    }
+  });
+
+  it("keeps the projects trusted by an earlier build, which recorded the checkout directory", () => {
+    const w = workspace();
+    try {
+      const repo = w.dir("repo");
+      git(repo, ["init", "-q", "-b", "main"]);
+      const plain = w.dir("plain");
+      const home = w.dir("home");
+      const gone = path.join(home, "deleted-project");
+      writeFileSync(path.join(home, "trust.json"), JSON.stringify({ version: 1, projects: [realpathSync(repo), realpathSync(plain), gone] }));
+      const trust = new TrustStore(home);
+      assert.deepEqual([repo, plain].map((cwd) => resolveRosterDirs({ cwd, home, trust }).trusted), [true, true]);
+      assert.deepEqual(trust.list(), [gone, realpathSync(plain), path.join(realpathSync(repo), ".git")].sort());
     } finally {
       w.cleanup();
     }
