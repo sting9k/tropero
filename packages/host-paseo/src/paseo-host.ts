@@ -13,6 +13,7 @@ import {
   type HostEvent,
   type HostInfo,
   type HostModel,
+  type HostProject,
   type HostSession,
   type HostSessionStatus,
   type HostWorkspace,
@@ -409,6 +410,13 @@ export class PaseoHost implements HostAdapter {
       cursor = next.nextCursor;
     }
     return sessions;
+  }
+
+  async listProjects(): Promise<HostProject[]> {
+    const operation = "host.listProjects";
+    const client = this.requireClient(operation);
+    const { projects } = await this.guard(operation, () => client.projects.list());
+    return projects.map((project) => ({ id: project.projectId, name: project.projectCustomName ?? project.projectDisplayName, root: project.projectRootPath, kind: project.projectKind }));
   }
 
   async listWorkspaces(): Promise<HostWorkspace[]> {

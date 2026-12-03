@@ -28,7 +28,7 @@ describe("a long run of Managers giving work in several projects", () => {
     const home = project();
     // Dự án thứ nhất chỉ fast-forward: nhánh đích đổi thì Lead phải rebase. Dự án thứ hai để tropero dựng commit merge.
     const dirs = [repo({ gates: [GATE] }), repo({ gates: [GATE], integration: { mode: "merge" } })];
-    const w = await world({}, { ...TOOLS, candidates: 2, work: { dir: home, trusted: () => true }, limits: { maxOpenAssignments: 3 } });
+    const w = await world({}, { ...TOOLS, candidates: 2, trusted: () => true, work: { dir: home }, limits: { maxOpenAssignments: 3 } });
     const managers: SessionRow[] = [];
     for (const [index, dir] of dirs.entries()) {
       const manager = await w.orchestrator.openSeat({ role: "manager", provider: "fake/model", cwd: dir });

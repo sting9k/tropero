@@ -29,6 +29,7 @@ Printed from `packages/orchestrator/src/roles.ts`; a test fails when the two dif
 | `submit_work` | never | when carries_work | never | never | no |  |
 | `message_supervisor` | never | when supervised | when supervised | never | no |  |
 | `ask_user` | never | never | always | always | no |  |
+| `list_environment` | never | never | never | always | yes |  |
 | `list_peers` | never | when peers | when peers | never | yes |  |
 | `message_peer` | never | when peers | when peers | never | no | peers |
 

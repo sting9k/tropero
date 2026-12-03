@@ -9,7 +9,7 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 ## Đang đứng ở đâu
 
 - **Đang làm:** G10. G9 đã đóng: khối trạng thái kèm số đo nằm ở mục G9 của ROADMAP.
-- **Bước kế tiếp:** G10, hạng mục 6 (`list_environment` và `tropero status --environment`), rồi theo thứ tự ở mục G10 bên dưới. Thiết kế đã chốt (D98–D108, mục G10 của ROADMAP viết lại sau lượt đo trên Paseo thật); hạng mục 1 tới 5 đã commit.
+- **Bước kế tiếp:** G10, hạng mục 7 (`start_coordinator`, D100), rồi theo thứ tự ở mục G10 bên dưới. Thiết kế đã chốt (D98–D108, mục G10 của ROADMAP viết lại sau lượt đo trên Paseo thật); hạng mục 1 tới 6 đã commit.
 - **G6, G7, G8 và G9 đã đóng**: khối trạng thái kèm số đo nằm ở mục tương ứng của ROADMAP.
 - **Daemon Paseo thử** (`.g0/home`, cổng 6790): bật khi chạy các bộ kiểm thật (`scratchpad/real/run-at2.sh` trong phiên làm việc, hoặc lệnh ở mục 5 của ROADMAP); tắt khi không dùng. Mỗi lần chỉ chạy một bộ.
 - **Chạy bộ kiểm thật trên đúng một commit**: dùng một `git worktree` riêng trỏ vào commit đó, để cây làm việc chính vẫn sửa được trong lúc bộ kiểm chạy.
@@ -199,7 +199,7 @@ Thiết kế: D98–D108 và mục G10 của ROADMAP (viết lại ngày 2026-12
 | 3 | `ask_user` (D104): bảng `asks` (sổ cái bản 21), mục inbox, `tropero answer <ghế>` | Xong (7 ca, 10 phép đột biến đều bị bắt; bề mặt: `ask_user` thêm khoảng 160 token, trần Manager 1 420 và 2 420, Chief 1 150) |
 | 4 | Trần ngày của môi trường (D107): `usage_days`, cửa nhận việc, mục inbox, `tropero budget --environment` | Xong (sổ cái bản 22; `day-budget.ts`; `day-budget.test.ts` 10 ca và một ca CLI, 25 phép đột biến: 24 bị bắt, một tương đương; `interrupt_agent` cũng bị chặn; lệnh người gõ thay ghế nhận lời từ chối dành cho người) |
 | 5 | Ghế và workspace (D99): workspace của ghế trong sổ cái, `renew` dùng lại, tên ghế trên workspace | Xong (sổ cái bản 23 `seat_workspaces`; adapter: `SessionSpec.workspaceId`, `listWorkspaces`, `renameWorkspace`; `workspaces.test.ts` 7 ca, 12 phép đột biến đều bị bắt; hai ca hợp đồng adapter và một ca ghế xanh trên Paseo thật, Claude và Pi) |
-| 6 | `list_environment`; `tropero status --environment` | Chờ |
+| 6 | `list_environment`; `tropero status --environment` | Xong (`environment.ts`; adapter: `listProjects`; phép kiểm tin cậy lên thành tuỳ chọn của orchestrator; `environment.test.ts` 9 ca và một ca CLI, 19 phép đột biến đều bị bắt; một khẳng định trên Paseo thật trong ca workspace của ghế, Claude và Pi; `list_environment` khoảng 150 token, trần Chief 1 300) |
 | 7 | `start_coordinator` (D100) | Chờ |
 | 8 | `prepare_repository` (D101): `init` và `clone` trong `@tropero/git`, `tropero prepare` | Chờ |
 | 9 | `stop_hierarchy` (D102): `halted`, `tropero halt`/`resume`, huỷ cổng của nhóm ứng viên (nợ của G9) | Chờ |
@@ -237,7 +237,11 @@ Ghi chú mang sang từ lúc đóng G9:
 
 ## Vật cản
 
-Chưa có.
+Chưa có vật cản nào chặn việc.
+
+Ca chập chờn đã thấy, chưa tìm ra nguyên nhân:
+
+- `isolation.test.ts`, ca "of a Lead that carries work is judged by what the user declared…": đỏ **một lần** trong một lượt `npm run check` ngày 2026-12-03 (không đổi mã giữa lượt xanh trước và lượt đỏ), rồi xanh ở 5 lượt chạy cả bộ và 18 lượt chạy riêng sau đó. Lúc đỏ: sau `end_work` và một vòng quét, thư mục worktree của agent đã mất nhưng nhánh `tropero/implementer-1` còn, không có ref lưu nào cho nó. Đã loại: Git hỏng khi hai worktree của một repo bị gỡ cùng lúc (280 vòng thử trực tiếp trên `@tropero/git`, kể cả lúc máy đang chạy cả bộ kiểm: 0 lỗi); HEAD lạc khỏi nhánh (59 lần gỡ mỗi lượt, không lần nào); một vòng quét đặt lịch thử lại trước khi ca kiểm ghép nhánh (không vòng đầy đủ nào rơi vào quãng đó). Trong sản phẩm, một lần gỡ dở được thử lại sau một phút, nên hậu quả là một nhánh nằm lại thêm một phút. Nếu gặp lại: chạy với dấu vết ở `Work.remove` và `later` (cách làm ghi trong nhật ký phiên) để bắt lý do; xét lại ở lượt review logic của G10.
 
 ## Chờ chủ xem
 

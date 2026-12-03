@@ -137,10 +137,6 @@ export interface OrchestratorLimits {
 }
 
 /**
- * Một thứ đang chờ được xử lý, nhìn từ phía người (D39): một câu hỏi hay một cảnh báo trên thang, trần token của một cây, hoặc một Lead nên đổi phiên.
- * Ví dụ: `{ kind: "question", session: "scout-1", tree: "lead-1", what: "scout-1 is waiting for an answer from lead-1", … }`.
- */
-/**
  * Trần token theo ngày của cả môi trường (D107). `limit`: trần của hôm nay kể cả phần người cho thêm; `null` khi tắt.
  * `closed`: cửa nhận việc đang đóng tới `reopensAt`. `exposure`: phần các agent đang làm còn có thể dùng thêm theo trần của chính
  * chúng; `null` khi không trần nào chặn.
@@ -155,6 +151,10 @@ export interface DayBudgetView {
   exposure: number | null;
 }
 
+/**
+ * Một thứ đang chờ được xử lý, nhìn từ phía người (D39): một câu hỏi hay một cảnh báo trên thang, trần token của một cây, hoặc một Lead nên đổi phiên.
+ * Ví dụ: `{ kind: "question", session: "scout-1", tree: "lead-1", what: "scout-1 is waiting for an answer from lead-1", … }`.
+ */
 export interface InboxItem {
   /**
    * `budget`: cây gần chạm trần token (`subject` là `warned`) hoặc đã chạm và bị dừng (`stopped`); hoặc cả môi trường gần chạm
@@ -300,8 +300,6 @@ export interface WorkEnd {
 export interface WorkOptions {
   /** Thư mục của tropero trên máy này, ví dụ `~/.tropero`: worktree nằm dưới `worktrees/`, log của lệnh `setup` dưới `logs/`. */
   dir: string;
-  /** Dự án đã được người tin chưa (D80). Chưa thì `.tropero/project.json` của nó không được đọc và không lệnh nào trong đó chạy. */
-  trusted: (project: string) => boolean;
   /** Provider và chế độ của các Lead được giao việc. Bỏ trống: provider của Manager, chế độ `flexible`. */
   lead?: { provider?: string | null; mode?: LeadMode };
 }
@@ -342,6 +340,11 @@ export interface OrchestratorOptions {
   onUnsupported?: "fail" | "drop";
   /** Tầng Manager (G9): giao việc cho Lead trong worktree riêng. Bỏ trống: tắt, ví dụ khi Git trên máy quá cũ (D81). */
   work?: WorkOptions;
+  /**
+   * Dự án (theo khoá của D57) đã được người tin chưa (D80). Chưa thì `.tropero/project.json` của nó không được đọc, không lệnh nào
+   * trong đó chạy, và Chief không mở được ghế nào ở đó (D100). Bỏ trống: không dự án nào được tin.
+   */
+  trusted?: (project: string) => boolean;
   /** Kênh peer giữa các ghế cùng vai (D61). Mặc định tắt: khi đó không phiên nào thấy `list_peers` và `message_peer`. */
   peers?: boolean;
   /** Model mà Lead và agent được chọn cho từng lần giao, dạng `provider/model` (D52). Rỗng (mặc định): không có lựa chọn nào. */
@@ -443,6 +446,39 @@ export interface TreeView {
   total: { turns: number; tokens: number; cacheTokens: number };
   budget: TreeBudget;
   counters: Record<TreeCounter, number>;
+}
+
+/** Một dự án trong bản đọc môi trường (G10): những gì host và sổ cái biết về nó. */
+export interface EnvironmentProject {
+  /** Khoá dự án (D57), ví dụ `/work/shop/.git`. */
+  key: string;
+  name: string;
+  /** Thư mục để mở một ghế ở dự án này. */
+  root: string;
+  /** `folder`: thư mục không thuộc repo Git nào. `missing`: thư mục không còn trên đĩa. */
+  kind: "git" | "folder" | "missing";
+  /** Người đã tin dự án này (D80). */
+  trusted: boolean;
+  /** Các ghế đang mở. `work`: tên việc một Manager đã giao cho Lead này. `agents`: số agent còn mở của nó. */
+  seats: Array<{ handle: string; role: SeatRole; state: string; supervisor: string | null; agents: number; work: string | null }>;
+  /** Việc Manager đã giao còn đứng mà không Manager nào đang mở giữ (D89), mỗi việc một dòng. */
+  standing: string[];
+}
+
+/** Bản đọc môi trường cho Chief (`list_environment`) và cho người (`tropero status --environment`). */
+export interface EnvironmentView {
+  /** Chuỗi lọc đã dùng, chữ thường; `null`: mọi dự án. */
+  filter: string | null;
+  /** Dự án có ghế đứng trước, rồi dự án có việc đang đứng, rồi theo tên. */
+  projects: EnvironmentProject[];
+  /** Số dự án khớp mà không có trong `projects` vì trần số dòng. */
+  moreProjects: number;
+  /** Mọi thứ đang chờ người (D105): cùng danh sách với `tropero inbox`, chờ lâu nhất trước. */
+  waiting: InboxItem[];
+  moreWaiting: number;
+  day: DayBudgetView;
+  /** Phần không đọc được, mỗi phần một câu. Rỗng: bản đọc đầy đủ. */
+  unread: string[];
 }
 
 /** Việc các Manager đã giao trong một dự án, cho người đứng ngoài (`tropero status`). */

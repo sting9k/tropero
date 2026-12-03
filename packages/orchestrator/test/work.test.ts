@@ -77,7 +77,7 @@ describe("a Manager giving work to a Lead", () => {
   });
 
   it("is not offered to a Manager whose directory is not in a Git repository, nor to a Lead; a Manager is told how to give work and how to decide on it only where it can", async () => {
-    const w = await world({}, { ...TOOLS, work: { dir: project(), trusted: () => true } });
+    const w = await world({}, { ...TOOLS, trusted: () => true, work: { dir: project() } });
     const manager = await w.orchestrator.openSeat({ role: "manager", provider: "fake/model", cwd: project() });
     await w.say(ASKED, manager);
     const names = (session: SessionRow) => w.orchestrator.toolsFor(session.id).map((tool) => tool.name);

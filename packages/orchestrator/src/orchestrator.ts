@@ -76,6 +76,7 @@ import {
 } from "./messages.ts";
 import { Asks } from "./asks.ts";
 import { DayBudget } from "./day-budget.ts";
+import { Environment, describeEnvironment } from "./environment.ts";
 import { rowOf, toolNames, type Condition } from "./roles.ts";
 import { Supervision, staffOf, supervisorOf } from "./supervision.ts";
 import type { Place } from "./isolation.ts";
@@ -118,6 +119,7 @@ import {
   type ProjectWorkView,
   type CloseReport,
   type DayBudgetView,
+  type EnvironmentView,
   type Decision,
   type RenewReport,
   type StopReport,
@@ -248,6 +250,7 @@ export class Orchestrator implements ToolSurface {
   private readonly approvals: Approvals;
   private readonly asks: Asks;
   private readonly day: DayBudget;
+  private readonly environment: Environment;
   private readonly calls: HumanCalls;
   private readonly evidence: Evidence;
   private readonly audit: Audit;
@@ -331,6 +334,15 @@ export class Orchestrator implements ToolSurface {
     const callHuman = () => this.calls.sweep();
     this.approvals = new Approvals({ ledger: this.ledger, callHuman });
     this.day = new DayBudget({ ledger: this.ledger, limits: this.limits, clock: this.clock, callHuman, touch: (id) => this.touch(id), exposure: () => this.exposure() });
+    this.environment = new Environment({
+      host: this.host,
+      trees: () => this.trees(),
+      work: () => this.workOverview(),
+      standing: (project) => this.work.standing(project),
+      trusted: (project) => this.trusted(project),
+      inbox: () => this.inbox(),
+      day: () => this.environmentBudget(),
+    });
     this.roots = new RootHealth({
       host: this.host,
       ledger: this.ledger,
@@ -395,6 +407,7 @@ export class Orchestrator implements ToolSurface {
       onError: (error) => this.options.onError?.(error),
       checkLead: (lead) => void this.seatSetup("lead", lead.provider, lead.cwd, lead.project, lead.mode, "tool.delegate_work", true),
       requireDay: (caller, operation) => this.day.requireOpen(caller, operation),
+      trusted: (project) => this.trusted(project),
       openLead: (lead) =>
         this.launchSeat({
           role: "lead",
@@ -1008,9 +1021,20 @@ export class Orchestrator implements ToolSurface {
     return this.models.unusable();
   }
 
-  // Trần token của cây (D35): xem `TreeBudgets`.
+  /** Dự án này đã được người tin chưa (D80). */
+  private trusted(project: string): boolean {
+    return this.options.trusted?.(project) === true;
+  }
 
-  /** Mức dùng và trần của cây chứa `handle`. */
+  /**
+   * Bản đọc môi trường (G10): dự án, ghế, việc đang đứng, điều chờ người, mức dùng hôm nay. `text` là bảng mà Chief và người
+   * cùng đọc (D98). `filter`: chỉ dự án có tên hoặc đường dẫn chứa chuỗi này.
+   */
+  async readEnvironment(filter: string | null = null): Promise<{ view: EnvironmentView; text: string }> {
+    const view = await this.environment.read(filter);
+    return { view, text: describeEnvironment(view, this.clock.now()) };
+  }
+
   /** Mức dùng hôm nay của cả môi trường so với trần ngày (D107). */
   environmentBudget(): DayBudgetView {
     this.day.sync();
@@ -1041,6 +1065,9 @@ export class Orchestrator implements ToolSurface {
     return total;
   }
 
+  // Trần token của cây (D35): xem `TreeBudgets`.
+
+  /** Mức dùng và trần của cây chứa `handle`. */
   budgetOfTree(handle: string): { root: string; budget: TreeBudget } {
     return this.budgets.ofTree(handle);
   }
@@ -2068,6 +2095,8 @@ export class Orchestrator implements ToolSurface {
           return { text: this.supervision.send(session, { peer: text("peer") }, text("message")) };
         case "ask_user":
           return { text: await this.asks.ask(session, text("question")) };
+        case "list_environment":
+          return { text: (await this.readEnvironment(optionalText(input, "filter") ?? null)).text };
         case "list_peers":
           return { text: this.supervision.peers(session) };
         case "delegate_work": {

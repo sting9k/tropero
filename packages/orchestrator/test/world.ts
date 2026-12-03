@@ -80,7 +80,7 @@ export const ROSTER = rosterOf(
 );
 
 export type Tuning = Partial<
-  Pick<OrchestratorOptions, "limits" | "coalesceMs" | "onUnsupported" | "mcpUrl" | "neverStartedGraceMs" | "debounceMs" | "sessionDefaults" | "onNeedsHuman" | "retentionMs" | "expireAfterMs" | "transcriptLimit" | "healthEveryMs" | "modelChoices" | "candidates" | "rosterFor" | "peers" | "work">
+  Pick<OrchestratorOptions, "limits" | "coalesceMs" | "onUnsupported" | "mcpUrl" | "neverStartedGraceMs" | "debounceMs" | "sessionDefaults" | "onNeedsHuman" | "retentionMs" | "expireAfterMs" | "transcriptLimit" | "healthEveryMs" | "modelChoices" | "candidates" | "rosterFor" | "peers" | "work" | "trusted">
 >;
 
 /** Có URL MCP thì agent có tool của tropero, và phải kết thúc bằng `report_result`. */
@@ -244,6 +244,20 @@ export function seeded(seed: number): () => number {
 
 export type World = Awaited<ReturnType<typeof world>>;
 
+/**
+ * Trần ngày đếm theo ngày của máy. Ca nào in hay xét "tới nửa đêm" thì đưa đồng hồ giả tới 12 giờ trưa kế tiếp trước khi làm gì,
+ * để không vắt qua nửa đêm thật. Trả về nửa đêm kế tiếp và số giờ còn lại tới đó (12, trừ ngày đổi giờ).
+ */
+export function toNoon(w: Pick<World, "advance">): { midnight: number; hours: number; day: string; next: string } {
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12);
+  const noon = now.getTime() <= today.getTime() ? today : new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 12);
+  w.advance(noon.getTime() - now.getTime());
+  const midnight = new Date(noon.getFullYear(), noon.getMonth(), noon.getDate() + 1);
+  const name = (at: Date) => `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, "0")}-${String(at.getDate()).padStart(2, "0")}`;
+  return { midnight: midnight.getTime(), hours: Math.round((midnight.getTime() - noon.getTime()) / (60 * MINUTE)), day: name(noon), next: name(midnight) };
+}
+
 /** Gắn một agent con vào `owner` mà không qua `delegate_agent`: uỷ quyền lồng nhau chưa mở cho agent. */
 export async function nest(w: World, owner: SessionRow, handle: string, prompt: string): Promise<SessionRow> {
   const id = newRequestId();
@@ -278,10 +292,10 @@ export const BRANCH = `tropero/${NAME}`;
 export const KEPT = `refs/tropero/kept/${NAME}`;
 
 /** Một Manager trong một repo Git thật, đã nghe người nói `said` (`null`: người chưa nói gì). */
-export async function shop(options: { declare?: unknown; tuning?: Tuning; said?: string | null; trusted?: boolean } = {}) {
+export async function shop(options: { declare?: unknown; tuning?: Tuning; said?: string | null; trusted?: boolean | ((project: string) => boolean) } = {}) {
   const dir = repo(options.declare);
   const home = project();
-  const w = await world({}, { ...TOOLS, ...options.tuning, work: { dir: home, trusted: () => options.trusted !== false } });
+  const w = await world({}, { ...TOOLS, ...options.tuning, trusted: typeof options.trusted === "function" ? options.trusted : () => options.trusted !== false, work: { dir: home } });
   const manager = await w.orchestrator.openSeat({ role: "manager", provider: "fake/model", cwd: dir });
   if (options.said !== null) await w.say(options.said ?? ASKED, manager);
   const promptOf = (session: SessionRow) => w.host.specOf(session.hostSessionId)?.prompt ?? "";

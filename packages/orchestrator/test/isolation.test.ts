@@ -15,7 +15,7 @@ async function bench(options: { declare?: unknown; tuning?: Tuning } = {}) {
   commit(dir, "src/app.ts", "export const app = 1;\n");
   const base = commit(dir, "docs/guide.md", "# Guide\n");
   const home = project();
-  const w = await world({}, { ...TOOLS, ...options.tuning, work: { dir: home, trusted: () => true } });
+  const w = await world({}, { ...TOOLS, ...options.tuning, trusted: () => true, work: { dir: home } });
   const lead = await w.orchestrator.openSeat({ role: "lead", provider: "fake/model", cwd: dir });
   /**
    * Giao một việc cho một implementer có worktree riêng. Lượt của nó kéo dài `TURN_MS`: ca kiểm đóng vai agent (commit, báo cáo)
@@ -78,7 +78,7 @@ describe("an agent given a worktree of its own", () => {
   });
 
   it("is not offered where there is no Git repository, and is refused there with the way to go on", async () => {
-    const w = await world({}, { ...TOOLS, work: { dir: project(), trusted: () => true } });
+    const w = await world({}, { ...TOOLS, trusted: () => true, work: { dir: project() } });
     const plain = await w.orchestrator.openSeat({ role: "lead", provider: "fake/model", cwd: project() });
     const inRepo = await w.orchestrator.openSeat({ role: "lead", provider: "fake/model", cwd: repo() });
     const offered = (seat: SessionRow) => "isolation" in ((w.orchestrator.toolsFor(seat.id).find((tool) => tool.name === "delegate_agent")?.inputSchema.properties ?? {}) as object);

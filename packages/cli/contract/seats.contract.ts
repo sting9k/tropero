@@ -95,6 +95,10 @@ describe("supervising sessions, on a real Paseo daemon", { skip: skip || (superv
       const workspace = (await h.host.getSession(lead.id))?.workspaceId as string;
       // Paseo tự đặt tên workspace theo prompt sau lượt đầu: tên tropero đặt phải còn sau lượt đó.
       assert.equal(await titleOf(workspace), `${lead.handle} · repo`);
+      // Bản đọc môi trường hỏi Paseo các dự án nó biết: ghế nằm dưới dự án của thư mục nó đứng, và Paseo đã trả lời.
+      const environment = (await h.cli("status", "--environment")).out;
+      assert.match(environment, new RegExp(`\\nrepo: \\S+ \\(Git repository; (?:not )?trusted\\)\\n(?: {2}[^\\n]+\\n)*? {2}${lead.handle} \\(Lead[^)]*\\): `), `${family(provider)}: ${environment}`);
+      assert.ok(!environment.includes("Not read:"), environment);
 
       const renewed = await h.cli("renew", lead.handle, "--no-note");
       assert.equal(renewed.code, 0, renewed.err);

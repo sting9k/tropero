@@ -164,6 +164,36 @@ describe("tropero daemon", () => {
     }
   });
 
+  it("shows the whole environment from the command line in the words a Chief reads from its tool, one project by part of its name, and the records behind it as JSON", async () => {
+    const s = await sandbox();
+    try {
+      await s.start();
+      await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
+      await s.cli("chief", "--provider", "fake/model", "--cwd", s.home);
+      const name = path.basename(s.home);
+      const project = `${name}: ${realpathSync(s.home)} (folder, not a Git repository; not trusted)\n  chief-1 (Chief): idle\n  lead-1 (Lead under chief-1): idle`;
+
+      const shown = await s.cli("status", "--environment");
+      assert.equal(shown.code, 0, shown.err);
+      assert.equal(shown.out, `Tokens: all sessions together have used 0 of the 100.0M tokens allowed for today.\n\nProjects: 1.\n${project}\n\nWaiting for the user: nothing.`);
+      const chief = await s.mcpFor("fake_2");
+      assert.equal(textOf(await chief.callTool({ name: "list_environment", arguments: {} })), shown.out);
+      await chief.close();
+
+      const part = name.slice(-6).toUpperCase();
+      assert.ok((await s.cli("status", "--environment", part)).out.includes(`\n\nProjects whose name or path contains "${part.toLowerCase()}": 1.\n${project}\n\n`));
+      assert.ok((await s.cli("status", "--environment", "no such project")).out.includes('\n\nProjects whose name or path contains "no such project": none.\n\n'));
+      const records = JSON.parse((await s.cli("status", "--environment", part, "--json")).out);
+      assert.deepEqual(
+        [records.filter, records.projects.map((entry: { root: string; kind: string; trusted: boolean; seats: Array<{ handle: string }> }) => [entry.root, entry.kind, entry.trusted, entry.seats.map((seat) => seat.handle)])],
+        [part.toLowerCase(), [[realpathSync(s.home), "folder", false, ["chief-1", "lead-1"]]]],
+      );
+      assert.deepEqual(s.log.filter((line) => line.startsWith("error")), []);
+    } finally {
+      await s.cleanup();
+    }
+  });
+
   it("lets the user give work to a Lead in a Manager's place, and asks the user before a worktree is removed with files that exist nowhere else", async () => {
     const s = await sandbox();
     try {

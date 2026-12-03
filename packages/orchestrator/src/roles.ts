@@ -60,6 +60,7 @@ export const TOOL_TABLE: readonly ToolRow[] = [
   { name: "submit_work", roles: { lead: ["carries_work"] }, asUser: false },
   { name: "message_supervisor", roles: { lead: ["supervised"], manager: ["supervised"] }, asUser: false },
   { name: "ask_user", roles: { manager: "always", chief: "always" }, asUser: false },
+  { name: "list_environment", roles: { chief: "always" }, asUser: true },
   { name: "list_peers", roles: { lead: ["peers"], manager: ["peers"] }, asUser: true },
   { name: "message_peer", roles: { lead: ["peers"], manager: ["peers"] }, asUser: false, scope: "peers" },
 ];

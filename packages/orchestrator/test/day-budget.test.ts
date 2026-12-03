@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { isTroperoError } from "@tropero/core";
 import type { InboxItem, OrchestratorLimits } from "@tropero/orchestrator";
 import type { SessionRow } from "@tropero/ledger";
-import { DONE, MINUTE, TOOLS, WORK, busy, definition, quiesce, reply, rosterOf, shop, until, world, type Tuning, type World } from "./world.ts";
+import { DONE, MINUTE, TOOLS, WORK, busy, definition, quiesce, reply, rosterOf, shop, toNoon, until, world, type Tuning, type World } from "./world.ts";
 
 const HOUR = 60 * MINUTE;
 const TREE = rosterOf(definition("builder", { agents: ["scout"] }), definition("scout", { capabilities: ["read", "search"] }));
@@ -13,20 +13,6 @@ const TO_AGENT = "Carry on with your own task without starting or continuing age
 const TO_USER = `Wait until then, or allow more for today with "${MORE}".`;
 const NEW_DAY = "[tropero] Automated system notice. New work is taken again: a new day began, and the daily token limit of this environment counts from zero. What was refused at the limit was not kept: give it again if it is still needed.";
 const RAISED = "[tropero] Automated system notice. New work is taken again: the user raised today's token limit of this environment. What was refused at the limit was not kept: give it again if it is still needed.";
-
-/**
- * Trần đếm theo ngày của máy. Mỗi ca đưa đồng hồ giả tới 12 giờ trưa kế tiếp trước khi làm gì, để không ca nào vắt qua nửa đêm
- * thật. Trả về nửa đêm kế tiếp và số giờ còn lại tới đó (12, trừ ngày đổi giờ).
- */
-function toNoon(w: World): { midnight: number; hours: number; day: string; next: string } {
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12);
-  const noon = now.getTime() <= today.getTime() ? today : new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 12);
-  w.advance(noon.getTime() - now.getTime());
-  const midnight = new Date(noon.getFullYear(), noon.getMonth(), noon.getDate() + 1);
-  const name = (at: Date) => `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, "0")}-${String(at.getDate()).padStart(2, "0")}`;
-  return { midnight: midnight.getTime(), hours: Math.round((midnight.getTime() - noon.getTime()) / HOUR), day: name(noon), next: name(midnight) };
-}
 
 /** Một môi trường có trần 30k token mỗi ngày, cảnh báo ở 24k. Trần của nhiệm vụ và của cây tắt, trừ khi ca đặt chúng. */
 async function capped(limits: Partial<OrchestratorLimits> = {}, extra: Tuning = {}, host: Parameters<typeof world>[0] = {}) {

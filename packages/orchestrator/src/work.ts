@@ -66,6 +66,8 @@ export interface WorkDeps {
   checkLead(input: { provider: string; mode: LeadMode; cwd: string; project: string }): void;
   /** Ném lỗi khi cả môi trường đã chạm trần token của hôm nay (D107). */
   requireDay(caller: SessionRow, operation: string): void;
+  /** Dự án đã được người tin chưa (D80). */
+  trusted(project: string): boolean;
   /** Mở ghế Lead của một phân công. `onCommit` chạy trong giao dịch ghi phiên; nó ném lỗi thì phiên host bị dừng. */
   openLead(input: { handle: string; provider: string; mode: LeadMode; cwd: string; project: string; title: string; prompt: string; onCommit(row: SessionRow): void }): Promise<SessionRow>;
   /** Đóng một ghế theo đường của `tropero close`. `onClose` chạy trong cùng giao dịch đóng phiên. */
@@ -154,7 +156,7 @@ export class Work {
       approvals: deps.approvals,
       onError: deps.onError,
       declared: (project, commit) => this.declared(project, commit),
-      trusted: (project) => deps.options?.trusted(project) === true,
+      trusted: deps.trusted,
       gates: this.gates,
       claimProblems: deps.claimProblems,
     });
@@ -332,7 +334,7 @@ export class Work {
 
   /** Điều người khai cho dự án ở một commit (D74). Dự án chưa được tin thì file không được đọc: không lệnh nào trong đó chạy. */
   private async declared(project: string, commit: string): Promise<Declared> {
-    return this.options?.trusted(project) ? declarationAt(project, commit) : { ok: true, declaration: NO_DECLARATION, declared: false };
+    return this.deps.trusted(project) ? declarationAt(project, commit) : { ok: true, declaration: NO_DECLARATION, declared: false };
   }
 
   /** Thư mục chứa mọi worktree của một dự án. Đường dẫn thật: Git, host và sổ cái phải gọi nó bằng cùng một tên. */

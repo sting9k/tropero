@@ -169,7 +169,13 @@ export function defineHostContract(name: string, setup: () => Promise<ContractHa
         listed.map((workspace) => [workspace.title, workspace.directory]),
         [[title, session.cwd]],
       );
-      assert.ok(listed[0]?.project.id && listed[0].project.name && listed[0].project.root && listed[0].kind, "the workspace says which project it belongs to");
+      const project = listed[0]?.project;
+      assert.ok(project?.id && project.name && project.root && project.kind && listed[0]?.kind, "the workspace says which project it belongs to");
+      assert.deepEqual(
+        (await h.host.listProjects()).filter((candidate) => candidate.id === project.id),
+        [project],
+        "the project is listed, as the workspace describes it",
+      );
       await assert.rejects(h.host.renameWorkspace("ws_does_not_exist", "Nothing"), (error: unknown) => isTroperoError(error) && error.category === "target_not_found");
     });
 

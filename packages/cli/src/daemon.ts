@@ -191,7 +191,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const workOff = found?.supported ? null : `Git ${MIN_GIT.join(".")} or newer is needed, and this machine has ${found ? found.raw : "no git that runs"}`;
     if (workOff !== null) log(`warning: Managers cannot give work to Leads: ${workOff}`);
     const trust = new TrustStore(options.home);
-    const work: WorkOptions | null = workOff === null ? { dir: options.home, trusted: (project) => trust.isTrusted(project), ...options.work } : null;
+    const work: WorkOptions | null = workOff === null ? { dir: options.home, ...options.work } : null;
 
     const runtime = new Runtime({ host: options.host, ledger, onError, ...(options.outbox ? { outbox: options.outbox } : {}) });
     const orchestrator = new Orchestrator({
@@ -203,6 +203,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       ...(rooms ? { sessionDefaults: (provider: string) => rooms.launchFor(provider) } : {}),
       onError,
       onNeedsHuman: (item) => needsHuman(item),
+      trusted: (project) => trust.isTrusted(project),
       ...(work ? { work } : {}),
       ...options.orchestrator,
     });
@@ -293,6 +294,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           log(`${report.role} ${report.handle} renewed on ${report.provider} in ${report.mode} mode (${report.hostSessionId} replaces ${report.replaced}; handoff note: ${report.note ? "yes" : `no, ${report.noteMissing}`})`);
           return send(200, report);
         }
+        if (req.method === "GET" && route === "environment") return send(200, await orchestrator.readEnvironment(query.get("filter")));
         if (req.method === "GET" && route === "budget/environment") return send(200, orchestrator.environmentBudget());
         if (req.method === "POST" && route === "budget/environment") {
           const body = (await readBody(req)) as { add?: unknown };

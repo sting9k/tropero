@@ -63,12 +63,13 @@ describe("the tool and role table", () => {
     // Chief không làm việc của dự án và không với tay qua một Manager xuống agent.
     chief: ["delegate_work", "integrate_branch", "stop_lead", "end_work", "delegate_agent", "steer_agent", "stop_agent", "submit_work"],
     // Manager giao việc cho Lead; nó không có agent của riêng mình và không nộp việc.
-    manager: ["delegate_agent", "reply_agent", "steer_agent", "stop_agent", "submit_work", "report_result"],
+    // Bản đọc cả môi trường là của Chief: một Manager thấy dự án của nó, một Lead thấy việc của nó.
+    manager: ["delegate_agent", "reply_agent", "steer_agent", "stop_agent", "submit_work", "report_result", "list_environment"],
     // Lead không giao việc của dự án, không tích hợp, không giám sát ai.
     // Câu hỏi của Lead đi lên Manager; chỉ ghế giám sát hỏi thẳng người (D104).
-    lead: ["delegate_work", "integrate_branch", "stop_lead", "end_work", "message_staff", "read_staff_transcript", "report_result", "ask_user"],
+    lead: ["delegate_work", "integrate_branch", "stop_lead", "end_work", "message_staff", "read_staff_transcript", "report_result", "ask_user", "list_environment"],
     // Agent chỉ nói với chủ của nó.
-    agent: ["delegate_work", "integrate_branch", "submit_work", "message_staff", "message_supervisor", "message_peer", "list_peers", "list_staff", "ask_user"],
+    agent: ["delegate_work", "integrate_branch", "submit_work", "message_staff", "message_supervisor", "message_peer", "list_peers", "list_staff", "ask_user", "list_environment"],
   };
 
   it("never offers a role a tool that belongs to another role's job", async () => {

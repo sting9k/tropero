@@ -71,6 +71,15 @@ export interface SessionSpec {
   workspaceId?: string;
 }
 
+/** Một dự án của host: một thư mục gốc mà người đã mở trong app của host, hoặc một phiên từng chạy ở đó. */
+export interface HostProject {
+  id: string;
+  name: string;
+  root: string;
+  /** Ví dụ với Paseo: `git`, `non_git`, `directory`. */
+  kind: string;
+}
+
 /** Một workspace của host: chỗ một phiên gốc và các phiên con cùng thư mục của nó hiện ra với người trong app của host. */
 export interface HostWorkspace {
   id: string;
@@ -79,8 +88,8 @@ export interface HostWorkspace {
   directory: string;
   /** Ví dụ với Paseo: `directory`, `local_checkout`, `worktree`. */
   kind: string;
-  /** Dự án của host chứa workspace này. Host gom workspace theo thư mục gốc; `kind` ví dụ với Paseo: `git`, `non_git`. */
-  project: { id: string; name: string; root: string; kind: string };
+  /** Dự án của host chứa workspace này: host gom workspace theo thư mục gốc. */
+  project: HostProject;
 }
 
 /**
@@ -207,6 +216,8 @@ export interface HostAdapter {
   /** Các phiên chưa bị dừng hẳn, kể cả phiên do một agent tự tạo ở nền. */
   listSessions(): Promise<HostSession[]>;
 
+  /** Mọi dự án host biết. Host không quét đĩa: thư mục chưa ai mở thì không có ở đây. */
+  listProjects(): Promise<HostProject[]>;
   /** Các workspace chưa bị archive. */
   listWorkspaces(): Promise<HostWorkspace[]>;
   /** Đặt tên người thấy của một workspace. Workspace không tồn tại thì ném `target_not_found`. */

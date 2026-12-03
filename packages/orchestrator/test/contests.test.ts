@@ -16,7 +16,7 @@ async function bench(options: { declare?: unknown; candidates?: number; tuning?:
   const dir = repo("declare" in options ? options.declare : GATE);
   const base = commit(dir, "src/app.ts", "export const app = 1;\n");
   const home = project();
-  const w = await world({}, { ...TOOLS, candidates: options.candidates ?? 3, ...options.tuning, work: { dir: home, trusted: () => true } });
+  const w = await world({}, { ...TOOLS, candidates: options.candidates ?? 3, ...options.tuning, trusted: () => true, work: { dir: home } });
   const lead = await w.orchestrator.openSeat({ role: "lead", provider: "fake/model", cwd: dir });
   return { ...desk(w, lead, dir), home, base };
 }

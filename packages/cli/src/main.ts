@@ -21,6 +21,9 @@ Commands:
   config set <setting> <value>         Change a setting in config.json (applies when the daemon next starts)
   config unset <setting>               Remove a setting from config.json, back to its default
   status [--json]                      Show the daemon and every tree of agents: who is doing what, for how long, at what cost
+  status --environment [<filter>] [--json]
+                                       Show every project the agent host or tropero knows, with its sessions and standing work, what is
+                                       waiting for you, and today's tokens: what a Chief reads. <filter>: part of a project's name or path
   stats [<session>] [--json]           Show what each tree used (turns, tokens), agents that have finished included
   intent <session>                     Print the user's words as the agents in that session's tree receive them
   audit <session|result-ref> [--json]  Trace one piece of work through tropero's records: your words, each hand it passed through, its result
@@ -384,6 +387,12 @@ function supervision(tree: import("@tropero/orchestrator").TreeView): string {
 
 async function status(args: Parsed, io: CliIo): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
+  if (args.flags.has("environment")) {
+    const filter = args.positional[1];
+    const read = await controlRequest<Awaited<ReturnType<import("@tropero/orchestrator").Orchestrator["readEnvironment"]>>>(troperoHome(), "GET", `environment${filter ? `?filter=${encodeURIComponent(filter)}` : ""}`);
+    io.out(args.flags.has("json") ? JSON.stringify(read.view, null, 2) : read.text);
+    return 0;
+  }
   const report = await controlRequest<import("./daemon.ts").StatusReport>(troperoHome(), "GET", "status");
   if (args.flags.has("json")) {
     io.out(JSON.stringify(report, null, 2));

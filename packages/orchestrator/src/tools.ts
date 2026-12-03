@@ -532,6 +532,20 @@ export const ASK_USER: ToolDefinition = {
   },
 };
 
+/** Bản đọc môi trường của Chief (D98): cùng bảng với `tropero status --environment`. */
+export const LIST_ENVIRONMENT: ToolDefinition = {
+  name: "list_environment",
+  description:
+    "Show every project on this machine: its folder, whether it is a Git repository, whether the user trusted it, the sessions of tropero open in it (also those you do not supervise), " +
+    "and work a Manager gave there that no open Manager holds. Then what is waiting for the user, and today's tokens against the daily limit. " +
+    "It only reads records. The user sees the same with `tropero status --environment`.",
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    properties: { filter: { type: "string", description: "Part of a project's name or path: show only the projects that contain it." } },
+  },
+};
+
 /** Tool peer (D61): chỉ có khi `peers.enabled` bật, giữa các ghế cùng vai. */
 export const LIST_PEERS: ToolDefinition = {
   name: "list_peers",
@@ -680,7 +694,7 @@ export function parseCriteria(input: Record<string, unknown>, tool: string): Cri
  * `delegate_work`, và `read_evidence` (ghế giám sát thấy một lời mô tả khác).
  */
 export const FIXED_TOOLS: ReadonlyMap<string, ToolDefinition> = new Map(
-  [...AGENT_TOOLS, ...OWNER_TOOLS, LIST_STAFF, INSPECT_STAFF, READ_STAFF_TRANSCRIPT, MESSAGE_STAFF, INTEGRATE_BRANCH, STOP_LEAD, END_WORK, SUBMIT_WORK, MESSAGE_SUPERVISOR, ASK_USER, LIST_PEERS, MESSAGE_PEER]
+  [...AGENT_TOOLS, ...OWNER_TOOLS, LIST_STAFF, INSPECT_STAFF, READ_STAFF_TRANSCRIPT, MESSAGE_STAFF, INTEGRATE_BRANCH, STOP_LEAD, END_WORK, SUBMIT_WORK, MESSAGE_SUPERVISOR, ASK_USER, LIST_ENVIRONMENT, LIST_PEERS, MESSAGE_PEER]
     .filter((tool) => tool.name !== READ_EVIDENCE.name)
     .map((tool) => [tool.name, tool]),
 );

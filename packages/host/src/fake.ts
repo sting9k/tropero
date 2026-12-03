@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { TroperoError, asHostSessionId, sleep, type HostSessionId } from "@tropero/core";
 import type {
@@ -7,6 +8,7 @@ import type {
   HostEvent,
   HostInfo,
   HostModel,
+  HostProject,
   HostSession,
   HostWorkspace,
   ProviderCapabilities,
@@ -194,11 +196,21 @@ export class FakeHost implements HostAdapter {
     return [...this.sessions.values()].filter((s) => !s.session.archived).map((s) => ({ ...s.session }));
   }
 
+  /** Như Paseo: mỗi thư mục từng có workspace là một dự án, kể cả khi workspace đó đã bị archive. */
+  private projectAt(directory: string): HostProject {
+    return { id: `project:${directory}`, name: path.basename(directory), root: directory, kind: existsSync(path.join(directory, ".git")) ? "git" : "non_git" };
+  }
+
+  async listProjects(): Promise<HostProject[]> {
+    this.requireConnected("host.listProjects");
+    return [...new Set([...this.workspaces.values()].map((workspace) => workspace.directory))].map((directory) => this.projectAt(directory));
+  }
+
   async listWorkspaces(): Promise<HostWorkspace[]> {
     this.requireConnected("host.listWorkspaces");
     return [...this.workspaces]
       .filter(([, workspace]) => !workspace.archived)
-      .map(([id, { title, directory }]) => ({ id, title, directory, kind: "directory", project: { id: `project:${directory}`, name: path.basename(directory), root: directory, kind: "non_git" } }));
+      .map(([id, { title, directory }]) => ({ id, title, directory, kind: "directory", project: this.projectAt(directory) }));
   }
 
   async renameWorkspace(id: string, title: string): Promise<void> {
