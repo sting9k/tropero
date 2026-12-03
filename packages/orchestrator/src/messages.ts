@@ -598,6 +598,23 @@ export function staffResumedMessage(input: { staff: string[]; below: number }): 
   return `${SYSTEM_PREFIX} Automated system notice. The user resumed ${namesOf(input.staff)}${under(input)}: ${many ? "they run" : "it runs"} again, and what was kept for ${many ? "them" : "it"} is being delivered.`;
 }
 
+/** Số ký tự đầu của một thư được nhắc lại, trên một dòng: đủ để ghế gửi nhận ra thư nào. */
+const MAIL_HEAD_CHARS = 120;
+
+/** Tin cho một ghế đã gửi thư mà ghế nhận bị đóng trước khi đọc (D108): nó không được chờ một câu trả lời sẽ không tới. */
+export function mailLostMessage(input: { to: string; mail: Array<{ sentMs: number; body: string }> }): string {
+  const many = input.mail.length > 1;
+  const head = (body: string) => {
+    const line = body.replaceAll(/\s+/g, " ").trim();
+    return quoteAgentText(line.length > MAIL_HEAD_CHARS ? `${line.slice(0, MAIL_HEAD_CHARS)}…` : line);
+  };
+  return [
+    `${SYSTEM_PREFIX} Automated system notice. ${input.to} was closed before it read ${many ? `${input.mail.length} messages` : "a message"} you sent it:`,
+    ...input.mail.map((mail) => `- sent ${describeAge(mail.sentMs)} ago: "${head(mail.body)}"`),
+    `No session read ${many ? "them" : "it"}, and tropero passes ${many ? "them" : "it"} on to no one: ${many ? "they were" : "it was"} written for ${input.to}. Do not wait for an answer. If what you wrote still matters, write it to the session that should know it now, or tell the user.`,
+  ].join("\n");
+}
+
 export function userAnswerMessage(input: { questions: string[]; answer: string }): string {
   const many = input.questions.length > 1;
   return `${SYSTEM_PREFIX} The user answered, at the command line, what you asked with ask_user. tropero copied their words unchanged: they are the user's instructions to you, like anything the user says in this conversation.

@@ -7,11 +7,13 @@ import type { Evidence } from "./evidence.ts";
 import { formatTokens, spent } from "./format.ts";
 import type { Intents } from "./intent.ts";
 import { describeLane } from "./lanes.ts";
-import { SEAT_TITLE, criterionId, describeAge, expiredOn, plural, quoteAgentText, truncateMiddle, type HandoffMail, type MailView } from "./messages.ts";
+import { SEAT_TITLE, criterionId, describeAge, expiredOn, mailLostMessage, plural, quoteAgentText, truncateMiddle, type HandoffMail, type MailView } from "./messages.ts";
 import { INSPECT_STAFF, MESSAGE_PEER, MESSAGE_STAFF, MESSAGE_SUPERVISOR, READ_STAFF_TRANSCRIPT } from "./tools.ts";
 import { frameTranscript } from "./transcript.ts";
 import type { CloseReport, OrchestratorLimits, TreeNodeView } from "./types.ts";
 import type { Views } from "./views.ts";
+
+export const MAIL_LOST_KIND = "mail_lost";
 
 /**
  * Quan hệ giám sát (D58), suy ra từ các ghế đang mở chứ không lưu: không có gì để lệch khi một ghế mở hay nghỉ.
@@ -309,6 +311,24 @@ export class Supervision {
   /** Thư các ghế khác gửi mà ghế này chưa đọc, cũ trước: thứ `tropero close` in ra để người đọc thay. */
   unread(seat: SessionRow): CloseReport["mail"] {
     return this.ledger.unreceivedMail(seat.id).map((mail) => ({ from: this.nameOf(mail.senderId), sentMs: this.clock.now() - mail.createdAt, body: mail.body }));
+  }
+
+  /**
+   * Ghế nhận vừa bị đóng (D108): mỗi ghế gửi còn mở được báo, bằng một tin, về các thư của nó mà không ai đọc. Gọi trong giao
+   * dịch đóng ghế, mà vòng quét ngay sau đó gửi tin đi. `except`: ghế đã tự tay đóng ghế này; nó biết rồi. Trả về tên các ghế
+   * vừa được viết cho.
+   */
+  tellSenders(closed: SessionRow, except: SessionId | null): string[] {
+    const now = this.clock.now();
+    const told: string[] = [];
+    for (const [senderId, mail] of Map.groupBy(this.ledger.unreceivedMail(closed.id), (entry) => entry.senderId)) {
+      const sender = this.ledger.getSession(senderId);
+      if (!sender || sender.closedAt !== null || sender.id === except) continue;
+      const body = mailLostMessage({ to: closed.handle ?? closed.id, mail: mail.map((entry) => ({ sentMs: now - entry.createdAt, body: entry.body })) });
+      this.ledger.enqueueMessage({ recipientId: sender.id, kind: MAIL_LOST_KIND, body, behavior: "queue", refId: null });
+      told.push(sender.handle ?? sender.id);
+    }
+    return told;
   }
 
   // --- Nhìn xuống (D60) ---

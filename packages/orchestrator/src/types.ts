@@ -227,6 +227,8 @@ export interface CloseReport {
   undelivered: Array<{ ref: string; agent: string; title: string; status: string }>;
   /** Thư các ghế khác gửi mà ghế này chưa đọc, cũ trước. */
   mail: Array<{ from: string; sentMs: number; body: string }>;
+  /** Các ghế gửi còn mở, vừa được báo rằng thư của chúng không được đọc (D108). */
+  mailTold: string[];
   /** Các ghế mà ghế này giám sát lúc nghỉ, và ghế chúng thuộc về từ giờ; `null`: không ai giám sát chúng nữa. */
   staff: string[];
   staffNow: string | null;
@@ -683,7 +685,8 @@ export interface AuditReport {
   chain: AuditTask[];
   earlier: AuditLine[];
   given: AuditLine[];
-  mail: Array<{ at: number; from: string; to: string; read: boolean; text: string }>;
+  /** `lost`: ghế nhận đã bị đóng trước khi đọc thư. */
+  mail: Array<{ at: number; from: string; to: string; read: boolean; lost: boolean; text: string }>;
   /**
    * Chủ thể là một việc mà ghế giao: thư ghế đó đã đọc trước khi giao, từ lần giao gần nhất mang lời cũ hơn của người (D68),
    * mới trước. Sổ cái không biết thư nào, nếu có, đã dẫn tới việc này.

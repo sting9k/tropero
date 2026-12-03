@@ -129,13 +129,10 @@ export class Audit {
       chain: [],
       earlier: [],
       given: this.ledger.requestsOwnedBy(seat.id, SEAT_TASKS).map((request) => this.line(request)),
-      mail: this.ledger.recentMailOf(seat.id, SEAT_MAIL).map((mail) => ({
-        at: mail.createdAt,
-        from: this.nameOf(mail.senderId),
-        to: this.nameOf(mail.recipientId),
-        read: mail.messageId !== null && this.ledger.getMessage(mail.messageId)?.state === "confirmed",
-        text: mail.body,
-      })),
+      mail: this.ledger.recentMailOf(seat.id, SEAT_MAIL).map((mail) => {
+        const read = mail.messageId !== null && this.ledger.getMessage(mail.messageId)?.state === "confirmed";
+        return { at: mail.createdAt, from: this.nameOf(mail.senderId), to: this.nameOf(mail.recipientId), read, lost: !read && this.ledger.getSession(mail.recipientId)?.closedAt != null, text: mail.body };
+      }),
       heard: [],
     };
   }
@@ -420,7 +417,7 @@ export function renderAudit(report: AuditReport): string {
     if (report.mail.length > 0) {
       sections.push([
         "# Messages with other sessions",
-        ...report.mail.map((mail) => `- ${stamp(mail.at)} ${mail.from} to ${mail.to} (${mail.read ? "read" : "not read yet"}):\n${quoted(mail.text)}`),
+        ...report.mail.map((mail) => `- ${stamp(mail.at)} ${mail.from} to ${mail.to} (${mail.read ? "read" : mail.lost ? `never read: ${mail.to} was closed first` : "not read yet"}):\n${quoted(mail.text)}`),
       ]);
     }
   }

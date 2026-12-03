@@ -184,6 +184,7 @@ describe("closing a lead", () => {
       stopError: null,
       undelivered: [{ ref: "result:scout-1#1", agent: "scout-1", title: "Look", status: "completed" }],
       mail: [],
+      mailTold: [],
       staff: [],
       staffNow: null,
       standing: [],

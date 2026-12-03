@@ -461,7 +461,7 @@ export class Orchestrator implements ToolSurface {
           setup: this.seatSetup("lead", lead.provider, lead.cwd, lead.project, lead.mode, "tool.delegate_work", true),
           ...lead,
         }),
-      closeLead: (seat, onClose) => this.retireSeat(seat as Seat, "orchestrator.closeSeat", onClose),
+      closeLead: (seat, by, onClose) => this.retireSeat(seat as Seat, "orchestrator.closeSeat", by, onClose),
       agentsAtWork: (seatId) => this.atWork(seatId),
       stopAgents: (seat, detail, operation) => this.stopAgentsOf(seat, detail, operation),
       // Một lần nộp chưa nói việc đã xong: lời khai được kiểm như của một báo cáo `partial`, nên tiêu chí chưa đạt vẫn nộp được.
@@ -1004,8 +1004,8 @@ export class Orchestrator implements ToolSurface {
     return [...this.views.openAgents(seatId).map((agent) => agent.handle), ...[...this.starting.values()].filter((entry) => entry.ownerId === seatId).map((entry) => entry.handle)];
   }
 
-  /** Đóng một ghế đã được xác định. `onClose` chạy trong cùng giao dịch đóng phiên trong sổ cái. */
-  private async retireSeat(seat: Seat, operation: string, onClose?: () => void): Promise<CloseReport> {
+  /** Đóng một ghế đã được xác định. `by`: ghế đã ra lệnh đóng, `null` khi là người. `onClose` chạy trong cùng giao dịch đóng phiên trong sổ cái. */
+  private async retireSeat(seat: Seat, operation: string, by: SessionId | null = null, onClose?: () => void): Promise<CloseReport> {
     const handle = seat.handle ?? seat.id;
     if (this.renewing.has(seat.id)) throw new TroperoError({ category: "agent_busy", operation, message: `${handle} is being renewed.`, nextAction: "Wait for that renewal to finish." });
     const working = this.atWork(seat.id);
@@ -1025,11 +1025,13 @@ export class Orchestrator implements ToolSurface {
     const staff = staffOf(seat, this.ledger.openSeats());
     // Đóng trong sổ cái ngay, cùng khối đồng bộ với báo cáo ở trên (D68): từ đây thư gửi ghế này bị từ chối và lệnh đổi phiên
     // không chen vào được, nên không gì lọt vào phiên host sắp dừng. Đóng trước cũng để bộ theo dõi không hiểu việc dừng thành mất lượt.
-    this.ledger.transaction(() => {
+    const told = this.ledger.transaction(() => {
       this.ledger.closeSession(seat.id);
       this.asks.drop(seat.id);
       this.requests.drop(seat.id);
       onClose?.();
+      // Ghế đã gửi thư mà ghế này chưa đọc: nó được báo, để không chờ một câu trả lời sẽ không tới (D108).
+      return this.supervision.tellSenders(seat, by);
     });
     this.forget(seat.id);
     // Cổng đang chạy cho các nhóm ứng viên của ghế này không còn ai chờ.
@@ -1053,6 +1055,7 @@ export class Orchestrator implements ToolSurface {
       stopError,
       undelivered,
       mail,
+      mailTold: told,
       staff: staff.map((other) => other.handle ?? other.id),
       staffNow: above ? (above.handle ?? above.id) : null,
       standing: seat.role === "manager" && seat.project !== null ? this.work.standing(seat.project) : [],

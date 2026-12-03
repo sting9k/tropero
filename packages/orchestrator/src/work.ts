@@ -73,7 +73,7 @@ export interface WorkDeps {
   /** Mở ghế Lead của một phân công. `onCommit` chạy trong giao dịch ghi phiên; nó ném lỗi thì phiên host bị dừng. */
   openLead(input: { handle: string; provider: string; mode: LeadMode; cwd: string; project: string; title: string; prompt: string; onCommit(row: SessionRow): void }): Promise<SessionRow>;
   /** Đóng một ghế theo đường của `tropero close`. `onClose` chạy trong cùng giao dịch đóng phiên. */
-  closeLead(seat: SessionRow, onClose: () => void): Promise<CloseReport>;
+  closeLead(seat: SessionRow, by: SessionId | null, onClose: () => void): Promise<CloseReport>;
   /** Tên các agent còn nhiệm vụ mở hoặc đang được tạo dưới một ghế. */
   agentsAtWork(seatId: SessionId): string[];
   /** Dừng mọi agent đang có nhiệm vụ mở của một ghế, cùng cây con của chúng. */
@@ -645,7 +645,7 @@ export class Work {
    * không có trạng thái "ghế đã đóng mà phân công còn mở".
    */
   async end(assignment: AssignmentRow, lead: SessionRow, askedBy: SessionId | null): Promise<{ closed: CloseReport; work: WorkEnd }> {
-    const closed = await this.deps.closeLead(lead, () => {
+    const closed = await this.deps.closeLead(lead, askedBy, () => {
       this.store.moveAssignment(assignment.id, ["open"], "ending");
       this.submissions.abandon(assignment);
     });
