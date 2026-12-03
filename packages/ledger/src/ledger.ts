@@ -20,6 +20,10 @@ import {
 import { MIGRATIONS } from "./schema.ts";
 
 export type SessionRole = "agent" | "lead" | "manager" | "chief";
+/** Vai của một ghế điều phối (D56): mọi vai trừ agent. */
+export const SEAT_ROLES = ["lead", "manager", "chief"] as const satisfies readonly SessionRole[];
+export type SeatRole = (typeof SEAT_ROLES)[number];
+export const isSeat = (role: SessionRole): role is SeatRole => role !== "agent";
 export type SessionKind = "ordinary" | "managed";
 /** Lần quan sát gần nhất: phiên có đang chạy một lượt không. */
 export type TurnState = "idle" | "running";
@@ -88,6 +92,8 @@ export interface SessionRow {
   kind: SessionKind;
   definition: string | null;
   cwd: string;
+  /** Dự án của một ghế (D57): thư mục Git chung, hoặc chính thư mục làm việc khi không thuộc repo nào. Agent: `null`. */
+  project: string | null;
   createdAt: number;
   closedAt: number | null;
   observedStatus: string;
@@ -152,6 +158,7 @@ export interface NewSession {
   kind?: SessionKind;
   definition?: string | null;
   cwd: string;
+  project?: string | null;
   mode?: LeadMode | null;
   definitionHash?: string | null;
 }
@@ -319,7 +326,7 @@ export interface OperationRow {
 type Row = Record<string, unknown>;
 
 const SESSION_COLUMNS =
-  "id, host, host_session_id, provider, role, kind, definition, cwd, created_at, closed_at, observed_status, observed_at, turn_state, attention, attention_note, attention_at, handle, generation, usage_mark, cache_mark, tree_id, turns, tokens, cache_tokens, mode, renew_advised_at, definition_hash, renew_reason";
+  "id, host, host_session_id, provider, role, kind, definition, cwd, created_at, closed_at, observed_status, observed_at, turn_state, attention, attention_note, attention_at, handle, generation, usage_mark, cache_mark, tree_id, turns, tokens, cache_tokens, mode, renew_advised_at, definition_hash, renew_reason, project";
 const REQUEST_COLUMNS = "id, kind, owner_id, target_id, title, body, state, created_at, settled_at, report_mode, ticket, report, report_at, nudges, brief, intent_id, turns, tokens, cache_tokens, task_at, active_ms, active_at";
 const TREE_COLUMNS = "id, turns, tokens, cache_tokens, tokens_added, warned_at, stopped_at, nudges, rejections, alerts, budget_stops, reanchors";
 const TREE_COUNTER_COLUMNS: Record<TreeCounter, string> = { nudges: "nudges", rejections: "rejections", alerts: "alerts", budgetStops: "budget_stops", reanchors: "reanchors" };
@@ -358,6 +365,7 @@ function toSession(row: Row): SessionRow {
     renewReason: (row.renew_reason as RenewReason | null) ?? null,
     renewAdvisedAt: (row.renew_advised_at as number | null) ?? null,
     definitionHash: (row.definition_hash as string | null) ?? null,
+    project: (row.project as string | null) ?? null,
   };
 }
 
@@ -548,7 +556,7 @@ export class Ledger {
   insertSession(input: NewSession): SessionRow {
     const id = input.id ?? newSessionId();
     this.run(
-      "INSERT INTO sessions (id, host, host_session_id, provider, role, kind, definition, cwd, created_at, handle, tree_id, mode, definition_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO sessions (id, host, host_session_id, provider, role, kind, definition, cwd, created_at, handle, tree_id, mode, definition_hash, project) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       id,
       input.host,
       input.hostSessionId,
@@ -562,6 +570,7 @@ export class Ledger {
       id,
       input.mode ?? null,
       input.definitionHash ?? null,
+      input.project ?? null,
     );
     return this.requireSession(id, "ledger.insertSession");
   }
@@ -584,6 +593,16 @@ export class Ledger {
   /** Các phiên chưa đóng, cũ trước. */
   listOpenSessions(): SessionRow[] {
     return this.all(`SELECT ${SESSION_COLUMNS} FROM sessions WHERE closed_at IS NULL ORDER BY created_at, rowid`).map(toSession);
+  }
+
+  /** Các ghế đang mở (D56), cũ trước. */
+  openSeats(): SessionRow[] {
+    return this.all(`SELECT ${SESSION_COLUMNS} FROM sessions WHERE role != 'agent' AND closed_at IS NULL ORDER BY created_at, rowid`).map(toSession);
+  }
+
+  /** Ghi dự án cho một ghế mở từ trước khi có cột này. Ghế đã có dự án thì giữ nguyên. */
+  setProject(id: SessionId, project: string): void {
+    this.run("UPDATE sessions SET project = ? WHERE id = ? AND project IS NULL", project, id);
   }
 
   /** Ghi trạng thái vừa quan sát. `running` bật `turnState`; trạng thái khác không tự tắt nó. */
@@ -634,7 +653,8 @@ export class Ledger {
 
   /**
    * Đổi phiên host của một phiên đang mở (D32, D50), trong một giao dịch: thế hệ tăng một, mốc usage về 0 vì phiên host mới
-   * đếm lại từ đầu, lời khuyên đổi phiên và cờ chú ý được gỡ, và mọi token trừ `keepTokenHash` bị thu hồi.
+   * đếm lại từ đầu, lời khuyên đổi phiên và cờ chú ý được gỡ, và mọi token trừ `keepTokenHash` bị **xoá** (D63):
+   * token của người giữ cũ không còn trong sổ cái, nên không đường nào về sau bật lại được nó.
    * `false`: phiên đã đóng hoặc không còn trỏ vào `from` (đã đổi rồi), và không có gì được ghi.
    */
   renewSession(id: SessionId, input: { from: HostSessionId; to: HostSessionId; mode: LeadMode | null; definitionHash: string | null; keepTokenHash: string | null }): boolean {
@@ -650,7 +670,7 @@ export class Ledger {
           id,
           input.from,
         ) === 1;
-      if (renewed) this.run("UPDATE tokens SET revoked_at = ? WHERE session_id = ? AND revoked_at IS NULL AND hash IS NOT ?", this.clock.now(), id, input.keepTokenHash);
+      if (renewed) this.run("DELETE FROM tokens WHERE session_id = ? AND hash IS NOT ?", id, input.keepTokenHash);
       return renewed;
     });
   }
@@ -1116,6 +1136,15 @@ export class Ledger {
     return this.all(
       `SELECT ${RESULT_COLUMNS.split(", ").map((c) => `r.${c}`).join(", ")} FROM results r JOIN requests q ON q.id = r.request_id ` +
         "WHERE r.message_id IS NULL AND r.inline = 0 AND q.owner_id = ? ORDER BY r.result_index",
+      ownerId,
+    ).map(toResult);
+  }
+
+  /** Kết quả mà chủ chưa nhận: chưa xếp vào tin nào, hoặc tin mang nó chưa có biên nhận. Cũ trước. */
+  unreceivedResults(ownerId: SessionId): ResultRow[] {
+    return this.all(
+      `SELECT ${RESULT_COLUMNS.split(", ").map((c) => `r.${c}`).join(", ")} FROM results r JOIN requests q ON q.id = r.request_id LEFT JOIN outbox o ON o.id = r.message_id ` +
+        "WHERE q.owner_id = ? AND r.inline = 0 AND (r.message_id IS NULL OR o.state IN ('pending', 'sent')) ORDER BY r.created_at, r.rowid",
       ownerId,
     ).map(toResult);
   }

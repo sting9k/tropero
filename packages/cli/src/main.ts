@@ -11,6 +11,11 @@ Commands:
                                        Run the tropero daemon in the foreground; it restarts itself after a crash
   lead [--provider <provider/model>] [--mode <flexible|orchestrate>] [--cwd <dir>] [--title <text>] [prompt...]
                                        Open a Lead session that can delegate work; in orchestrate mode it cannot change files or run commands itself
+  manager [--provider <provider/model>] [--cwd <dir>] [--title <text>] [prompt...]
+                                       Open the Manager of the project in that directory: a session that supervises the project's Leads
+  chief [--provider <provider/model>] [--cwd <dir>] [--title <text>] [prompt...]
+                                       Open the Chief: a session that supervises the Managers, and the Leads of projects without one
+  close <lead|manager|chief>           Retire a Lead, a Manager or a Chief: its session is stopped, and what had not reached it is listed
   config [--json]                      Show every setting, its value and where the value comes from
   config set <setting> <value>         Change a setting in config.json (applies when the daemon next starts)
   config unset <setting>               Remove a setting from config.json, back to its default
@@ -18,8 +23,8 @@ Commands:
   stats [<session>] [--json]           Show what each tree used (turns, tokens), agents that have finished included
   intent <session>                     Print the user's words as the agents in that session's tree receive them
   call <session> <tool> [json]         Call one of a session's tools in its place, for example to delegate or steer; the session is told
-  renew <lead> [--mode <flexible|orchestrate>] [--no-note]
-                                       Move a Lead to a fresh session that starts from tropero's records; its agents keep working
+  renew <lead|manager|chief> [--mode <flexible|orchestrate>] [--no-note]
+                                       Move a Lead, a Manager or a Chief to a fresh session that starts from tropero's records; its agents keep working
   stop <session> [reason...]           Stop an agent and every agent it started; with a Lead's name, stop all of its agents
   inbox [--all] [--json]               List what is waiting for you, each with the command to deal with it; --all adds what is still with the agents' owners
   answer <agent> <text...>             Answer an agent's question yourself, in place of its owner
@@ -215,27 +220,46 @@ async function serve(args: Parsed, io: CliIo, argv: string[]): Promise<number> {
   return exitCode;
 }
 
-async function lead(args: Parsed, io: CliIo): Promise<number> {
+/** `tropero lead`, `tropero manager`, `tropero chief`: mở một ghế (D56). Provider của mọi ghế mặc định là `lead.provider`. */
+async function seat(role: "lead" | "manager" | "chief", args: Parsed, io: CliIo): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
   const { loadConfig } = await import("./config.ts");
   const config = loadConfig(troperoHome());
   const provider = args.flags.get("provider") ?? config.get<string>("lead.provider");
   if (typeof provider !== "string" || !provider.includes("/")) {
-    throw new Error('lead needs --provider <provider/model>, for example "--provider claude/claude-sonnet-5-5"; or set it once with: tropero config set lead.provider <provider/model>');
+    throw new Error(`${role} needs --provider <provider/model>, for example "--provider claude/claude-sonnet-5-5"; or set it once with: tropero config set lead.provider <provider/model>`);
   }
   const cwd = path.resolve(String(args.flags.get("cwd") ?? process.cwd()));
   const prompt = args.positional.slice(1).join(" ");
   const title = args.flags.get("title");
-  const created = await controlRequest<{ handle: string; hostSessionId: string; provider: string; cwd: string; mode: string }>(troperoHome(), "POST", "lead", {
+  // Chế độ là của Lead; ghế giám sát không có lựa chọn, và một `--mode` gõ nhầm cho nó bị daemon từ chối.
+  const mode = args.flags.get("mode") ?? (role === "lead" ? config.get<string>("lead.mode") : undefined);
+  const created = await controlRequest<{ handle: string; hostSessionId: string; provider: string; cwd: string; mode: string }>(troperoHome(), "POST", "seat", {
+    role,
     provider,
     cwd,
-    mode: args.flags.get("mode") ?? config.get<string>("lead.mode"),
+    ...(mode !== undefined ? { mode } : {}),
     ...(prompt ? { prompt } : {}),
     ...(typeof title === "string" ? { title } : {}),
   });
-  io.out(`${created.handle} is ready on ${created.provider} in ${created.cwd}${created.mode === "orchestrate" ? " (orchestrate: it reads and delegates, and cannot change files or run commands)" : ""}`);
+  const limits = role !== "lead" ? " (it supervises: it reads, and cannot change files or run commands)" : created.mode === "orchestrate" ? " (orchestrate: it reads and delegates, and cannot change files or run commands)" : "";
+  io.out(`${created.handle} is ready on ${created.provider} in ${created.cwd}${limits}`);
   io.out(`Paseo agent: ${created.hostSessionId}`);
   io.out(`Talk to it in the Paseo app, or run: paseo attach ${created.hostSessionId}`);
+  return 0;
+}
+
+/** `tropero close manager-1`: cho một ghế nghỉ hẳn, và in thứ chưa kịp tới nó (D56). */
+async function close(args: Parsed, io: CliIo): Promise<number> {
+  const { controlRequest } = await import("./daemon.ts");
+  const session = args.positional[1];
+  if (!session) throw new Error("close needs a Lead, a Manager or a Chief, for example: tropero close lead-1");
+  const report = await controlRequest<import("@tropero/orchestrator").CloseReport>(troperoHome(), "POST", "close", { session });
+  io.out(`${report.handle} is closed, and its session ${report.hostSessionId} is stopped.`);
+  if (report.undelivered.length > 0) {
+    io.out(`${report.undelivered.length === 1 ? "1 result" : `${report.undelivered.length} results`} had not reached it:`);
+    for (const result of report.undelivered) io.out(`  ${result.ref}: ${result.agent} "${result.title}", ${result.status}`);
+  }
   return 0;
 }
 
@@ -243,7 +267,7 @@ async function lead(args: Parsed, io: CliIo): Promise<number> {
 async function renew(args: Parsed, io: CliIo): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
   const session = args.positional[1];
-  if (!session) throw new Error("renew needs a Lead, for example: tropero renew lead-1");
+  if (!session) throw new Error("renew needs a Lead, a Manager or a Chief, for example: tropero renew lead-1");
   const mode = args.flags.get("mode");
   const report = await controlRequest<import("@tropero/orchestrator").RenewReport>(troperoHome(), "POST", "renew", {
     session,
@@ -252,7 +276,7 @@ async function renew(args: Parsed, io: CliIo): Promise<number> {
   });
   io.out(`${report.handle} continues in a fresh session on ${report.provider} (${report.mode}); this is its session ${report.generation}.`);
   const working = report.agents === 0 ? "no agent is working for it" : `${report.agents} agent${report.agents === 1 ? " is" : "s are"} still working for it`;
-  io.out(`It starts from tropero's records: your messages, its agents (${working}) and the latest results.`);
+  io.out(report.role === "lead" ? `It starts from tropero's records: your messages, its agents (${working}) and the latest results.` : "It starts from tropero's records: your messages.");
   io.out(report.note ? "The earlier session wrote a handoff note, passed on as its own account." : `There is no handoff note from the earlier session: ${report.noteMissing}.`);
   io.out(`Paseo agent: ${report.hostSessionId} (replaces ${report.replaced}, which is stopped)`);
   io.out(`Talk to it in the Paseo app, or run: paseo attach ${report.hostSessionId}`);
@@ -590,7 +614,11 @@ export function run(argv: string[], io: CliIo): number | Promise<number> {
       case "answer":
         return answer(args, io).catch(fail);
       case "lead":
-        return lead(args, io).catch(fail);
+      case "manager":
+      case "chief":
+        return seat(args.positional[0], args, io).catch(fail);
+      case "close":
+        return close(args, io).catch(fail);
       case "status":
         return status(args, io).catch(fail);
       case "stats":

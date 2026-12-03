@@ -12,7 +12,7 @@ describe("a long run of several trees with the user at the command line", () => 
     const pick = <T>(...options: T[]) => options[Math.floor(random() * options.length)] as T;
     // Agent giả trả lời tức thì: nới số lần nhắc để ca kiểm đóng vai agent cha không phải chạy đua với lần nhắc cuối.
     const w = await world({}, { ...TOOLS, rosterFor: () => TREE, limits: { maxReportNudges: 100 } });
-    const leads = [w.lead, await w.orchestrator.createLead({ provider: "fake/model", cwd: "/tmp/b" }), await w.orchestrator.createLead({ provider: "fake/model", cwd: "/tmp/c" })];
+    const leads = [w.lead, await w.orchestrator.openSeat({ role: "lead", provider: "fake/model", cwd: "/tmp/b" }), await w.orchestrator.openSeat({ role: "lead", provider: "fake/model", cwd: "/tmp/c" })];
     const now = (lead: SessionRow) => w.ledger.getSession(lead.id) as SessionRow;
     /** Mọi phiên host mà một Lead từng có, cũ trước. */
     const hostSessions = new Map(leads.map((lead) => [lead.id, [lead.hostSessionId]]));
@@ -46,7 +46,7 @@ describe("a long run of several trees with the user at the command line", () => 
       // Một Lead đổi sang phiên mới trong lúc agent của nó còn chạy.
       if (pick(true, false, false)) {
         const lead = (jobs[pick(0, 1)] as (typeof jobs)[number]).lead;
-        await w.orchestrator.renewLead({ session: lead.handle as string, note: false });
+        await w.orchestrator.renewSeat({ session: lead.handle as string, note: false });
         hostSessions.get(lead.id)?.push(now(lead).hostSessionId);
         renewals++;
       }

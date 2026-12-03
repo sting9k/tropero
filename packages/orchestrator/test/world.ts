@@ -93,7 +93,7 @@ export async function world(hostOptions: ConstructorParameters<typeof FakeHost>[
   await boot();
   worlds.push(() => crash());
 
-  const lead = await orchestrator.createLead({ provider: "fake/model", cwd: "/tmp" });
+  const lead = await orchestrator.openSeat({ role: "lead", provider: "fake/model", cwd: "/tmp" });
   /** Giao một việc với một tiêu chí mặc định. `extra`: `files`, `acceptance`, `constraints`, `writes`; `from`: người giao, mặc định là Lead. */
   const delegate = async (agentType: string, title: string, task: string, extra: string[] | Record<string, unknown> = {}, from: SessionRow = lead) => {
     const more = Array.isArray(extra) ? { files: extra } : extra;

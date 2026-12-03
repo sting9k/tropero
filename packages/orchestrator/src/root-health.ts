@@ -1,6 +1,6 @@
 import type { Clock, MessageId, SessionId } from "@tropero/core";
 import type { HostAdapter } from "@tropero/host";
-import type { Ledger, RenewReason, SessionRow } from "@tropero/ledger";
+import { isSeat, type Ledger, type RenewReason, type SessionRow } from "@tropero/ledger";
 import type { Outbox } from "@tropero/runtime";
 import { formatTokens, isRunning } from "./format.ts";
 import { redeliveryMessage } from "./messages.ts";
@@ -69,11 +69,11 @@ export class RootHealth {
   }
 
   /**
-   * Lead có lượt vừa bị host cắt mà `mend` chưa đọc. Tin gửi cho nó lúc này mở ra lượt mới, và không còn chỉ ra được
-   * lượt bị cắt để giao lại thứ Lead đang đọc dở: hộp thư đi giữ tin tới khi `mend` xét xong.
+   * Ghế có lượt vừa bị host cắt mà `mend` chưa đọc. Tin gửi cho nó lúc này mở ra lượt mới, và không còn chỉ ra được
+   * lượt bị cắt để giao lại thứ ghế đang đọc dở: hộp thư đi giữ tin tới khi `mend` xét xong.
    */
   awaitsMending(recipient: SessionRow): boolean {
-    const cut = recipient.role === "lead" && (recipient.attention === "turn_lost" || recipient.attention === "turn_failed");
+    const cut = isSeat(recipient.role) && (recipient.attention === "turn_lost" || recipient.attention === "turn_failed");
     return cut && this.mending !== recipient.id;
   }
 
@@ -142,26 +142,29 @@ export class RootHealth {
     const handle = root.handle ?? root.id;
     const since = root.renewAdvisedAt ?? this.clock.now();
     const why = root.renewReason ?? "large";
+    // Thứ ở lại khi ghế không nhận được tin: Lead có agent đang làm; ghế giám sát chỉ có thư gửi cho nó.
+    const kept = root.role === "lead" ? `The agents of ${handle} keep working and their results are kept` : `What is addressed to ${handle} is kept`;
+    const keptReports = root.role === "lead" ? `The agents of ${handle} keep working and what they report is kept` : `What is addressed to ${handle} is kept`;
     const words = {
       large: {
         what: `The session of ${handle} has grown very large`,
         text: `${handle} holds ${formatTokens(this.limits.retireContextTokens)} tokens of context or more. A session this large tends to lose track of what it was told early on, and every turn of it costs more.`,
-        done: `Nothing, and ${handle} was not told: tropero never replaces a Lead's session on its own. ${handle} and its agents keep working.`,
+        done: `Nothing, and ${handle} was not told: tropero never replaces a session on its own. ${root.role === "lead" ? `${handle} and its agents keep` : `${handle} keeps`} working.`,
       },
       failing: {
         what: `The turns of ${handle} keep failing on the agent host`,
         text: `The agent host cut short a turn in which ${handle} was reading a message from tropero, and then the turn in which it read that message again. ${handle} may not have acted on it.`,
-        done: `Delivered the message a second time, and will not deliver it a third. The agents of ${handle} keep working and their results are kept. This item goes away once ${handle} completes a turn.`,
+        done: `Delivered the message a second time, and will not deliver it a third. ${kept}. This item goes away once ${handle} completes a turn.`,
       },
       gone: {
         what: `The session of ${handle} is gone from the agent host`,
         text: `tropero can no longer find the session of ${handle} on the agent host, so nothing can be delivered to it.`,
-        done: `tropero can deliver nothing to it. The agents of ${handle} keep working and their results are kept; a fresh session starts from them.`,
+        done: `tropero can deliver nothing to it. ${kept}; a fresh session starts from ${root.role === "lead" ? "them" : "it"}.`,
       },
       undeliverable: {
         what: `${handle} shows no sign of receiving messages`,
         text: `tropero sent ${handle} a message ${this.limits.deliveryMaxAttempts} times, and no turn of ${handle} ever read it. Its session is on the agent host but does not take what is queued for it.`,
-        done: `Stopped sending to it. The agents of ${handle} keep working and what they report is kept. This item goes away once ${handle} completes a turn, and the kept reports are delivered then.`,
+        done: `Stopped sending to it. ${keptReports}. This item goes away once ${handle} completes a turn, and what was kept is delivered then.`,
       },
     }[why];
     return {
@@ -181,7 +184,7 @@ export class RootHealth {
 
   /** Phiên gốc cần `mend` xét ở vòng này: phiên mang cờ; ở vòng đầy đủ thêm phiên đã bị báo là mất khỏi host. */
   ailing(full: boolean, targets: ReadonlySet<SessionId>): SessionId[] {
-    const flagged = this.ledger.sessionsNeedingAttention().filter((row) => row.role === "lead" && (full || targets.has(row.id)));
+    const flagged = this.ledger.sessionsNeedingAttention().filter((row) => isSeat(row.role) && (full || targets.has(row.id)));
     const gone = full ? this.ledger.renewAdvised().filter((row) => row.renewReason === "gone") : [];
     return [...new Set([...flagged, ...gone].map((row) => row.id))];
   }

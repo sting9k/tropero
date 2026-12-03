@@ -118,6 +118,33 @@ describe("tropero daemon", () => {
     }
   });
 
+  it("opens a Manager and a Chief from the command line, refuses a second Manager of the project, and closes them", async () => {
+    const s = await sandbox();
+    try {
+      await s.start();
+      const manager = await s.cli("manager", "--provider", "fake/model", "--cwd", s.home);
+      assert.equal(manager.code, 0, manager.err);
+      assert.equal(manager.out, `manager-1 is ready on fake/model in ${s.home} (it supervises: it reads, and cannot change files or run commands)\nPaseo agent: fake_1\nTalk to it in the Paseo app, or run: paseo attach fake_1`);
+      assert.ok(s.log.includes("manager manager-1 created on fake/model in orchestrate mode (fake_1)"));
+      assert.match((await s.cli("chief", "--provider", "fake/model", "--cwd", s.home)).out, /^chief-1 is ready on fake\/model in \S+ \(it supervises: /);
+
+      const second = await s.cli("manager", "--provider", "fake/model", "--cwd", s.home);
+      assert.equal(second.code, 1);
+      assert.equal(
+        second.err,
+        'error: manager-1 is already the Manager of this project.\nTalk to manager-1. "tropero renew manager-1" gives it a fresh session; "tropero close manager-1" retires it, and a new one can be opened after that.',
+      );
+      assert.equal((await s.cli("manager", "--provider", "fake/model", "--cwd", s.home, "--mode", "flexible")).err, 'error: A Manager has no "flexible" mode: it supervises and does not carry out work.\nLeave the mode out.');
+
+      assert.equal((await s.cli("close")).err, "error: close needs a Lead, a Manager or a Chief, for example: tropero close lead-1");
+      assert.equal((await s.cli("close", "manager-1")).out, "manager-1 is closed, and its session fake_1 is stopped.");
+      assert.ok(s.log.includes("manager manager-1 closed (fake_1 stopped; 0 result(s) had not reached it)"));
+      assert.match((await s.cli("manager", "--provider", "fake/model", "--cwd", s.home)).out, /^manager-2 is ready /);
+    } finally {
+      await s.cleanup();
+    }
+  });
+
   it("opens a lead in the mode asked for, or else the configured one, and says why a mode is refused", async () => {
     const s = await sandbox();
     try {
@@ -189,8 +216,8 @@ describe("tropero daemon", () => {
       assert.match((await s.cli("status")).out, /\nlead-1 \(orchestrate, session 3\) in /);
       assert.match((await s.cli("stats", "lead-1")).out, /^lead-1 \(orchestrate, session 3\) in /);
 
-      assert.equal((await s.cli("renew")).err, "error: renew needs a Lead, for example: tropero renew lead-1");
-      assert.equal((await s.cli("renew", "lead-7")).err, 'error: No Lead is called "lead-7".\nOnly a Lead can be renewed. Run "tropero status" to see the Leads.');
+      assert.equal((await s.cli("renew")).err, "error: renew needs a Lead, a Manager or a Chief, for example: tropero renew lead-1");
+      assert.equal((await s.cli("renew", "lead-7")).err, 'error: No Lead, Manager or Chief is called "lead-7".\nRun "tropero status" to see them.');
       assert.equal((await s.cli("renew", "lead-1", "--mode", "solo")).err, 'error: Unknown Lead mode "solo".\nUse one of: flexible, orchestrate.');
       assert.deepEqual(s.log.filter((line) => line.startsWith("error")), []);
     } finally {

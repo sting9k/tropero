@@ -1,7 +1,7 @@
 import type { Clock } from "@tropero/core";
 import type { Roster } from "@tropero/definitions";
 import type { HostAdapter } from "@tropero/host";
-import type { LeadMode, Ledger, SessionRole, TreeCounter } from "@tropero/ledger";
+import type { LeadMode, Ledger, SeatRole, SessionRole, TreeCounter } from "@tropero/ledger";
 import type { Outbox } from "@tropero/runtime";
 
 /** Các chế độ của Lead. */
@@ -156,19 +156,30 @@ export interface InboxItem {
 /** Kết quả một lần đổi phiên của Lead. */
 export interface RenewReport {
   handle: string;
+  role: SeatRole;
   provider: string;
   cwd: string;
   mode: LeadMode;
-  /** Phiên host thứ mấy của Lead này. */
+  /** Phiên host thứ mấy của ghế này. */
   generation: number;
   hostSessionId: string;
   /** Phiên host vừa bị thay. */
   replaced: string;
-  /** Số agent của Lead còn nhiệm vụ đang mở; chúng chạy tiếp và báo kết quả về phiên mới. */
+  /** Số agent của ghế còn nhiệm vụ đang mở; chúng chạy tiếp và báo kết quả về phiên mới. */
   agents: number;
   /** Bản bàn giao có ghi chú của phiên trước không; không thì `noteMissing` nói vì sao. */
   note: boolean;
   noteMissing: string | null;
+}
+
+/** Kết quả của `tropero close`: ghế đã nghỉ, và thứ chưa kịp tới nó, để người đọc thay. */
+export interface CloseReport {
+  handle: string;
+  role: SeatRole;
+  /** Phiên host vừa bị dừng. */
+  hostSessionId: string;
+  /** Kết quả của các agent đã xong mà ghế chưa nhận: tham chiếu, agent, tên việc, trạng thái. */
+  undelivered: Array<{ ref: string; agent: string; title: string; status: string }>;
 }
 
 /** Trần token của một cây và mức đã dùng. */

@@ -197,7 +197,7 @@ describe("delegation rules", () => {
     assert.equal(w.ledger.resolveToken(token), w.lead.id);
     assert.equal(w.ledger.resolveToken(`${token}x`), null);
 
-    const other = await w.orchestrator.createLead({ provider: "fake/model", cwd: "/tmp" });
+    const other = await w.orchestrator.openSeat({ role: "lead", provider: "fake/model", cwd: "/tmp" });
     const otherServer = w.host.specOf(other.hostSessionId)?.mcpServers?.[MCP_SERVER_NAME];
     assert.notEqual(otherServer?.type === "http" ? otherServer.headers?.Authorization : "", server.headers?.Authorization);
     assert.equal(other.handle, "lead-2");
@@ -735,7 +735,7 @@ describe("looking at an agent", () => {
   it("does not let a lead look at or control another lead's agent", async () => {
     const w = await world();
     await w.delegate("scout", "Mine", busy("MINE", 200));
-    const other = await w.orchestrator.createLead({ provider: "fake/model", cwd: "/tmp" });
+    const other = await w.orchestrator.openSeat({ role: "lead", provider: "fake/model", cwd: "/tmp" });
     for (const [name, args] of [
       ["inspect_agent", {}],
       ["read_agent_transcript", {}],
@@ -755,7 +755,7 @@ describe("rooms", () => {
   it("launches every session with the room of its provider", async () => {
     const w = await world({}, { sessionDefaults: (provider) => ({ env: { ROOM_OF: provider.split("/")[0] ?? "" }, providerSettings: { excluded: ["/home/me/.agent/**"] } }) });
     const scout = await w.delegate("scout", "In a room", busy("X", 20));
-    const lead = await w.orchestrator.createLead({ provider: "fake/model", cwd: "/tmp" });
+    const lead = await w.orchestrator.openSeat({ role: "lead", provider: "fake/model", cwd: "/tmp" });
     for (const row of [scout, lead]) {
       const spec = w.host.specOf(row.hostSessionId);
       assert.deepEqual(spec?.env, { ROOM_OF: "fake" });
@@ -1290,7 +1290,7 @@ describe("passing results on", () => {
       writeFileSync(path.join(dir, "contract.md"), "GET /items\n");
       writeFileSync(path.join(dir, "big.bin"), "x".repeat(2_000));
       const w = await world({}, { limits: { attachmentMaxBytes: 1_000 } });
-      const lead = await w.orchestrator.createLead({ provider: "fake/model", cwd: dir });
+      const lead = await w.orchestrator.openSeat({ role: "lead", provider: "fake/model", cwd: dir });
 
       const bad = await w.tool(lead, "delegate_agent", { agent_type: "scout", acceptance: [DONE], title: "T", task: "x", files: ["contract.md", "missing.md", ".", "big.bin", "result:ghost-1#9"] });
       assert.equal(bad.isError, true);
@@ -1340,7 +1340,7 @@ describe("passing results on", () => {
     assert.equal((await w.tool(w.lead, "read_evidence", { ref: "scout-1" })).text, '"scout-1" is not a result ref.\nA result ref looks like "result:scout-1#4".');
 
     // Không tồn tại và không được đọc trả cùng một lỗi: không lộ ra kết quả nào có thật.
-    const stranger = await w.orchestrator.createLead({ provider: "fake/model", cwd: "/tmp" });
+    const stranger = await w.orchestrator.openSeat({ role: "lead", provider: "fake/model", cwd: "/tmp" });
     for (const [caller, wanted] of [[stranger, ref], [w.lead, "result:scout-1#99"], [w.lead, "result:ghost-1#1"]] as const) {
       const refused = await w.tool(caller, "read_evidence", { ref: wanted });
       assert.equal(refused.text, `You have no result "${wanted}".\nUse a ref exactly as it appears on a result you received or on an attachment of your task.`);
@@ -1368,7 +1368,7 @@ describe("passing results on", () => {
     assert.match((await w.leadInbox())[0]?.text ?? "", /<agent-result agent="implementer-1" type="implementer" task="Build it" status="completed" ref="result:implementer-1#2" attached="result:leaf-1#1">/);
     assert.match(await w.ok(w.lead, "read_evidence", { ref: "result:leaf-1#1" }), /\n\nLEAF-FOUND-IT\n\nEnd of the report\.$/);
     // Kết quả đi kèm báo cáo chỉ mở cho chủ nhận báo cáo đó, không mở cho mọi phiên.
-    const stranger = await w.orchestrator.createLead({ provider: "fake/model", cwd: "/tmp" });
+    const stranger = await w.orchestrator.openSeat({ role: "lead", provider: "fake/model", cwd: "/tmp" });
     assert.match((await w.tool(stranger, "read_evidence", { ref: "result:leaf-1#1" })).text, /^You have no result "result:leaf-1#1"\./);
     assert.match(await w.ok(w.lead, "read_evidence", { ref: "result:implementer-1#2" }), /Lines 1-5 of 5\.\nResults attached to it: result:leaf-1#1\.\n\nAcceptance, as the agent reports it:\n- A1 met: The task is done\. Evidence: Observed in this session\.\nGaps, as the agent reports them: none\n\nBuilt\./);
     assert.deepEqual(w.errors.filter((error) => !isTroperoError(error)), []);
@@ -1444,7 +1444,7 @@ describe("continuing a finished agent", () => {
     const w = await world({}, { limits: { maxActiveAgents: 2 } });
     const scout = await w.delegate("scout", "Mine", reply("MINE"));
     await until(() => w.ledger.getSession(scout.id)?.closedAt !== null, "the agent is delivered and cleaned up");
-    const stranger = await w.orchestrator.createLead({ provider: "fake/model", cwd: "/tmp" });
+    const stranger = await w.orchestrator.openSeat({ role: "lead", provider: "fake/model", cwd: "/tmp" });
     const foreign = await w.tool(stranger, "resume_agent", { acceptance: [DONE], ref: "result:scout-1#1", task: "x" });
     assert.equal(foreign.isError, true);
     assert.match(foreign.text, /^You have no result "result:scout-1#1"\./);

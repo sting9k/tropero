@@ -145,7 +145,7 @@ describe("the user's own words", () => {
       assert.ok(briefOf(w, agent).includes(`<user-messages ref="intent:1">\n${WORDS}\n</user-messages>\n\n# Task: `), `${agent.handle} has the user's words exactly`);
     }
     assert.match(await w.ok(scout, "read_evidence", { ref: "intent:1" }), /^intent:1: the user's own messages to lead-1, copied unchanged by tropero\. Lines 1-2 of 2\.\n\nXuất file CSV/);
-    const stranger = await w.orchestrator.createLead({ provider: "fake/model", cwd: "/tmp" });
+    const stranger = await w.orchestrator.openSeat({ role: "lead", provider: "fake/model", cwd: "/tmp" });
     assert.equal((await w.tool(stranger, "read_evidence", { ref: "intent:1" })).text, 'You have no "intent:1".\nUse the ref exactly as it appears in the message that assigned your task.');
   });
 

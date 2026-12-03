@@ -7,7 +7,7 @@ import path from "node:path";
 import { TroperoError, toTroperoError } from "@tropero/core";
 import { installPlaybooks, loadRoster, resolveRosterDirs } from "@tropero/definitions";
 import type { HostAdapter } from "@tropero/host";
-import { Ledger, type LeadMode } from "@tropero/ledger";
+import { Ledger, SEAT_ROLES, type LeadMode, type SeatRole } from "@tropero/ledger";
 import { createMcpHandler } from "@tropero/mcp";
 import { Orchestrator, type InboxItem, type OrchestratorOptions, type TreeView } from "@tropero/orchestrator";
 import { Rooms } from "@tropero/rooms";
@@ -264,12 +264,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           if (typeof body.session !== "string") {
             throw new TroperoError({ category: "invalid_request", operation: "control.renew", message: '"session" is required.' });
           }
-          const report = await orchestrator.renewLead({
+          const report = await orchestrator.renewSeat({
             session: body.session,
             ...(body.mode !== undefined ? { mode: body.mode as LeadMode } : {}),
             ...(body.note === false ? { note: false } : {}),
           });
-          log(`lead ${report.handle} renewed on ${report.provider} in ${report.mode} mode (${report.hostSessionId} replaces ${report.replaced}; handoff note: ${report.note ? "yes" : `no, ${report.noteMissing}`})`);
+          log(`${report.role} ${report.handle} renewed on ${report.provider} in ${report.mode} mode (${report.hostSessionId} replaces ${report.replaced}; handoff note: ${report.note ? "yes" : `no, ${report.noteMissing}`})`);
           return send(200, report);
         }
         if (req.method === "GET" && route === "budget") return send(200, orchestrator.budgetOfTree(query.get("session") ?? ""));
@@ -282,21 +282,31 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           log(`the user added ${body.add} tokens to the limit of ${raised.root}'s tree (now ${raised.budget.used} of ${raised.budget.limit} used)`);
           return send(200, raised);
         }
-        if (req.method === "POST" && route === "lead") {
-          const body = (await readBody(req)) as { provider?: unknown; cwd?: unknown; prompt?: unknown; title?: unknown; mode?: unknown };
-          if (typeof body.provider !== "string" || typeof body.cwd !== "string") {
-            throw new TroperoError({ category: "invalid_request", operation: "control.lead", message: '"provider" and "cwd" are required.' });
+        if (req.method === "POST" && route === "seat") {
+          const body = (await readBody(req)) as { role?: unknown; provider?: unknown; cwd?: unknown; prompt?: unknown; title?: unknown; mode?: unknown };
+          if (typeof body.provider !== "string" || typeof body.cwd !== "string" || !SEAT_ROLES.includes(body.role as SeatRole)) {
+            throw new TroperoError({ category: "invalid_request", operation: "control.seat", message: `"role" (one of ${SEAT_ROLES.join(", ")}), "provider" and "cwd" are required.` });
           }
-          const lead = await orchestrator.createLead({
+          const seat = await orchestrator.openSeat({
+            role: body.role as SeatRole,
             provider: body.provider,
             cwd: body.cwd,
-            // Giá trị lạ do `createLead` từ chối.
+            // Giá trị lạ do `openSeat` từ chối.
             ...(body.mode !== undefined ? { mode: body.mode as LeadMode } : {}),
             ...(typeof body.prompt === "string" && body.prompt !== "" ? { prompt: body.prompt } : {}),
             ...(typeof body.title === "string" && body.title !== "" ? { title: body.title } : {}),
           });
-          log(`lead ${lead.handle} created on ${lead.provider} in ${lead.mode} mode (${lead.hostSessionId})`);
-          return send(200, { handle: lead.handle, id: lead.id, hostSessionId: lead.hostSessionId, provider: lead.provider, cwd: lead.cwd, mode: lead.mode });
+          log(`${seat.role} ${seat.handle} created on ${seat.provider} in ${seat.mode} mode (${seat.hostSessionId})`);
+          return send(200, { handle: seat.handle, id: seat.id, role: seat.role, hostSessionId: seat.hostSessionId, provider: seat.provider, cwd: seat.cwd, mode: seat.mode });
+        }
+        if (req.method === "POST" && route === "close") {
+          const body = (await readBody(req)) as { session?: unknown };
+          if (typeof body.session !== "string") {
+            throw new TroperoError({ category: "invalid_request", operation: "control.close", message: '"session" is required.' });
+          }
+          const report = await orchestrator.closeSeat({ session: body.session });
+          log(`${report.role} ${report.handle} closed (${report.hostSessionId} stopped; ${report.undelivered.length} result(s) had not reached it)`);
+          return send(200, report);
         }
         if (req.method === "POST" && route === "answer") {
           const body = (await readBody(req)) as { agent?: unknown; answer?: unknown };

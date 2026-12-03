@@ -453,4 +453,12 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX results_by_message ON results(message_id) WHERE message_id IS NOT NULL;
   CREATE INDEX notices_by_message ON notices(message_id) WHERE message_id IS NOT NULL;
   `,
+  // 12: ghế điều phối và dự án (D56, D57).
+  `
+  ALTER TABLE sessions ADD COLUMN project TEXT;
+  CREATE INDEX sessions_open_seats ON sessions(created_at) WHERE role != 'agent' AND closed_at IS NULL;
+  -- Mỗi dự án nhiều nhất một ghế Manager đang mở; mỗi sổ cái nhiều nhất một ghế Chief đang mở.
+  CREATE UNIQUE INDEX one_manager_per_project ON sessions(project) WHERE role = 'manager' AND closed_at IS NULL;
+  CREATE UNIQUE INDEX one_chief ON sessions(role) WHERE role = 'chief' AND closed_at IS NULL;
+  `,
 ];

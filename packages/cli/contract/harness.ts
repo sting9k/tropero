@@ -194,7 +194,7 @@ export function createHarness(name: string, env: Record<string, string> = {}, se
     },
 
     async openLead(prompt: string, options: { provider?: string; mode?: string } = {}): Promise<{ id: HostSessionId; handle: string }> {
-      const lead = await controlRequest<{ hostSessionId: string; handle: string }>(home, "POST", "lead", { provider: providers[0], cwd: repoPath, prompt, ...options });
+      const lead = await controlRequest<{ hostSessionId: string; handle: string }>(home, "POST", "seat", { role: "lead", provider: providers[0], cwd: repoPath, prompt, ...options });
       return { id: h.track(lead.hostSessionId), handle: lead.handle };
     },
 

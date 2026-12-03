@@ -122,7 +122,7 @@ describe("the user acting from the command line", () => {
 describe("the mode a lead is opened in", () => {
   it("in orchestrate mode leaves the lead tools to read, search and load skills only, tells it so, and still lets it delegate", async () => {
     const w = await world();
-    const lead = await w.orchestrator.createLead({ provider: "fake/model", cwd: "/tmp", mode: "orchestrate" });
+    const lead = await w.orchestrator.openSeat({ role: "lead", provider: "fake/model", cwd: "/tmp", mode: "orchestrate" });
 
     // Thứ thực thi là bộ tool của phiên, không phải lời dặn.
     const spec = w.host.specOf(lead.hostSessionId);
@@ -142,14 +142,14 @@ describe("the mode a lead is opened in", () => {
 
   it("refuses orchestrate mode where the provider's own tools cannot be limited, and a mode that does not exist, and opens nothing", async () => {
     const w = await world({ capabilities: { restrictCapabilities: false } });
-    await assert.rejects(w.orchestrator.createLead({ provider: "fake/model", cwd: "/tmp", mode: "orchestrate" }), (error: unknown) => {
+    await assert.rejects(w.orchestrator.openSeat({ role: "lead", provider: "fake/model", cwd: "/tmp", mode: "orchestrate" }), (error: unknown) => {
       assert.ok(isTroperoError(error));
       assert.equal(error.category, "host_unsupported");
       assert.equal(error.message, 'A Lead in "orchestrate" mode must be unable to change files or run commands, and the built-in tools of fake/model cannot be limited on this host.');
       assert.equal(error.nextAction, 'Open it in "flexible" mode, or on a provider whose tools can be limited, such as Claude Code.');
       return true;
     });
-    await assert.rejects(w.orchestrator.createLead({ provider: "fake/model", cwd: "/tmp", mode: "solo" as never }), (error: unknown) => {
+    await assert.rejects(w.orchestrator.openSeat({ role: "lead", provider: "fake/model", cwd: "/tmp", mode: "solo" as never }), (error: unknown) => {
       assert.ok(isTroperoError(error));
       assert.equal(error.category, "invalid_request");
       assert.equal(error.message, 'Unknown Lead mode "solo".');
@@ -157,7 +157,7 @@ describe("the mode a lead is opened in", () => {
       return true;
     });
     assert.deepEqual(w.ledger.listOpenSessions().map((session) => session.handle), ["lead-1"]);
-    assert.equal((await w.orchestrator.createLead({ provider: "fake/model", cwd: "/tmp" })).handle, "lead-2", "a refused lead uses up no name");
+    assert.equal((await w.orchestrator.openSeat({ role: "lead", provider: "fake/model", cwd: "/tmp" })).handle, "lead-2", "a refused lead uses up no name");
   });
 });
 

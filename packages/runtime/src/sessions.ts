@@ -22,6 +22,8 @@ export interface TrackedSessionMeta {
   /** Id cấp trước, ví dụ để cấp token cho phiên trước khi nó tồn tại. */
   id?: SessionId;
   handle?: string | null;
+  /** Dự án của một ghế (D57). */
+  project?: string | null;
   mode?: LeadMode | null;
   definitionHash?: string | null;
   /**
@@ -44,6 +46,7 @@ export interface CreateSessionIntent {
   ownerId: SessionId | null;
   sessionId?: SessionId;
   handle?: string | null;
+  project?: string | null;
   mode?: LeadMode | null;
   definitionHash?: string | null;
   recovery?: "adopt" | "discard";
@@ -66,6 +69,7 @@ export async function createTrackedSession(
     ownerId: meta.ownerId ?? null,
     ...(meta.id ? { sessionId: meta.id } : {}),
     ...(meta.handle ? { handle: meta.handle } : {}),
+    ...(meta.project ? { project: meta.project } : {}),
     ...(meta.mode ? { mode: meta.mode } : {}),
     ...(meta.definitionHash ? { definitionHash: meta.definitionHash } : {}),
     ...(meta.recovery ? { recovery: meta.recovery } : {}),

@@ -149,7 +149,7 @@ describe("a lead whose session is gone from the agent host", () => {
     );
     assert.deepEqual(told.map((entry) => entry.subject), ["gone", "gone"]);
 
-    const report = await w.orchestrator.renewLead({ session: "lead-1" });
+    const report = await w.orchestrator.renewSeat({ session: "lead-1" });
     assert.equal(report.generation, 2);
     assert.notEqual(await w.host.getSession(leadNow(w).hostSessionId), null);
     assert.deepEqual(advice(w), []);
@@ -181,7 +181,7 @@ describe("a lead with messages waiting when its turn or its session is lost", ()
     await quiesce(w);
     assert.deepEqual(advice(w).map((item) => item.subject), ["gone"]);
 
-    await w.orchestrator.renewLead({ session: "lead-1" });
+    await w.orchestrator.renewSeat({ session: "lead-1" });
     const received = async () =>
       (await w.host.readTranscript(leadNow(w).hostSessionId, { limit: 200 })).filter((entry) => entry.role === "user" && entry.text.startsWith("[tropero]")).map((entry) => entry.text);
     await until(async () => (await received()).some((text) => text.includes("NOTE-ONE") && text.includes("RESULT-ONE body.")), "the note and the result to reach the new session");
@@ -235,7 +235,7 @@ describe("a lead that shows no sign of receiving messages", () => {
     deaf(w);
     await givenUp(w);
 
-    await w.orchestrator.renewLead({ session: "lead-1" });
+    await w.orchestrator.renewSeat({ session: "lead-1" });
     const received = async () =>
       (await w.host.readTranscript(leadNow(w).hostSessionId, { limit: 200 })).filter((entry) => entry.role === "user" && entry.text.includes("RESULT-ONE body.")).length;
     await until(async () => (await received()) === 1, "the kept result to reach the new session");

@@ -379,6 +379,18 @@ describe("ledger", () => {
     assert.equal(ledger.resolveToken(token), null);
   });
 
+  it("tokens: the token of an earlier holder is gone for good once the session moved to a new host session, even when the session is closed and reopened", () => {
+    const ledger = Ledger.open(":memory:");
+    const session = ledger.insertSession(lead(1));
+    const earlier = ledger.issueToken(session.id);
+    const current = ledger.issueToken(session.id);
+    assert.ok(ledger.renewSession(session.id, { from: asHostSessionId("h1"), to: asHostSessionId("h2"), mode: null, definitionHash: null, keepTokenHash: ledger.tokenHash(current) }));
+    assert.deepEqual([ledger.resolveToken(earlier), ledger.resolveToken(current)], [null, session.id]);
+    ledger.closeSession(session.id);
+    assert.ok(ledger.reopenSession(session.id));
+    assert.deepEqual([ledger.resolveToken(earlier), ledger.resolveToken(current)], [null, session.id]);
+  });
+
   it("handles are unique and sequences never repeat", () => {
     const ledger = Ledger.open(":memory:");
     assert.deepEqual([ledger.nextSequence("a"), ledger.nextSequence("a"), ledger.nextSequence("b"), ledger.nextSequence("a")], [1, 2, 1, 3]);

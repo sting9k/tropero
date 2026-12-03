@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import path from "node:path";
 import {
   TroperoError,
   isTroperoError,
@@ -15,9 +16,10 @@ import {
   type ToolResult,
   type ToolSurface,
 } from "@tropero/core";
-import type { AgentDefinition } from "@tropero/definitions";
+import { projectKey, type AgentDefinition } from "@tropero/definitions";
 import { finalMessage, wasProcessed, type AgentCapability, type HostAdapter, type HostEvent, type HostSession, type TranscriptEntry, type TurnOutcome } from "@tropero/host";
 import {
+  isSeat,
   type AgentOutcome,
   type Brief,
   type Claims,
@@ -28,6 +30,7 @@ import {
   type OutboxRow,
   type RequestRow,
   type ResultRow,
+  type SeatRole,
   type SessionRole,
   type SessionRow,
 } from "@tropero/ledger";
@@ -57,7 +60,9 @@ import {
   quoteAgentText,
   reanchorMessage,
   resumeBrief,
+  SEAT_TITLE,
   steerMessage,
+  supervisorPrompt,
   truncateMiddle,
   type IntentView,
 } from "./messages.ts";
@@ -87,6 +92,7 @@ import {
   type InboxItem,
   type OrchestratorLimits,
   type OrchestratorOptions,
+  type CloseReport,
   type RenewReport,
   type StopReport,
   type SystemEnd,
@@ -125,7 +131,19 @@ const TYPED_AS: Record<string, { field: string; what: string } | null> = {
 const HANDOFF_RESULTS = 10;
 const HANDOFF_NOTE_CHARS = 8_000;
 
+/** Dự án chứa `cwd` (D57). Thư mục không tồn tại thì là chính đường dẫn đó: host sẽ từ chối mở phiên ở đó. */
+function projectOf(cwd: string): string {
+  try {
+    return projectKey(cwd);
+  } catch {
+    return path.resolve(cwd);
+  }
+}
+
 const ORCHESTRATE_CAPABILITIES: readonly AgentCapability[] = ["read", "search", "skills"];
+/** Chế độ của một ghế khi người không chọn. Ghế giám sát chỉ có `orchestrate` (D56). */
+const DEFAULT_MODE: Record<SeatRole, LeadMode> = { lead: "flexible", manager: "orchestrate", chief: "orchestrate" };
+type Seat = SessionRow & { role: SeatRole };
 
 /** Giới hạn tropero tự thêm cho agent loại chỉ đọc chạy trên provider không giới hạn được tool. */
 const READ_ONLY_LIMIT = "Do not change any files: your agent type is read-only.";
@@ -292,6 +310,7 @@ export class Orchestrator implements ToolSurface {
   /** Bắt đầu nghe sự kiện của host và quét định kỳ. */
   start(): void {
     if (this.detach) return;
+    this.backfillProjects();
     this.detach = this.host.subscribe((event) => this.onEvent(event));
     this.sweep = setInterval(() => this.schedule(0, true), this.sweepMs);
     this.sweep.unref();
@@ -319,25 +338,54 @@ export class Orchestrator implements ToolSurface {
     }
   }
 
-  // --- Phiên Lead ---
+  // --- Ghế điều phối (D56) ---
 
   /**
-   * Mở một phiên Lead có sẵn tool của tropero. Chế độ (D31) là bộ tool gốc của phiên, cố định từ lúc mở:
-   * `flexible` có mọi nhóm; `orchestrate` chỉ đọc, tìm và nạp skill, nên chỉ mở được trên provider giới hạn được tool gốc.
+   * Mở một ghế: một phiên gốc bền mang tên riêng (`lead-2`, `manager-1`, `chief-1`) và có sẵn tool của tropero.
+   * Chế độ (D31) là bộ tool gốc của phiên, cố định từ lúc mở: `flexible` có mọi nhóm; `orchestrate` chỉ đọc, tìm và nạp skill,
+   * nên chỉ mở được trên provider giới hạn được tool gốc. Manager và Chief luôn ở `orchestrate`.
+   * Mỗi dự án (D57) có nhiều nhất một Manager đang mở, mỗi sổ cái nhiều nhất một Chief.
    */
-  async createLead(input: { provider: string; cwd: string; prompt?: string; title?: string; mode?: LeadMode }): Promise<SessionRow> {
-    const setup = this.leadSetup(input.provider, input.cwd, input.mode ?? "flexible", "orchestrator.createLead");
+  async openSeat(input: { role: SeatRole; provider: string; cwd: string; prompt?: string; title?: string; mode?: LeadMode }): Promise<SessionRow> {
+    const operation = "orchestrator.openSeat";
+    const setup = this.seatSetup(input.role, input.provider, input.cwd, input.mode ?? DEFAULT_MODE[input.role], operation);
+    const project = projectOf(input.cwd);
+    this.requireVacant(input.role, project, operation);
     const id = newSessionId();
-    const handle = `lead-${this.ledger.nextSequence("handle:lead")}`;
-    return this.launch(
-      id,
-      { provider: input.provider, cwd: input.cwd, title: input.title ?? handle, ...setup.spec, ...(input.prompt !== undefined ? { prompt: input.prompt } : {}) },
-      { role: "lead", id, handle, mode: setup.mode, recovery: "adopt", definitionHash: setup.definitionHash },
-    );
+    const handle = `${input.role}-${this.ledger.nextSequence(`handle:${input.role}`)}`;
+    try {
+      return await this.launch(
+        id,
+        { provider: input.provider, cwd: input.cwd, title: input.title ?? handle, ...setup.spec, ...(input.prompt !== undefined ? { prompt: input.prompt } : {}) },
+        { role: input.role, id, handle, project, mode: setup.mode, recovery: "adopt", definitionHash: setup.definitionHash },
+      );
+    } catch (error) {
+      // Hai lệnh mở cùng một ghế chạy sát nhau: chỉ mục duy nhất của sổ cái chặn lệnh sau, và lý do được nói lại bằng lời của ghế.
+      this.requireVacant(input.role, project, operation);
+      throw error;
+    }
   }
 
-  /** Phần của một phiên host do chế độ của Lead quyết định. Ném lỗi khi chế độ không có, hoặc provider không giữ được nó. */
-  private leadSetup(provider: string, cwd: string, mode: LeadMode, operation: string) {
+  /** Ném lỗi khi ghế Manager của dự án, hoặc ghế Chief, đang có phiên giữ. */
+  private requireVacant(role: SeatRole, project: string, operation: string): void {
+    if (role === "lead") return;
+    const holder = this.ledger.openSeats().find((seat) => seat.role === role && (role === "chief" || seat.project === project));
+    if (!holder) return;
+    const handle = holder.handle ?? holder.id;
+    throw new TroperoError({
+      category: "invalid_request",
+      operation,
+      message: role === "chief" ? `${handle} is already the Chief.` : `${handle} is already the Manager of this project.`,
+      nextAction: `Talk to ${handle}. "tropero renew ${handle}" gives it a fresh session; "tropero close ${handle}" retires it, and a new one can be opened after that.`,
+    });
+  }
+
+  /** Phần của một phiên host do vai và chế độ của ghế quyết định. Ném lỗi khi chế độ không có, hoặc provider không giữ được nó. */
+  private seatSetup(role: SeatRole, provider: string, cwd: string, mode: LeadMode, operation: string) {
+    const title = SEAT_TITLE[role];
+    if (role !== "lead" && mode !== "orchestrate") {
+      throw new TroperoError({ category: "invalid_request", operation, message: `A ${title} has no "${String(mode)}" mode: it supervises and does not carry out work.`, nextAction: "Leave the mode out." });
+    }
     if (!LEAD_MODES.includes(mode)) {
       throw new TroperoError({ category: "invalid_request", operation, message: `Unknown Lead mode "${String(mode)}".`, nextAction: `Use one of: ${LEAD_MODES.join(", ")}.` });
     }
@@ -345,35 +393,46 @@ export class Orchestrator implements ToolSurface {
       throw new TroperoError({
         category: "host_unsupported",
         operation,
-        message: `A Lead in "orchestrate" mode must be unable to change files or run commands, and the built-in tools of ${provider} cannot be limited on this host.`,
-        nextAction: 'Open it in "flexible" mode, or on a provider whose tools can be limited, such as Claude Code.',
+        message: `A ${role === "lead" ? 'Lead in "orchestrate" mode' : title} must be unable to change files or run commands, and the built-in tools of ${provider} cannot be limited on this host.`,
+        nextAction: `Open it ${role === "lead" ? 'in "flexible" mode, or ' : ""}on a provider whose tools can be limited, such as Claude Code.`,
       });
     }
-    const systemPrompt = leadPrompt(mode);
+    const systemPrompt = role === "lead" ? leadPrompt(mode) : supervisorPrompt(role);
     const capabilities = mode === "orchestrate" ? ORCHESTRATE_CAPABILITIES : null;
     return {
       mode,
       spec: { systemPrompt, unattended: true, ...(capabilities ? { capabilities: [...capabilities] } : {}) },
-      definitionHash: configHash({ systemPrompt, capabilities }, this.toolsOf({ role: "lead", cwd, definition: null, depth: 0 })),
+      definitionHash: configHash({ systemPrompt, capabilities }, this.toolsOf({ role, cwd, definition: null, depth: 0 })),
     };
   }
 
-  // --- Phiên kế nhiệm của phiên gốc (D32, D50) ---
+  /** Ghế đang mở mang tên này. Tên lạ, tên của một agent và ghế đã nghỉ bị từ chối kèm việc nên làm. */
+  private requireSeat(name: string, operation: string): Seat {
+    const seat = this.ledger.findSessionByHandle(name);
+    if (!seat || !isSeat(seat.role)) {
+      throw new TroperoError({ category: "target_not_found", operation, message: `No Lead, Manager or Chief is called "${name}".`, nextAction: 'Run "tropero status" to see them.' });
+    }
+    if (seat.closedAt !== null) throw new TroperoError({ category: "invalid_request", operation, message: `${name} is closed.`, nextAction: `Open a new one with "tropero ${seat.role}".` });
+    return seat as Seat;
+  }
+
+  /** Điền dự án cho các ghế mở từ trước khi sổ cái có cột này (D57). */
+  private backfillProjects(): void {
+    for (const seat of this.ledger.openSeats()) if (seat.project === null) this.ledger.setProject(seat.id, projectOf(seat.cwd));
+  }
+
+  // --- Người giữ mới của một ghế (D32, D50) ---
 
   /**
-   * Chuyển một Lead sang phiên host mới. Phiên tropero giữ nguyên: tên, agent đang mở, kết quả, bộ đếm; phiên host mới mở đầu
+   * Chuyển một ghế sang phiên host mới. Phiên tropero giữ nguyên: tên, agent đang mở, kết quả, bộ đếm; phiên host mới mở đầu
    * bằng bản bàn giao dựng từ sổ cái. `note: false`: không hỏi phiên cũ ghi chú bàn giao. `mode`: bỏ trống thì giữ chế độ cũ.
    */
-  async renewLead(input: { session: string; mode?: LeadMode; note?: boolean }): Promise<RenewReport> {
-    const operation = "orchestrator.renewLead";
-    const root = this.ledger.findSessionByHandle(input.session);
-    if (!root || root.role !== "lead") {
-      throw new TroperoError({ category: "target_not_found", operation, message: `No Lead is called "${input.session}".`, nextAction: 'Only a Lead can be renewed. Run "tropero status" to see the Leads.' });
-    }
+  async renewSeat(input: { session: string; mode?: LeadMode; note?: boolean }): Promise<RenewReport> {
+    const operation = "orchestrator.renewSeat";
+    const root = this.requireSeat(input.session, operation);
     const handle = root.handle ?? root.id;
-    if (root.closedAt !== null) throw new TroperoError({ category: "invalid_request", operation, message: `${handle} is closed.`, nextAction: 'Open a new Lead with "tropero lead".' });
     if (this.renewing.has(root.id)) throw new TroperoError({ category: "agent_busy", operation, message: `${handle} is already being renewed.`, nextAction: "Wait for that renewal to finish." });
-    const setup = this.leadSetup(root.provider, root.cwd, input.mode ?? root.mode ?? "flexible", operation);
+    const setup = this.seatSetup(root.role, root.provider, root.cwd, input.mode ?? root.mode ?? DEFAULT_MODE[root.role], operation);
 
     // Từ đây hộp thư đi giữ tin của phiên này (xem constructor): tin giao lúc này sẽ tới phiên host sắp bị dừng.
     this.renewing.add(root.id);
@@ -387,18 +446,24 @@ export class Orchestrator implements ToolSurface {
 
       const prompt = handoffPrompt({
         handle,
+        role: root.role,
         intent: intent ? this.intents.whole(intent) : null,
-        agents: describeAgents(this.views.listAgents(root.id)),
-        // Kết quả chưa tới được phiên cũ không nằm ở đây: nó tới phiên mới bằng tin, như mọi kết quả.
-        results: this.ledger.latestResultsOwnedBy(root.id, HANDOFF_RESULTS).filter((result) => result.messageId !== null && this.ledger.getMessage(result.messageId)?.state === "confirmed").map((result) => {
-          const { ref, handle: agent, definition, title, status } = this.evidence.view(result);
-          return { ref, handle: agent, definition, title, status };
-        }),
+        work:
+          root.role === "lead"
+            ? {
+                agents: describeAgents(this.views.listAgents(root.id)),
+                // Kết quả chưa tới được phiên cũ không nằm ở đây: nó tới phiên mới bằng tin, như mọi kết quả.
+                results: this.ledger.latestResultsOwnedBy(root.id, HANDOFF_RESULTS).filter((result) => result.messageId !== null && this.ledger.getMessage(result.messageId)?.state === "confirmed").map((result) => {
+                  const { ref, handle: agent, definition, title, status } = this.evidence.view(result);
+                  return { ref, handle: agent, definition, title, status };
+                }),
+              }
+            : null,
         note: note.text,
       });
       // Agent đang được tạo dưới phiên host cũ phải có mặt trên host trước khi phiên đó bị dừng, để được cắt ra kịp (D54).
       while ([...this.starting.values()].some((entry) => entry.ownerId === root.id)) await sleep(20);
-      const token = this.hasTools("lead", root.provider) ? this.ledger.issueToken(root.id) : null;
+      const token = this.hasTools(root.role, root.provider) ? this.ledger.issueToken(root.id) : null;
       const spec = await this.withDefaults({ provider: root.provider, cwd: root.cwd, title: last?.title ?? handle, ...setup.spec, prompt }, token);
       const renewed = await renewTrackedSession({ host: this.host, ledger: this.ledger }, root, spec, {
         mode: setup.mode,
@@ -410,6 +475,7 @@ export class Orchestrator implements ToolSurface {
       this.forget(root.id);
       return {
         handle,
+        role: root.role,
         provider: renewed.provider,
         cwd: renewed.cwd,
         mode: setup.mode,
@@ -426,8 +492,44 @@ export class Orchestrator implements ToolSurface {
     }
   }
 
+  /**
+   * Cho một ghế nghỉ hẳn (D56): dừng phiên host của nó và đóng phiên. Ghế còn agent có nhiệm vụ đang mở thì bị từ chối.
+   * Kết quả đã có mà ghế chưa nhận được kể lại trong báo cáo, để người đọc thay.
+   */
+  async closeSeat(input: { session: string }): Promise<CloseReport> {
+    const operation = "orchestrator.closeSeat";
+    const seat = this.requireSeat(input.session, operation);
+    const handle = seat.handle ?? seat.id;
+    if (this.renewing.has(seat.id)) throw new TroperoError({ category: "agent_busy", operation, message: `${handle} is being renewed.`, nextAction: "Wait for that renewal to finish." });
+    const working = [...this.views.openAgents(seat.id).map((agent) => agent.handle), ...[...this.starting.values()].filter((entry) => entry.ownerId === seat.id).map((entry) => entry.handle)];
+    if (working.length > 0) {
+      throw new TroperoError({
+        category: "invalid_request",
+        operation,
+        message: `${handle} still has ${plural(working.length, "agent", "agents")} at work: ${working.join(", ")}.`,
+        nextAction: `Wait for their results, or stop them with "tropero stop ${handle}". Then close ${handle}.`,
+      });
+    }
+    const undelivered = this.ledger.unreceivedResults(seat.id).map((result) => {
+      const { ref, handle: agent, title, status } = this.evidence.view(result);
+      return { ref, agent, title, status };
+    });
+    // Đặt `idle` trước, để bộ theo dõi không hiểu việc dừng phiên thành mất lượt.
+    this.ledger.setTurnState(seat.id, "idle");
+    try {
+      await this.host.terminate(seat.hostSessionId);
+    } catch (error) {
+      if (!(isTroperoError(error) && error.category === "target_not_found")) throw error;
+    }
+    this.ledger.closeSession(seat.id);
+    this.forget(seat.id);
+    // Tin còn chờ của ghế hỏng ở vòng sau, và agent đã xong của nó được dọn.
+    this.schedule(0, true);
+    return { handle, role: seat.role, hostSessionId: seat.hostSessionId, undelivered };
+  }
+
   /** Hỏi phiên host sắp bị thay một ghi chú bàn giao. Không có ghi chú thì `text` là `null` kèm lý do, và việc đổi phiên vẫn đi tiếp. */
-  private async askHandoffNote(root: SessionRow): Promise<{ text: string | null; why: string | null }> {
+  private async askHandoffNote(root: Seat): Promise<{ text: string | null; why: string | null }> {
     const none = (why: string) => ({ text: null, why });
     const id = newRequestId();
     const marker = requestMarker(id);
@@ -435,7 +537,7 @@ export class Orchestrator implements ToolSurface {
       const live = await this.host.getSession(root.hostSessionId);
       if (!live || live.archived || live.status === "closed" || live.status === "error") return none("the earlier session was no longer running");
       // `interrupt`: lượt đang chạy của phiên cũ đằng nào cũng mất, và `queue` thì phải chờ hết lượt đó.
-      await this.host.deliver(root.hostSessionId, { messageId: id, text: handoffNoteRequest({ handle: root.handle ?? root.id, id }), behavior: "interrupt" });
+      await this.host.deliver(root.hostSessionId, { messageId: id, text: handoffNoteRequest({ handle: root.handle ?? root.id, role: root.role, id }), behavior: "interrupt" });
       // Chờ theo đồng hồ thật: đây là thời gian một lượt của host, không phải thời gian của sổ cái.
       const deadline = Date.now() + this.limits.renewNoteWaitMs;
       for (;;) {
@@ -1621,7 +1723,7 @@ export class Orchestrator implements ToolSurface {
   private afterFailure(id: MessageId): void {
     const message = this.ledger.getMessage(id);
     const recipient = message && message.behavior === "queue" ? this.ledger.getSession(message.recipientId) : null;
-    if (recipient && recipient.closedAt === null && recipient.role !== "agent") this.roots.advise(recipient.id, "undeliverable");
+    if (recipient && recipient.closedAt === null && isSeat(recipient.role)) this.roots.advise(recipient.id, "undeliverable");
   }
 
   /** Số đo nội bộ, để thấy sớm khi một bảng trong bộ nhớ phình ra hoặc một vòng xử lý chậm dần. */
@@ -1699,7 +1801,7 @@ export class Orchestrator implements ToolSurface {
     if (event.type === "session") {
       const context = event.session.usage?.contextWindowUsedTokens;
       if (context !== undefined) this.observeContext(row.id, context);
-      if (context !== undefined && row.role === "lead") this.roots.adviseRenew(row, context);
+      if (context !== undefined && isSeat(row.role)) this.roots.adviseRenew(row, context);
       // Phiên gốc không có nhiệm vụ nào để vòng xử lý đo giúp: provider chỉ báo tổng phiên thì đo ngay ở đây.
       if (row.role !== "agent") this.meter(row, event.session, null);
       // Host báo cập nhật phiên liên tục trong lúc agent chạy; chỉ lần đổi trạng thái mới có điều đáng xét.
@@ -1718,7 +1820,7 @@ export class Orchestrator implements ToolSurface {
       });
       if (perTurn) this.budgets.sync(row.treeId);
       if (request && usage?.contextWindowUsedTokens !== undefined) this.observeContext(row.id, usage.contextWindowUsedTokens);
-      if (row.role === "lead") {
+      if (isSeat(row.role)) {
         if (event.outcome.kind === "failed" && event.turnId !== null) this.roots.noteCut(row.id, event.turnId);
         // Phiên gốc từng bị báo là hỏng hoặc mất, nay chạy xong một lượt: nó sống lại.
         const revived = event.outcome.kind === "completed" && row.renewReason !== null && row.renewReason !== "large" && this.ledger.adviseRenew(row.id, null);
@@ -2193,8 +2295,8 @@ export class Orchestrator implements ToolSurface {
 
     if (owner && owner.closedAt === null) {
       const live = await this.host.getSession(owner.hostSessionId);
-      // Phiên của Lead mất khỏi host: ghi chú và kết quả nằm lại trong sổ cái cho phiên thay nó, và người dùng được báo ngay.
-      if (!live && owner.role === "lead") return this.roots.advise(owner.id, "gone");
+      // Phiên của một ghế mất khỏi host: ghi chú và kết quả nằm lại trong sổ cái cho phiên thay nó, và người dùng được báo ngay.
+      if (!live && isSeat(owner.role)) return this.roots.advise(owner.id, "gone");
       if (live && isRunning(live.status)) return;
       const newest = Math.max(...notices.map((notice) => notice.createdAt), ...results.map((result) => result.createdAt));
       const wait = newest + this.coalesceMs - this.clock.now();

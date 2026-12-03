@@ -30,6 +30,15 @@ export function locateProject(cwd: string): ProjectLocation {
   }
 }
 
+/**
+ * Khoá của dự án chứa `cwd` (D57): thư mục Git chung, nên mọi worktree của một repo là một dự án và hai bản clone là hai dự án;
+ * thư mục không thuộc repo nào thì là chính nó. Ví dụ `/repo/.worktrees/a` → `/repo/.git`.
+ */
+export function projectKey(cwd: string): string {
+  const located = locateProject(cwd);
+  return located.gitCommonDir ?? located.root;
+}
+
 /** Danh sách dự án người dùng đã tin cậy, lưu ở `<home>/trust.json`. */
 export class TrustStore {
   private readonly file: string;

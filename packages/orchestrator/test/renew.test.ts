@@ -52,10 +52,11 @@ describe("renewing a lead", () => {
     await w.say("And keep the changelog current.");
     const note = scriptNote(w, "Reply with exactly PLAN-B-NEXT.");
 
-    const report = await w.orchestrator.renewLead({ session: "lead-1", mode: "orchestrate" });
+    const report = await w.orchestrator.renewSeat({ session: "lead-1", mode: "orchestrate" });
     const lead = leadNow(w);
     assert.deepEqual(report, {
       handle: "lead-1",
+      role: "lead",
       provider: "fake/model",
       cwd: "/tmp",
       mode: "orchestrate",
@@ -131,18 +132,18 @@ describe("renewing a lead", () => {
     const w = await world({}, { limits: { renewNoteWaitMs: 300 } });
     const note = scriptNote(w, "[[sleep:5000]]");
 
-    const unasked = await w.orchestrator.renewLead({ session: "lead-1", note: false });
+    const unasked = await w.orchestrator.renewSeat({ session: "lead-1", note: false });
     assert.deepEqual([unasked.note, unasked.noteMissing, unasked.generation, unasked.mode], [false, "not asked for", 2, "flexible"]);
     assert.equal(note.asked, 0);
     assert.doesNotMatch(promptOf(w), /Note from the earlier session|agent-handoff-note/);
     assert.match(promptOf(w), /\n# What the user said\ntropero has no record of what the user said to the earlier session\. Ask the user what they want before you start anything\.\n\n# Agents working for you\nNo agents are working for you\.\n\n# Results delivered so far\nNo agent has reported a result yet\.\n\n# What to do now\n/);
 
     await w.host.terminate(leadNow(w).hostSessionId);
-    const gone = await w.orchestrator.renewLead({ session: "lead-1" });
+    const gone = await w.orchestrator.renewSeat({ session: "lead-1" });
     assert.deepEqual([gone.note, gone.noteMissing, gone.generation], [false, "the earlier session was no longer running", 3]);
     assert.equal(note.asked, 0);
 
-    const silent = await w.orchestrator.renewLead({ session: "lead-1" });
+    const silent = await w.orchestrator.renewSeat({ session: "lead-1" });
     assert.deepEqual([silent.note, silent.noteMissing, silent.generation], [false, "the earlier session did not answer within 0s", 4]);
     assert.equal(note.asked, 1);
     assert.deepEqual((await w.host.listSessions()).map((session) => session.id), [leadNow(w).hostSessionId], "every earlier host session is stopped");
@@ -153,7 +154,7 @@ describe("renewing a lead", () => {
     const w = await world({}, QUICK);
     await w.say("Continue.");
     await w.delegate("scout", "One", busy("A", 5_000));
-    await w.orchestrator.renewLead({ session: "lead-1", note: false });
+    await w.orchestrator.renewSeat({ session: "lead-1", note: false });
     assert.equal(userMessages(promptOf(w)), "Continue.");
     await say(w, "Continue.");
     const second = await w.delegate("scout", "Two", busy("B", 5_000), {}, leadNow(w));
@@ -161,7 +162,7 @@ describe("renewing a lead", () => {
 
     const off = await world({}, { ...NO_INTENT, ...{ limits: { ...NO_INTENT.limits, renewNoteWaitMs: 2_000 } } });
     await off.say("Ship it on Friday.");
-    await off.orchestrator.renewLead({ session: "lead-1", note: false });
+    await off.orchestrator.renewSeat({ session: "lead-1", note: false });
     assert.equal(userMessages(promptOf(off)), "Ship it on Friday.");
     const agent = await off.delegate("scout", "Check", busy("C", 5_000), {}, leadNow(off));
     assert.doesNotMatch(off.host.specOf(agent.hostSessionId)?.prompt ?? "", /user-messages|Ship it on Friday/);
@@ -173,19 +174,19 @@ describe("renewing a lead", () => {
     const w = await world({ capabilities: { restrictCapabilities: false } }, QUICK);
     const note = scriptNote(w, "[[sleep:200]] Reply with exactly SLOW.");
     await w.delegate("scout", "One", busy("A", 5_000));
-    const refusal = async (input: Parameters<World["orchestrator"]["renewLead"]>[0]) =>
-      w.orchestrator.renewLead(input).then(
+    const refusal = async (input: Parameters<World["orchestrator"]["renewSeat"]>[0]) =>
+      w.orchestrator.renewSeat(input).then(
         () => assert.fail("the renewal went through"),
         (error: unknown) => (isTroperoError(error) ? [error.category, error.message, error.nextAction ?? null] : assert.fail(String(error))),
       );
 
-    assert.deepEqual(await refusal({ session: "lead-9" }), ["target_not_found", 'No Lead is called "lead-9".', 'Only a Lead can be renewed. Run "tropero status" to see the Leads.']);
-    assert.deepEqual(await refusal({ session: "scout-1" }), ["target_not_found", 'No Lead is called "scout-1".', 'Only a Lead can be renewed. Run "tropero status" to see the Leads.']);
+    assert.deepEqual(await refusal({ session: "lead-9" }), ["target_not_found", 'No Lead, Manager or Chief is called "lead-9".', 'Run "tropero status" to see them.']);
+    assert.deepEqual(await refusal({ session: "scout-1" }), ["target_not_found", 'No Lead, Manager or Chief is called "scout-1".', 'Run "tropero status" to see them.']);
     assert.deepEqual((await refusal({ session: "lead-1", mode: "orchestrate" }))?.[0], "host_unsupported");
     assert.equal(note.asked, 0, "a refused renewal does not interrupt the lead");
     assert.deepEqual(leadNow(w), w.lead);
 
-    const first = w.orchestrator.renewLead({ session: "lead-1" });
+    const first = w.orchestrator.renewSeat({ session: "lead-1" });
     await until(() => note.asked === 1, "the first renewal to ask for the note");
     assert.deepEqual(await refusal({ session: "lead-1" }), ["agent_busy", "lead-1 is already being renewed.", "Wait for that renewal to finish."]);
     // Agent tạo ra lúc này sẽ nằm dưới phiên host sắp bị dừng.
@@ -218,7 +219,7 @@ describe("renewing a lead", () => {
         title: "",
         what: "The session of lead-1 has grown very large",
         text: "lead-1 holds 150k tokens of context or more. A session this large tends to lose track of what it was told early on, and every turn of it costs more.",
-        done: "Nothing, and lead-1 was not told: tropero never replaces a Lead's session on its own. lead-1 and its agents keep working.",
+        done: "Nothing, and lead-1 was not told: tropero never replaces a session on its own. lead-1 and its agents keep working.",
         next: ["tropero renew lead-1"],
         since: 0,
         waitingMs: 0,
@@ -233,7 +234,7 @@ describe("renewing a lead", () => {
     assert.deepEqual(advice(), []);
     w.host.simulateContext(w.lead.hostSessionId, 180_000);
     assert.equal(advice().length, 1);
-    await w.orchestrator.renewLead({ session: "lead-1", note: false });
+    await w.orchestrator.renewSeat({ session: "lead-1", note: false });
     assert.deepEqual(advice(), []);
     assert.deepEqual(told.map((entry) => entry.kind), ["renew", "renew"]);
     await sleep(30);
@@ -259,7 +260,7 @@ describe("what agents send while their lead is being renewed", () => {
       await sleep(400);
       return create(spec);
     };
-    await w.orchestrator.renewLead({ session: "lead-1" });
+    await w.orchestrator.renewSeat({ session: "lead-1" });
     w.host.createSession = create;
 
     await until(async () => (await received(w)).some((text) => text.includes("NOTE-ONE") && text.includes("RESULT-B body.")), "both to reach the new session");
