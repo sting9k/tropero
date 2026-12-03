@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
-import { currentBranch, hasSubmodules, hiddenFiles, isAncestor, listWorktrees, resolveCommit, treeState } from "./repo.ts";
+import { currentBranch, hasSubmodules, hiddenFiles, isAncestor, resolveCommit, treeState, worktreeAt } from "./repo.ts";
 import { git, runGit } from "./run.ts";
 
 export interface NewWorktree {
@@ -20,8 +20,7 @@ export interface NewWorktree {
  * worktree đã có ở đúng đường dẫn và đúng nhánh được coi là đã xong.
  */
 export async function addWorktree(repo: string, spec: NewWorktree): Promise<void> {
-  const existing = (await listWorktrees(repo)).find((worktree) => worktree.path === spec.path);
-  if (existing?.branch === spec.branch) return;
+  if ((await worktreeAt(repo, spec.path))?.branch === spec.branch) return;
   await mkdir(path.dirname(spec.path), { recursive: true });
   await git(repo, ["worktree", "add", "--quiet", "--lock", "--reason", spec.reason, "-b", spec.branch, spec.path, spec.base], { timeoutMs: 300_000 });
 }
@@ -71,7 +70,9 @@ export interface RemovalQuestion {
 /** Xét một worktree trước khi gỡ (D72). Chỉ đọc. */
 export async function inspectRemoval(repo: string, question: RemovalQuestion): Promise<RemovalFindings> {
   const findings: RemovalFindings = { present: false, head: null, modified: [], conflicted: [], untracked: [], ignored: [], hidden: [], submodules: false, strayHead: null, unmerged: false };
-  const listed = (await listWorktrees(repo)).find((worktree) => worktree.path === question.path);
+  const listed = await worktreeAt(repo, question.path);
+  // Thư mục còn đó mà repo không nhận nó: không có cách nào xét thứ bên trong, nên không được coi là trống.
+  if (!listed && existsSync(question.path)) throw new Error(`${question.path} exists but is not a worktree of this repository`);
   if (!listed || !existsSync(question.path)) {
     // Thư mục đã mất (người hay agent gỡ ngoài tropero): chỉ còn nhánh để xét.
     findings.head = await resolveCommit(repo, `refs/heads/${question.branch}`);
@@ -133,13 +134,13 @@ export async function removeWorktree(repo: string, removal: Removal): Promise<vo
     // Giá trị cũ rỗng: chỉ tạo khi ref chưa có.
     await git(repo, ["update-ref", "-m", "tropero: keep work of a removed worktree", removal.keepRef, removal.head, ""]);
   }
-  if ((await listWorktrees(repo)).some((worktree) => worktree.path === removal.path)) {
+  if (await worktreeAt(repo, removal.path)) {
     await runGit(repo, ["worktree", "unlock", removal.path], { allow: [128] });
     // Thư mục đã bị xoá ngoài tropero: chỉ còn mục đăng ký của Git để dọn.
     if (existsSync(removal.path)) await git(repo, ["worktree", "remove", ...(removal.force ? ["--force"] : []), removal.path], { timeoutMs: 300_000 });
     else await git(repo, ["worktree", "prune"]);
   }
-  if (existsSync(removal.path) || (await listWorktrees(repo)).some((worktree) => worktree.path === removal.path)) {
+  if (existsSync(removal.path) || (await worktreeAt(repo, removal.path))) {
     throw new Error(`the worktree at ${removal.path} is still there after git worktree remove`);
   }
   if (removal.deleteBranch && removal.head !== null && (await resolveCommit(repo, `refs/heads/${removal.branch}`)) !== null) {

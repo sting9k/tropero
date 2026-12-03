@@ -1,5 +1,23 @@
+import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { fields, git, runGit } from "./run.ts";
+
+/**
+ * Đường dẫn với mọi symlink đã được đi theo, kể cả khi phần cuối chưa tồn tại: Git ghi worktree theo đường dẫn thật, nên hai
+ * cách viết của cùng một thư mục phải so ra bằng nhau. Ví dụ trên macOS: `/var/folders/x/new` → `/private/var/folders/x/new`.
+ */
+export async function canonicalPath(target: string): Promise<string> {
+  const absolute = path.resolve(target);
+  const missing: string[] = [];
+  for (let at = absolute; ; at = path.dirname(at)) {
+    try {
+      return path.join(await realpath(at), ...missing);
+    } catch {
+      if (path.dirname(at) === at) return absolute;
+      missing.unshift(path.basename(at));
+    }
+  }
+}
 
 export interface RepoFacts {
   /** Thư mục Git chung của repo, đường dẫn tuyệt đối: giống nhau ở mọi worktree. */
@@ -52,6 +70,13 @@ export interface Worktree {
   /** Tên ngắn của nhánh đang mở; `null` khi HEAD rời hoặc repo bare. */
   branch: string | null;
   locked: boolean;
+}
+
+/** Worktree của repo nằm ở thư mục này, dù thư mục được viết qua một symlink; `null` khi repo không liệt kê nó. */
+export async function worktreeAt(repo: string, directory: string): Promise<Worktree | null> {
+  const wanted = await canonicalPath(directory);
+  for (const worktree of await listWorktrees(repo)) if (worktree.path === wanted || (await canonicalPath(worktree.path)) === wanted) return worktree;
+  return null;
 }
 
 /** Mọi worktree của repo, kể cả checkout chính. */

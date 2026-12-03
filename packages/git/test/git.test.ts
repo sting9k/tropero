@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
@@ -222,6 +222,25 @@ describe("removing a worktree", () => {
     await removeWorktree(repo, { ...spec, head, keepRef: "refs/tropero/kept/w", deleteBranch: true, force: false });
     assert.deepEqual((await listWorktrees(repo)).map((worktree) => worktree.path), [repo]);
     assert.equal(await resolveCommit(repo, "refs/tropero/kept/w"), head);
+  });
+
+  it("named through a symlink is the same worktree: what is in it is seen; and a directory the repository does not list is never taken for an empty one", async () => {
+    const { repo, base, at } = repository();
+    mkdirSync(path.dirname(at("w")));
+    const link = path.join(repo, "..", "link");
+    symlinkSync(path.dirname(at("w")), link);
+    const spec = { path: path.join(link, "w"), branch: "tropero/w" };
+    await addWorktree(repo, { ...spec, base, reason: "test" });
+    await addWorktree(repo, { ...spec, base, reason: "test" });
+    write(spec.path, "notes.txt", "what I found");
+    const findings = await inspectRemoval(repo, { ...spec, target: "main", rebuildable: [] });
+    assert.deepEqual([findings.present, findings.untracked, blockers(findings)], [true, ["notes.txt"], ["not tracked: notes.txt"]]);
+
+    mkdirSync(at("stranger"));
+    await assert.rejects(inspectRemoval(repo, { path: at("stranger"), branch: "tropero/w", target: "main", rebuildable: [] }), /stranger exists but is not a worktree of this repository$/);
+
+    await removeWorktree(repo, { ...spec, head: findings.head, keepRef: null, deleteBranch: true, force: true });
+    assert.deepEqual([existsSync(at("w")), await resolveCommit(repo, "refs/heads/tropero/w")], [false, null]);
   });
 
   it("accepts as rebuildable only named directories and paths, never a pattern that covers everything", () => {
