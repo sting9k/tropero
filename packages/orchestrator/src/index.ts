@@ -3,5 +3,5 @@ export { describeLanding } from "./describe.ts";
 export { describeHalt } from "./halts.ts";
 export * from "./messages.ts";
 export * from "./orchestrator.ts";
-export { describeLoaded, describePrepared, planPreparation, prepareRepository } from "./prepare.ts";
+export { describeLoaded, describePrepared, planPreparation, prepareRepository, untrustedAround } from "./prepare.ts";
 export * from "./types.ts";

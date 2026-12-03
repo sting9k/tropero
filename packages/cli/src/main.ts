@@ -337,17 +337,18 @@ async function decide(args: Parsed, io: CliIo, approve: boolean): Promise<number
  * duyệt, và việc chạy ngay trong tiến trình này: một lần lấy về dài không phụ thuộc daemon đang chạy hay không.
  */
 async function prepare(args: Parsed, io: CliIo): Promise<number> {
-  const { describeLoaded, describePrepared, planPreparation, prepareRepository } = await import("@tropero/orchestrator");
+  const { describeLoaded, describePrepared, planPreparation, prepareRepository, untrustedAround } = await import("@tropero/orchestrator");
   const target = args.positional[1];
   const clone = args.flags.get("clone");
   if (!target || clone === true) throw new Error("prepare needs a folder, and an address after --clone, for example: tropero prepare ~/work/shop --clone https://example.com/team/shop.git");
   const home = troperoHome();
-  const plan = await planPreparation({ directory: path.resolve(target), clone: clone ?? null }, { operation: "cli.prepare", home, byUser: true });
+  const store = new TrustStore(home);
+  const trusts = (directory: string) => store.isTrusted(keyOf(locateProject(directory)));
+  const plan = await planPreparation({ directory: path.resolve(target), clone: clone ?? null }, { operation: "cli.prepare", home, trusts, byUser: true });
   // Git chạy trong nhóm tiến trình riêng: Ctrl-C phải tự dừng nó, và thư mục tạm được dọn.
   const stop = new AbortController();
   const interrupt = () => stop.abort();
   process.once("SIGINT", interrupt);
-  const store = new TrustStore(home);
   const prepared = await prepareRepository(plan.payload, { signal: stop.signal, distrust: (project) => store.untrust(project) }).finally(() => process.off("SIGINT", interrupt));
   if (!prepared.ok) {
     io.err(prepared.why);
@@ -355,6 +356,11 @@ async function prepare(args: Parsed, io: CliIo): Promise<number> {
   }
   io.out(describePrepared(prepared));
   if (prepared.clone === null) {
+    const around = await untrustedAround(prepared.directory, trusts);
+    if (around !== null) {
+      io.out(`It has one empty commit. It is not trusted yet: it lies inside ${around}, a project you have not trusted, and a session opened in the new one would also read the instructions that folder carries. Once you have looked: tropero trust ${prepared.directory}`);
+      return 0;
+    }
     store.trust(keyOf(locateProject(prepared.directory)));
     io.out("It has one empty commit, and it is trusted: a Lead, a Manager or the Chief can open a session there.");
     return 0;

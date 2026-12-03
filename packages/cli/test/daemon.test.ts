@@ -1036,6 +1036,14 @@ describe("tropero prepare, typed by the user", () => {
         ],
       );
 
+      // Trong một dự án người chưa tin, repo mới không được tin từ đầu: phiên mở ở đó đọc cả chỉ dẫn của thư mục bao quanh.
+      const outer = path.join(root, "outer");
+      mkdirSync(outer);
+      execFileSync("git", ["init", "-q"], { cwd: outer });
+      const inner = await s.cli("prepare", path.join(outer, "inner"));
+      assert.match(inner.out, new RegExp(`\nIt has one empty commit\\. It is not trusted yet: it lies inside ${outer}, a project you have not trusted, and a session opened in the new one would also read the instructions that folder carries\\. Once you have looked: tropero trust ${path.join(outer, "inner")}$`));
+      assert.equal(await trusted(s, path.join(outer, "inner")), false);
+
       writeFileSync(path.join(root, "notes.md"), "mine\n");
       assert.deepEqual(
         [await s.cli("prepare", shop), await s.cli("prepare", root), await s.cli("prepare")].map((result) => [result.code, result.err]),

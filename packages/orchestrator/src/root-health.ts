@@ -3,7 +3,7 @@ import type { HostAdapter } from "@tropero/host";
 import { isSeat, type Ledger, type RenewReason, type SeatRole, type SessionRow } from "@tropero/ledger";
 import type { Outbox } from "@tropero/runtime";
 import { formatTokens, isRunning } from "./format.ts";
-import { redeliveryMessage } from "./messages.ts";
+import { SYSTEM_PREFIX, redeliveryMessage } from "./messages.ts";
 import type { InboxItem, OrchestratorLimits } from "./types.ts";
 
 /** Tin giao lại cho phiên gốc (D40); `refId` là id của tin gốc. Tin loại này không bao giờ được giao lại. */
@@ -96,7 +96,8 @@ export class RootHealth {
 
   /**
    * Xét một phiên gốc mang cờ, hoặc đã bị báo là mất khỏi host (D40, D51).
-   * Lượt bị host cắt: mỗi tin của tropero đã vào lượt đó được xếp gửi lại, một lần trong đời tin.
+   * Lượt bị host cắt: mỗi tin của tropero đã vào lượt đó được xếp gửi lại, một lần trong đời tin. Lời mở tropero viết cho ghế
+   * (lời Chief mở nó, lời giao việc, bản bàn giao) được coi như một tin: lượt đọc nó bị cắt thì ghế chưa từng được nói gì.
    * Lượt bị cắt là lượt đọc một bản gửi lại, hoặc phiên host không còn: người được khuyên đổi phiên.
    * Cờ luôn được gỡ ở đây; lý do của lời khuyên là thứ ở lại.
    */
@@ -119,9 +120,14 @@ export class RootHealth {
     }
 
     // Lượt bị cắt được xác định trước khi hộp thư đi gửi gì thêm: một tin gửi lại mở ra lượt mới, và lượt cuối không còn là lượt bị cắt.
-    let cut = known ? (await this.host.readTranscript(root.hostSessionId, { limit: this.transcriptLimit })).filter((entry) => entry.turnId === known) : [];
+    const transcript = await this.host.readTranscript(root.hostSessionId, { limit: this.transcriptLimit });
+    let cut = known ? transcript.filter((entry) => entry.turnId === known) : [];
     // Không chỉ ra được lượt bị cắt: lượt cuối là nó, trừ khi phiên đang chạy một lượt mới hơn.
     if (cut.length === 0 && !isRunning(live.status)) cut = await this.host.readLastTurn(root.hostSessionId);
+    // Lời mở không qua hộp thư đi nên không mang dấu tin: nó là mục đầu của cả transcript, và do tropero viết.
+    const first = transcript.length < this.transcriptLimit ? transcript[0] : undefined;
+    const unmarked = first?.role === "user" && first.text.startsWith(SYSTEM_PREFIX) && first.text.search(MESSAGE_MARKS) < 0;
+    const opening = first && unmarked && cut.some((entry) => entry.role === "user" && entry.text === first.text) ? first.text : null;
     // Rồi tới hộp thư đi: tin chưa vào lượt nào thì nó tự gửi lại, cùng id. Chỉ tin nó coi là giao xong mới thuộc về bước này.
     this.mending = root.id;
     await this.outbox.flush(root.id).finally(() => (this.mending = null));
@@ -132,6 +138,11 @@ export class RootHealth {
         // Bản gửi lại, tin đã bị dọn thân, hoặc tin đã được gửi lại một lần: không gửi nữa.
         if (message.kind === REDELIVERY_KIND || message.body === "" || this.ledger.messagesByRef(message.id).some((other) => other.kind === REDELIVERY_KIND)) continue;
         this.ledger.enqueueMessage({ recipientId: root.id, kind: REDELIVERY_KIND, body: redeliveryMessage({ role: root.role as SeatRole, error: root.attentionNote, body: message.body }), behavior: "queue", refId: message.id });
+        this.redeliveries++;
+      }
+      // Cờ được gỡ trong cùng giao dịch này, nên một lượt bị cắt chỉ được xét một lần: lời mở không được xếp gửi lại hai lần.
+      if (opening !== null) {
+        this.ledger.enqueueMessage({ recipientId: root.id, kind: REDELIVERY_KIND, body: redeliveryMessage({ role: root.role as SeatRole, error: root.attentionNote, body: opening }), behavior: "queue" });
         this.redeliveries++;
       }
       this.ledger.clearAttention(root.id);

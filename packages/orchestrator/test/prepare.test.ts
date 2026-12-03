@@ -117,6 +117,44 @@ describe("a Chief asking to create a new repository", () => {
     assert.equal(d.items()[0]?.text.split("\n")[0], `chief-1 asks to create a new Git repository at ${inner}. An empty folder is there now. The path is inside the Git repository at ${outer}, which will show the new one as an untracked folder.`);
   });
 
+  it("is trusted from the start only where nothing around it is untrusted: inside a project the user has not trusted, the item says so and approving it trusts nothing", async () => {
+    const d = await desk();
+    const outer = repo();
+    const known = repo();
+    d.trusted.push(projectKey(known));
+    const [inner, safe] = [path.join(outer, "tools"), path.join(known, "tools")];
+    await d.ask({ directory: inner });
+    await d.ask({ directory: safe });
+    assert.deepEqual(
+      d.items().map((item) => item.text.split("\n")[2]),
+      [
+        `- The new project is not trusted from the start: it lies inside ${outer}, a project you have not trusted, and a session opened in the new one would also read the instructions that folder carries. No session is opened in it for chief-1 until you run "tropero trust ${inner}".`,
+        '- The new project is trusted from the start, so sessions can be opened in it: it is empty, and what its ".tropero" folder declares later still waits for your approval.',
+      ],
+    );
+    const first = await d.w.orchestrator.decide({ id: 1, approve: true });
+    const second = await d.w.orchestrator.decide({ id: 2, approve: true });
+    assert.deepEqual(
+      [first.kind === "request" && first.outcome?.endsWith(" It is not trusted."), second.kind === "request" && second.outcome?.endsWith(" It is trusted."), d.trusted],
+      [true, true, [projectKey(known), projectKey(safe)]],
+    );
+    assert.match(
+      await d.told(1),
+      new RegExp(`It has one empty commit\\. The project is not trusted, because it lies inside ${outer}, a project the user has not trusted: start_coordinator opens no session in it yet\\. Only the user can trust it, with "tropero trust ${inner}": tell them that\\.$`),
+    );
+    d.noSurprises();
+  });
+
+  it("is not trusted when the project around it stopped being trusted between the request and the approval", async () => {
+    const d = await desk();
+    const outer = repo();
+    d.trusted.push(projectKey(outer));
+    await d.ask({ directory: path.join(outer, "tools") });
+    d.trusted.length = 0;
+    const decided = await d.w.orchestrator.decide({ id: 1, approve: true });
+    assert.deepEqual([decided.kind === "request" && decided.outcome?.endsWith(" It is not trusted."), d.trusted], [true, []]);
+  });
+
   it("is refused before the user is asked when the place cannot take a repository", async () => {
     const d = await desk();
     const taken = repo();

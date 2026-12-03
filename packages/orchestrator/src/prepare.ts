@@ -33,6 +33,11 @@ export interface Preparation {
   directory: string;
   clone: string | null;
   url: string | null;
+  /**
+   * Repo mới: gốc của dự án bao quanh đích mà người chưa tin lúc xin (D110); mục duyệt đã nói repo mới vì thế không được tin.
+   * `null` hoặc vắng: mục duyệt nói nó được tin từ đầu.
+   */
+  around?: string | null;
 }
 
 /** Một lời xin đã qua mọi phép kiểm: việc sẽ làm, và điều máy chủ nói lúc này nếu là lấy về. */
@@ -65,12 +70,23 @@ const within = (outer: string, inner: string) => {
 };
 
 /**
+ * Gốc của dự án bao quanh `directory` nếu người chưa tin nó (D110); `null` khi không repo nào bao quanh, hoặc repo đó đã được tin.
+ * Một phiên mở trong repo mới đọc cả chỉ dẫn của các thư mục phía trên nó, nên repo mới chỉ rỗng thật khi thứ bao quanh nó đã được tin.
+ * `trusts`: người đã tin dự án chứa thư mục này.
+ */
+export async function untrustedAround(directory: string, trusts: (directory: string) => boolean): Promise<string | null> {
+  const outer = (await repoFacts(path.dirname(directory)))?.toplevel ?? null;
+  return outer !== null && !trusts(outer) ? outer : null;
+}
+
+/**
  * Kiểm một lời xin dựng repo (D101), cho tool của Chief và cho lệnh của người. Ném `TroperoError` kèm việc nên làm.
- * `home`: nhà của tropero, nơi không repo nào được dựng. `byUser`: người tự gõ lệnh, nên việc nên làm nói với họ, không với một phiên.
+ * `home`: nhà của tropero, nơi không repo nào được dựng. `trusts`: người đã tin dự án chứa thư mục này. `byUser`: người tự gõ
+ * lệnh, nên việc nên làm nói với họ, không với một phiên.
  */
 export async function planPreparation(
   input: { directory: string; clone: string | null },
-  context: { operation: string; home: string | null; byUser?: boolean },
+  context: { operation: string; home: string | null; trusts: (directory: string) => boolean; byUser?: boolean },
 ): Promise<PreparationPlan> {
   const { operation } = context;
   const refuse = (message: string, nextAction: string) => new TroperoError({ category: "invalid_request", operation, message, nextAction });
@@ -124,7 +140,7 @@ export async function planPreparation(
     });
   }
   const emptyFolder = existsSync(directory);
-  if (input.clone === null) return { payload: { directory, clone: null, url: null }, remote: null, emptyFolder, inside, git: version.raw };
+  if (input.clone === null) return { payload: { directory, clone: null, url: null, around: inside !== null && !context.trusts(inside) ? inside : null }, remote: null, emptyFolder, inside, git: version.raw };
 
   const unfit = remoteProblem(input.clone);
   if (unfit) throw refuse(`tropero does not fetch from "${input.clone}": ${unfit}.`, 'Give an "https://" or "ssh://" address, or the form "host:path".');
@@ -170,7 +186,9 @@ export function describePreparationRequest(by: string, plan: PreparationPlan): s
     return [
       `${by} asks to create a new Git repository at ${where}. ${there}`,
       '- tropero runs "git init" on branch main and makes one empty commit, under your Git identity, or a neutral one if this machine has none.',
-      '- The new project is trusted from the start, so sessions can be opened in it: it is empty, and what its ".tropero" folder declares later still waits for your approval.',
+      payload.around
+        ? `- The new project is not trusted from the start: it lies inside ${quotePath(payload.around)}, a project you have not trusted, and a session opened in the new one would also read the instructions that folder carries. No session is opened in it for ${by} until you run "tropero trust ${where}".`
+        : '- The new project is trusted from the start, so sessions can be opened in it: it is empty, and what its ".tropero" folder declares later still waits for your approval.',
       `Git on this machine: ${plan.git}.`,
     ].join("\n");
   }
@@ -252,7 +270,14 @@ export function describeLoaded(loaded: Loaded[]): string {
 
 /** Loại mục duyệt `prepare_repository`: tropero dựng repo sau khi người duyệt, và báo phiên đã xin. */
 export class Preparations implements RequestKind<Preparation> {
-  private readonly deps: { note(approval: number, progress: { temp?: string; head?: string }): void; trust(project: string): void; distrust(project: string): void; projectOf(directory: string): string };
+  private readonly deps: {
+    note(approval: number, progress: { temp?: string; head?: string }): void;
+    trust(project: string): void;
+    distrust(project: string): void;
+    /** Người đã tin dự án chứa thư mục này. */
+    trusts(directory: string): boolean;
+    projectOf(directory: string): string;
+  };
 
   constructor(deps: Preparations["deps"]) {
     this.deps = deps;
@@ -275,6 +300,15 @@ export class Preparations implements RequestKind<Preparation> {
     const outcome = describePrepared(prepared);
     const where = quotePath(prepared.directory);
     if (prepared.clone === null) {
+      // Xét lại lúc làm (D95): mục đã nói nó không được tin thì giữ lời đó; mục nói được tin mà dự án bao quanh nay không còn được tin thì cũng không.
+      const around = payload.around ?? (await untrustedAround(prepared.directory, this.deps.trusts));
+      if (around !== null) {
+        return {
+          ok: true,
+          outcome: `${outcome} It is not trusted.`,
+          report: `${outcome} It has one empty commit. The project is not trusted, because it lies inside ${quotePath(around)}, a project the user has not trusted: start_coordinator opens no session in it yet. Only the user can trust it, with "tropero trust ${where}": tell them that.`,
+        };
+      }
       // Người đã duyệt một mục nói rõ dự án mới được tin luôn.
       this.deps.trust(this.deps.projectOf(prepared.directory));
       return { ok: true, outcome: `${outcome} It is trusted.`, report: `${outcome} It has one empty commit. By approving, the user trusted the project: start_coordinator can open a session there.` };

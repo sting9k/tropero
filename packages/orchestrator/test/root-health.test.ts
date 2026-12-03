@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { SessionRow } from "@tropero/ledger";
 import type { InboxItem } from "@tropero/orchestrator";
-import { TOOLS, quiesce, reply, until, world, type World } from "./world.ts";
+import { TOOLS, project, quiesce, reply, repo, until, world, type World } from "./world.ts";
 
 const again = (error: string) =>
   `[tropero] Automated system notice. The agent host cut short the turn in which you were reading the message below (${error}), so tropero is delivering it again, once. If you had already acted on part of it, do not act twice: check with list_agents what is already running.\n\n`;
@@ -103,6 +104,45 @@ describe("a lead whose turn the agent host cuts short", () => {
 
     await w.say("Carry on with what you have.");
     assert.deepEqual(advice(w), []);
+    await quiesce(w);
+  });
+});
+
+describe("a session whose first turn the agent host cuts short, while it was reading the words tropero opened it with", () => {
+  /** Một Chief mở manager-1 với `part`. `briefs`: mọi lần lời mở tới manager-1, cũ trước. */
+  async function opened(part: string) {
+    const w = await world({}, { ...TOOLS, trusted: () => true, work: { dir: project() } });
+    const chief = await w.orchestrator.openSeat({ role: "chief", provider: "fake/chief", cwd: project() });
+    await w.say("Make the login retry three times.", chief);
+    await w.ok(chief, "start_coordinator", { role: "manager", directory: repo(), part });
+    const manager = () => w.ledger.findSessionByHandle("manager-1") as SessionRow;
+    const briefs = async () => (await w.inboxOf(manager())).filter((text) => text.includes("opened you for something the user asked it for"));
+    return { w, manager, briefs };
+  }
+
+  it("is given those words again, once: nothing else ever told it what it is there for", async () => {
+    const { w, manager, briefs } = await opened("The login retry is yours. [[sleep:400]]");
+    w.host.simulateCrash(manager().hostSessionId, "API Error: 529 Overloaded");
+
+    await until(async () => (await briefs()).length === 2, "the opening words to be delivered again");
+    const [first, second] = await briefs();
+    assert.equal(
+      unmarked(second as string),
+      `[tropero] Automated system notice. The agent host cut short the turn in which you were reading the message below (API Error: 529 Overloaded), so tropero is delivering it again, once. If you had already acted on part of it, do not act twice.\n\n${first}`,
+    );
+
+    await w.host.waitForTurn(manager().hostSessionId, 2_000);
+    await quiesce(w);
+    w.crash();
+    await w.boot();
+    await quiesce(w);
+    assert.deepEqual([(await briefs()).length, manager().attention, w.orchestrator.inbox().filter((item) => item.kind === "renew")], [2, null, []]);
+  });
+
+  it("is put before the user when the turn that reads them again is cut short too", async () => {
+    const { w, briefs } = await opened("The login retry is yours. [[fail:API Error: 529 Overloaded]]");
+    await until(() => w.orchestrator.inbox().some((item) => item.kind === "renew"), "the user to be told");
+    assert.deepEqual([w.orchestrator.inbox().filter((item) => item.kind === "renew").map((item) => `${item.session}: ${item.subject}`), (await briefs()).length], [["manager-1: failing"], 2]);
     await quiesce(w);
   });
 });

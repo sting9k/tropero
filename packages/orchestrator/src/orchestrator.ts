@@ -407,7 +407,7 @@ export class Orchestrator implements ToolSurface {
     });
     this.requests.register(
       PREPARE_KIND,
-      new Preparations({ note: (approval, progress) => this.ledger.work.noteApprovalProgress(approval, progress), trust: (project) => options.trust?.(project), distrust: (project) => options.distrust?.(project), projectOf }),
+      new Preparations({ note: (approval, progress) => this.ledger.work.noteApprovalProgress(approval, progress), trust: (project) => options.trust?.(project), distrust: (project) => options.distrust?.(project), trusts: (directory) => this.trusted(projectOf(directory)), projectOf }),
     );
     this.halts = new Halts({
       host: this.host,
@@ -606,7 +606,7 @@ export class Orchestrator implements ToolSurface {
     // Dạng chuẩn của tham số: cùng đích và cùng địa chỉ là cùng một lời xin, dù đích được viết qua một symlink.
     const directory = path.isAbsolute(input.directory) ? await canonicalPath(input.directory) : input.directory;
     return this.requests.ask(caller, { kind: PREPARE_KIND, tool: PREPARE_REPOSITORY.name, subject: JSON.stringify([directory, input.clone]) }, async () => {
-      const plan = await planPreparation({ directory, clone: input.clone }, { operation, home: this.options.home ?? null });
+      const plan = await planPreparation({ directory, clone: input.clone }, { operation, home: this.options.home ?? null, trusts: (target) => this.trusted(projectOf(target)) });
       return { project: null, body: describePreparationRequest(caller.handle ?? caller.id, plan), payload: plan.payload };
     });
   }
