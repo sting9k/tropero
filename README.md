@@ -346,6 +346,27 @@ An event that passes goes to the Manager of the project. When none is open, trop
 - **Agents that write to GitHub.** A comment an agent posts with your GitHub account is a comment by an owner. A trigger that listens to `issue_comment` with `--auto` would take it as a new event, up to its daily limits. Listen to `issues.opened`, or name the people with `--from`, or leave `--auto` off.
 - **The secret** is in `trigger-secrets.json` in the data directory, readable by your user only. It is in no record, log or prompt, and no session is started with it. An agent with a shell runs as your user, so it can read that file and sign a delivery of its own: tropero is not a sandbox. When the file cannot be read, every delivery is refused and no `trigger` command changes anything until you restore or delete it. `trigger list` shows, for each trigger, what it took today and how it answered deliveries since the daemon started, refused ones included.
 
+### Inside the Paseo app: the plugin
+
+tropero comes with one plugin for Paseo. It changes nothing about how sessions are coordinated: remove it, and everything in this document works the same from the command line. It does three things.
+
+- **Trees.** A screen with the trees of `tropero status`: who works for whom, the state and the tokens of each session, its open question. Press a session to open it in the app.
+- **Waiting for you.** A screen with the items of `tropero inbox`. You approve, deny (with a reason, if you give one) and answer there, and the screen shows the sentence the command line would print. An approval that deletes something asks you to type the same text `tropero approve` asks for. For every other item the screen shows the command to run.
+- **tropero's tools in a session you open yourself.** A Claude session you start in the app gets tropero's tools and the rules of a Lead. The tools are optional. The first time the session calls one, it becomes a Lead: it gets a name (`lead-3`), which the result of that call tells it, and from then on it is in `tropero status` and behaves like a Lead you opened with `tropero lead`: token limits, `halt`, `resume`, `renew` and `close` apply to it.
+
+```bash
+paseo plugin install "$(npm run --silent tropero -- plugin path)"
+```
+
+Paseo keeps plugins off until its `config.json` has `"pluginsEnabled": true` at the top level and its daemon is restarted. Paseo runs the server half of a plugin without a sandbox, and says so when you install one. After you update tropero, run `paseo plugin reload tropero`: the plugin is a folder of the tropero you installed, and the two are of one version.
+
+- **Where the plugin finds tropero.** In tropero's data directory: `TROPERO_HOME` in the environment of the Paseo daemon, or `~/.tropero`. While tropero is not running, both screens say so and every session opens as if the plugin were not there. The plugin keeps no data of its own.
+- **Which sessions get the tools.** Those of the providers in `attach.providers` (default `claude`; empty: none). Pi is left out by default, because Paseo checks each Pi session's tools as it opens. Never: a session tropero opened (it has its tools already), a sub-agent, a scheduled run, a session opened to read its history, and the session of a Lead you closed.
+- **What it costs.** Every session that gets the tools carries the rules of a Lead in its system prompt, about 1 000 tokens, whether or not it uses them. `tropero config set attach.providers ""` turns this off and leaves the two screens.
+- **The seat limit.** `limits.maxOpenSeats` does not stop such a session from becoming a Lead, as it does not stop `tropero lead`. The daily token limit does, and so does `tropero halt --all`, until `tropero resume --all`.
+- **Your workspace stays yours.** tropero does not rename the workspace of a session you opened. `tropero renew` moves that Lead to a session tropero opens, in a workspace of its own; if you then talk to the old session again and it calls a tool, it becomes another Lead. `tropero close` stops the session, and it gets no tools again.
+- **A session nobody used.** A session that got the tools and never called one is no Lead and is in no list. tropero forgets it after `retention.days` (90 days when that is 0), and it gets the tools again the next time it opens.
+
 ### What tropero keeps, and for how long
 
 | What | Kept |
@@ -512,7 +533,7 @@ The daemon stops itself, to be restarted clean, when it loses its lock on the le
 | `@tropero/host` | The `HostAdapter` interface, an in-memory fake host, the contract test suite. |
 | `@tropero/ledger` | SQLite ledger: sessions, ownership, outbox, receipts, operations, leases. |
 | `@tropero/runtime` | Outbox, session tracking, reconciliation between the ledger and a host. |
-| `@tropero/host-paseo` | `HostAdapter` for Paseo over the public `@getpaseo/client` SDK. |
+| `@tropero/host-paseo` | `HostAdapter` for Paseo over the public `@getpaseo/client` SDK, and the folder of the Paseo plugin (`plugin/`), which imports nothing of tropero. |
 | `@tropero/definitions` | Agent definition files, their layering, project trust, translation to launch options. |
 | `@tropero/git` | Running Git safely: facts about a repository, worktrees, the proof that removing one loses nothing, building and landing an integration. |
 | `@tropero/project` | `.tropero/project.json`: reading a project's gates from a commit, and running a gate with a time limit and a log. |
@@ -521,7 +542,7 @@ The daemon stops itself, to be restarted clean, when it loses its lock on the le
 | `@tropero/mcp` | The MCP endpoint that gives each agent its own tools, identified by a per-agent token. |
 | `@tropero/cli` | The `tropero` command line and the daemon. |
 
-Only `host-paseo` may import Paseo libraries. A test enforces this.
+Only `host-paseo` may import Paseo libraries. A test enforces this, and another that the plugin stays a relay: it imports only the plugin SDK, React and zod, keeps no data, and reaches tropero through the control API alone.
 
 ## Tests
 
@@ -541,6 +562,6 @@ The contract suite against a real Paseo daemon creates real agents, so it spends
 TROPERO_PASEO_URL=ws://127.0.0.1:6790/ws TROPERO_PASEO_PROVIDERS=claude/claude-haiku-5-5,pi/zai/glm-5.3-flash TROPERO_PASEO_HOME="$PWD/.g0/home" npm run test:paseo
 ```
 
-`TROPERO_PASEO_PROVIDERS` takes several `provider/model` values separated by commas; the first one plays the Lead in the delegation and control cases. Without `TROPERO_PASEO_HOME`, the daemon-restart cases are skipped. The suite of two machines needs a second daemon that the first one is connected with (`paseo host add`): `TROPERO_PASEO_PEER_URL` is its address and `TROPERO_PASEO_PEER_HOME` its home, which one case stops and starts. `TROPERO_ASK_WAIT_MS` sets how long an agent is left waiting for an answer in the control cases (default 45 seconds). Waits of minutes or more are never run for real: they are simulated with a fake clock on the fake host, and shortened to tens of seconds on the real daemon.
+`TROPERO_PASEO_PROVIDERS` takes several `provider/model` values separated by commas; the first one plays the Lead in the delegation and control cases. Without `TROPERO_PASEO_HOME`, the daemon-restart cases are skipped. The suite of two machines needs a second daemon that the first one is connected with (`paseo host add`): `TROPERO_PASEO_PEER_URL` is its address and `TROPERO_PASEO_PEER_HOME` its home, which one case stops and starts. The suite of the plugin needs a third daemon whose `config.json` has `"pluginsEnabled": true`, started with `TROPERO_HOME` set to an empty folder of your choice: `TROPERO_PASEO_PLUGIN_URL` is its address and `TROPERO_PASEO_PLUGIN_TROPERO_HOME` that folder, which the suite empties. `TROPERO_ASK_WAIT_MS` sets how long an agent is left waiting for an answer in the control cases (default 45 seconds). Waits of minutes or more are never run for real: they are simulated with a fake clock on the fake host, and shortened to tens of seconds on the real daemon.
 
 `npm install` also installs the Paseo CLI (about 700 MB) as an optional dependency, for the real-daemon suite. Use `npm install --omit=optional` to skip it.

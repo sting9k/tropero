@@ -78,6 +78,11 @@ export interface HarnessSetup {
   agents?: (providers: string[]) => Record<string, string>;
   /** Daemon Paseo mà tropero của bộ này nối tới, khi không phải `TROPERO_PASEO_URL`: tropero thứ hai của bộ kiểm hai máy. */
   paseoUrl?: string;
+  /**
+   * Thư mục dữ liệu của tropero, khi nó phải nằm ở một chỗ biết trước: plugin chạy trong daemon Paseo đọc `TROPERO_HOME` của daemon
+   * đó. Thư mục này bị xoá sạch lúc bộ kiểm bắt đầu.
+   */
+  home?: string;
 }
 
 export function createHarness(name: string, env: Record<string, string> = {}, setup: HarnessSetup = {}) {
@@ -106,7 +111,8 @@ export function createHarness(name: string, env: Record<string, string> = {}, se
       const base = path.join(repoRoot, ".tropero-test");
       mkdirSync(base, { recursive: true });
       const root = mkdtempSync(path.join(base, `${name}-`));
-      home = path.join(root, "home");
+      home = setup.home ?? path.join(root, "home");
+      if (setup.home) rmSync(home, { recursive: true, force: true });
       repoPath = path.join(root, "repo");
       mkdirSync(path.join(home, "agents"), { recursive: true });
       if (setup.config) writeFileSync(path.join(home, "config.json"), `${JSON.stringify(setup.config, null, 2)}\n`);
