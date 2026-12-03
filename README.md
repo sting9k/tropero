@@ -2,7 +2,7 @@
 
 Multi-tier orchestration (Agent → Lead → Manager → Chief) for coding agents, running as its own process next to the [Paseo](https://paseo.sh) daemon.
 
-The project is at an early stage. What works today: a Lead session can delegate tasks to agents on Claude Code and Pi, keep talking while they work, answer their questions, steer, redirect or stop them, and receive each result exactly once, across restarts of either tropero or Paseo. It can hand a finished agent's report to another agent, or bring the same agent back for a follow-up task. See [ROADMAP.md](ROADMAP.md) for the full plan.
+The project is at an early stage. What works today: a Lead session can delegate tasks to agents on Claude Code and Pi, keep talking while they work, answer their questions, steer, redirect or stop them, and receive each result exactly once, across restarts of either tropero or Paseo. It can hand a finished agent's report to another agent, or bring the same agent back for a follow-up task. A Manager for a project and a Chief above the Managers can watch over several Leads: they read tropero's records and write messages, and they do not take over anyone's agents. See [ROADMAP.md](ROADMAP.md) for the full plan.
 
 Supported agents: Claude Code and Pi.
 
@@ -29,7 +29,7 @@ The mode is the set of tools the session is created with, not an instruction it 
 
 Talk to the Lead in the Paseo app. Results, questions and notes from its agents come back to it as messages that start with `[tropero]`.
 
-Other commands, each described below: `status`, `stats` and `intent` show what a tree is doing, `call` and `stop` let you step in, `inbox` lists what is waiting for you, `answer` answers an agent's question yourself, `budget` shows or raises the token limit of a tree, `renew` gives a Lead a fresh session, `config` shows and changes settings, `room` shows the rooms. `definitions` lists the agents a Lead can delegate to, and `trust` lets a project add its own.
+Other commands, each described below: `status`, `stats` and `intent` show what a tree is doing, `call` and `stop` let you step in, `inbox` lists what is waiting for you, `answer` answers an agent's question yourself, `budget` shows or raises the token limit of a tree, `renew` gives a Lead a fresh session, `manager` and `chief` open supervising sessions, `close` retires a session, `audit` traces one piece of work through tropero's records, `config` shows and changes settings, `room` shows the rooms. `definitions` lists the agents a Lead can delegate to, and `trust` lets a project add its own.
 
 Every agent tropero starts runs unattended: it never asks for permission, it gets only the tool groups its definition allows, and on Claude Code it loads no MCP servers other than tropero's own.
 
@@ -120,11 +120,65 @@ A Lead that has worked for a long time carries a large context: it loses track o
 npm run tropero -- renew lead-1
 ```
 
-`lead-1` stays the same Lead, with the same agents, results and counters; only the session on the agent host is new. The new session starts from tropero's own records, not from the earlier session's memory: your messages word for word, the agents still working, and the references of the latest results. The earlier session is asked once for a handoff note (its plan, what you decided in conversation, what it found out), which is passed on marked as that session's own account. Agents that are working keep working, and their results arrive in the new session. On the agent host they are cut loose from the earlier session before it is stopped, so in the Paseo app they no longer appear under the Lead.
+`lead-1` stays the same Lead, with the same agents, results and counters; only the session on the agent host is new. The new session starts from tropero's own records, not from the earlier session's memory: your messages word for word, the agents still working, the references of the latest results, and its recent messages with other sessions. The earlier session is asked once for a handoff note (its plan, what you decided in conversation, what it found out), which is passed on marked as that session's own account. Agents that are working keep working, and their results arrive in the new session. On the agent host they are cut loose from the earlier session before it is stopped, so in the Paseo app they no longer appear under the Lead.
 
 `--mode orchestrate` or `--mode flexible` changes the Lead's mode at the same time. `--no-note` skips the note, for a session that is stuck; tropero also goes on without one when the earlier session does not answer within `limits.renewNoteWaitSeconds`.
 
 The same command is the way out when a Lead's session breaks. If the agent host cuts short a turn in which the Lead was reading a message from tropero (an API error, a host restart), tropero delivers that message again, once, and says so in its first line. A turn you stopped yourself is left alone. If the second reading is cut short too, or the Lead's session is gone from the host, tropero does not send that message a third time, and puts a `renew` entry in `tropero inbox` (`renew: failing` or `renew: gone`); its agents keep working and their results are kept for the fresh session.
+
+### Supervising sessions: Manager and Chief
+
+A Lead answers to you. When several Leads work at once, you can open sessions that watch over them:
+
+```bash
+npm run tropero -- manager --provider claude/claude-sonnet-5-5 --cwd /path/to/project
+npm run tropero -- chief --provider claude/claude-sonnet-5-5
+```
+
+- A Manager supervises the Leads of one project. A project is a Git repository with all of its worktrees, or a directory that is not in one. A project has at most one Manager.
+- The Chief supervises the Managers, and the Leads of projects that have no Manager. There is at most one Chief.
+
+Who supervises whom follows from which sessions are open, at every moment: open a Manager and the project's Leads come under it; close it and they come under the Chief, or under no one. `tropero status` groups the sessions by project and shows who each one answers to.
+
+A supervisor reads, and writes messages; it does not take over. It has no tools to change files or run commands (so it needs a provider whose built-in tools can be limited, as an `orchestrate` Lead does), and it cannot delegate, stop, steer or answer for a Lead's agents. What it has:
+
+- `list_staff`, `inspect_staff`, `read_staff_transcript` and `read_evidence` show the sessions it supervises from tropero's records: what you said to a Lead, word for word, what the Lead delegated, the results and what each one claims, and what is waiting. Nothing arrives in the session that is looked at.
+- `message_staff` writes to a session it supervises, and `message_supervisor` writes one level up.
+
+Your instructions still go to the session that carries them out. A supervisor that you ask for work tells you which Lead it fits. It does not pass the request down in its own words: tropero copies your words into every assignment of a Lead's tree (see `tropero intent`), and a supervisor's retelling would take their place. A supervisor has no way to reach you outside its own session: what it wants you to know, it says in its reply, and you read it when you next come to that session.
+
+A session gets its list of tools when it starts, and keeps that list. A Lead that was opened before it had a supervisor therefore has no `message_supervisor`: its supervisor can write to it, and it can answer only through you. `tropero manager` and `tropero chief` name those sessions when they open, with the `tropero renew` command that gives each one a fresh session with the tool; `list_staff` marks them for the supervisor.
+
+`tropero close manager-1` retires a Lead, a Manager or the Chief: its session is stopped, the sessions it supervised are shown with whom they answer to now, and whatever had not reached it is listed. A Lead can be closed only when none of its agents is working. `tropero renew` gives any of them a fresh session, as described above for a Lead.
+
+### Messages between sessions
+
+A message from one of your sessions to another is delivered inside the next `[tropero]` message its reader gets, marked with who wrote it and what that session is to the reader: its supervisor, a session it supervises, or a peer. When that changed after the message was written, the message says both. The reader is told what such a message is: another session's account and request, not you speaking and not an order. It may change how the reader does what you asked, and in which order; it does not add work or lift a limit you set. Where it disagrees with what you said, your words count.
+
+- Messages are kept short and few: `limits.mailMaxChars` characters (4,000), at most `limits.mailMaxWaiting` (5) unread from one session to another, at most `limits.mailPerHour` (20) from one session, and never the same text twice while the first is unread. A refused message says which limit it met.
+- A message for a session that cannot read it now is kept, and delivered once to the session that `tropero renew` puts in its place. The fresh session is also shown the latest messages that were exchanged before it started.
+- tropero stops sending a `[tropero]` message to a Lead, a Manager or the Chief after `limits.deliveryMaxAttempts` (5) deliveries that no turn read. The message is kept, with everything it carries, and `tropero inbox` gets a `renew: undeliverable` entry: if the session takes a turn after all, the message counts as read and is not sent again; otherwise the fresh session gets it after `tropero renew`. An agent that cannot be reached that many times ends its task as failed, with the cause `undeliverable`.
+- With `peers.enabled` on (`tropero config set peers.enabled true`, then restart the daemon), a Lead can also write to other Leads, and a Manager to other Managers. It is off by default: when on, each of them carries two more tools on every turn.
+
+### What tropero keeps, and for how long
+
+| What | Kept |
+| --- | --- |
+| The record of a task: who gave it to whom, its title, acceptance criteria, constraints and write lane, its status, what was claimed for each criterion, tokens and times | for good |
+| The text of finished work: the task as written, the report, questions, notes and answers; messages between sessions that have been read; earlier records of your words | `retention.days` (90; `0` keeps it for good) |
+| The text of `[tropero]` messages as they were sent | 7 days |
+
+Text is never dropped while something still needs it: an open task, a result that has not been delivered, a result that newer work attached or handed up, an unread message, the latest record of what you said to an open session. Reading something whose text is gone says so, with the day it expired, and still shows what is kept.
+
+`tropero audit` traces one piece of work through those records, without asking any agent:
+
+```bash
+npm run tropero -- audit result:scout-3#12     # from your words down to that result
+npm run tropero -- audit builder-2             # the latest task of an agent, and its earlier ones
+npm run tropero -- audit lead-1                # a session: its host sessions, your words, the tasks it gave, its messages
+```
+
+For a result it prints, level by level: your words that tropero passed down with the task, the messages its giver had read from other sessions before giving it, the task each owner wrote for its agent with the criteria, constraints and attachments, what was sent or asked during the task, the result with its claims, and whether it reached its owner. Your words go with every task, so they do not show who asked for one; tropero does not know whether a message led to a task, and says so. `--json` gives the same as data.
 
 ### Passing results on
 
@@ -159,7 +213,11 @@ The same check covers `thinking` in an agent definition file: a level its model 
 | Lead | `resume_agent` | Bring a finished agent back in its old session for a follow-up task. |
 | Lead | `stop_agent` | Stop an agent and every agent below it, children first. No result is delivered. |
 | Lead | `inspect_agent`, `read_agent_transcript` | Look at what an agent is doing or did, also after it finished. |
-| Lead, Agent | `read_evidence` | Read the report behind a result reference, a page at a time. |
+| Lead, Agent, Manager, Chief | `read_evidence` | Read the report behind a result reference, a page at a time. A supervisor reads the references of the sessions it supervises. |
+| Lead, Manager | `message_supervisor` | Write to the session that supervises it. Offered only while there is one. |
+| Manager, Chief | `message_staff` | Write to a session it supervises. |
+| Manager, Chief | `list_staff`, `inspect_staff`, `read_staff_transcript` | Look at the sessions it supervises, from tropero's records and the session's own conversation. Nothing arrives in the session looked at. |
+| Lead, Manager | `list_peers`, `message_peer` | With `peers.enabled` on: list and write to the other open sessions of the same role. |
 | Agent | `report_result` | File its final report, with the ticket of its assignment. The only way to finish a task. |
 | Agent | `await_owner` | Ask its owner one question. The call returns at once and the agent ends its turn; the answer arrives as a new message, however long it takes. |
 | Agent | `notify_owner` | Send its owner a one-way note while it keeps working. |
@@ -234,7 +292,7 @@ The daemon stops itself, to be restarted clean, when it loses its lock on the le
 | `@tropero/runtime` | Outbox, session tracking, reconciliation between the ledger and a host. |
 | `@tropero/host-paseo` | `HostAdapter` for Paseo over the public `@getpaseo/client` SDK. |
 | `@tropero/definitions` | Agent definition files, their layering, project trust, translation to launch options. |
-| `@tropero/orchestrator` | Delegation rules, questions and control of agents, the report gate, result references, exactly-once delivery. |
+| `@tropero/orchestrator` | Delegation rules, questions and control of agents, the report gate, result references, exactly-once delivery, supervising sessions and their messages, retention, audit. |
 | `@tropero/rooms` | The per-agent configuration directories that tropero's agents run in. |
 | `@tropero/mcp` | The MCP endpoint that gives each agent its own tools, identified by a per-agent token. |
 | `@tropero/cli` | The `tropero` command line and the daemon. |

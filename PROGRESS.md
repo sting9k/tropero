@@ -8,11 +8,10 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 
 ## Đang đứng ở đâu
 
-- **Đang làm:** G8. G7 đã đóng: khối trạng thái kèm số đo nằm ở mục G7 của ROADMAP.
-- **Bước kế tiếp:** G8 hạng mục 10, phần đóng. Đã xong và đã commit (chưa push): chín hạng mục đầu, trần bề mặt tool của các ghế (`surface.test.ts`), ca chạy dài giả lập của G8 (`long-run.test.ts`, ca thứ hai), bộ kiểm thật `packages/cli/contract/seats.contract.ts`. Còn lại, theo thứ tự: (a) cho bộ `seats` xanh trên Paseo thật; (b) xét từng phát hiện của hai lượt review độc lập (logic: Fable; câu chữ: Opus), mỗi lỗi nhận có ca kiểm đỏ trên mã cũ; (c) chạy lại toàn bộ bộ kiểm thật; (d) đo sổ cái bằng `scratchpad/g8/measure-ledgers.mjs` trên sổ cái của các bộ kiểm thật; (e) README (bản nháp ở `scratchpad/g8/readme-draft.md`), khối trạng thái G8 kèm số đo, mục 8 và 9 của ROADMAP, "Chờ chủ xem"; (f) commit, push. Hai agent phụ đang nghiên cứu G9 (`research/g9-integration.md`, `research/g9-paseo-and-code.md`).
-- **Phát hiện đang xử lý (đo trên Paseo thật):** Claude Code hỏi lại danh sách tool ở mỗi lượt, nên một phiên Claude mở trước cấp trên vẫn thấy `message_supervisor` ngay; Pi thì chưa đo xong. Ghế giám sát không mở được trên Pi (tool gốc không giới hạn được). Câu "can write back after: tropero renew" của `tropero manager` và vế "(or to the user, if you do not have that tool)" phải chỉnh theo kết quả đo.
-- **G6 và G7 đã đóng**: khối trạng thái kèm số đo nằm ở mục tương ứng của ROADMAP.
-- **Daemon Paseo thử** (`.g0/home`, cổng 6790): bật khi chạy các bộ kiểm thật (`scratchpad/real/run.sh` trong phiên làm việc, hoặc lệnh ở mục 5 của ROADMAP); tắt khi không dùng.
+- **Đang làm:** G9. G8 đã đóng: khối trạng thái kèm số đo nằm ở mục G8 của ROADMAP.
+- **Bước kế tiếp:** G9 hạng mục 10 (Best of N, D79): chốt thiết kế thành D91 trong ROADMAP trước, rồi viết mã trên `isolation.ts` và phần chạy cổng của `submissions.ts`. Sau đó hạng mục 11 (prompt và review câu chữ), 12 (`tropero status`, README), 13 (đo), rồi phần đóng: chạy dài giả lập, bộ kiểm Paseo thật của G9, review logic độc lập, khối trạng thái, push. Chín hạng mục đầu của G9 đã commit; chưa có ca nào của G9 chạy trên Paseo thật ngoài ba phép đo S1–S3.
+- **G6, G7 và G8 đã đóng**: khối trạng thái kèm số đo nằm ở mục tương ứng của ROADMAP.
+- **Daemon Paseo thử** (`.g0/home`, cổng 6790): bật khi chạy các bộ kiểm thật (`scratchpad/real/run-at2.sh` trong phiên làm việc, hoặc lệnh ở mục 5 của ROADMAP); tắt khi không dùng. Mỗi lần chỉ chạy một bộ.
 - **Chạy bộ kiểm thật trên đúng một commit**: dùng một `git worktree` riêng trỏ vào commit đó, để cây làm việc chính vẫn sửa được trong lúc bộ kiểm chạy.
 
 ## Bảng tổng
@@ -22,8 +21,8 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 | G5 | Bằng chứng và tiếp tục | Xong | 184 ca host giả, 40 ca Paseo thật (chạy lại sau khi sửa lỗi review). Review độc lập: 10 lỗi đã sửa, phần còn lại ghi ở mục 8 của ROADMAP |
 | G6 | Uỷ quyền lồng nhau và sức khoẻ | Xong | 235 ca host giả, 49 ca Paseo thật (chạy lại sau khi sửa lỗi review). Thiết kế: D22–D29, D42, D43. Hai lượt review độc lập: 17 phát hiện về logic, 25 về câu chữ |
 | G7 | Chế độ Lead và giao diện người dùng | Xong | 300 ca host giả, 68 ca Paseo thật (chạy lại toàn bộ sau lần sửa cuối). Thiết kế: D30–D41, D44–D55. Hai lượt review độc lập: 9 phát hiện về logic (sửa 8), 23 về câu chữ (nhận 20). `orchestrator.ts` được tách thành lớp chính và chín module |
-| G8 | Sổ đăng ký, giám sát, peer cục bộ | Đang làm | Nghiên cứu xong (`research/g8-*.md`). Thiết kế: D56–D65, mục G8 của ROADMAP đã viết lại |
-| G9 | Manager | Chờ | |
+| G8 | Sổ đăng ký, giám sát, peer cục bộ | Xong | 417 ca host giả tại điểm mã G8, 72 ca Paseo thật (cả tám bộ chạy lại trên một commit sau lần sửa cuối). Thiết kế: D56–D68. Hai lượt review độc lập: 7 phát hiện về logic (xử lý cả 7), 26 về câu chữ (nhận 26, một cái một phần) |
+| G9 | Manager | Đang làm | Chín trong mười ba hạng mục đã commit (host giả). Thiết kế: D69–D90 |
 | G10 | Chief | Chờ | |
 | G11 | Liên máy và trigger từ ngoài | Chờ | |
 | G12 | Plugin mỏng và chuẩn bị 1.0 | Chờ | Không phát hành: chỉ chuẩn bị, chủ bấm |
@@ -130,25 +129,45 @@ Số hạng mục khớp với mục G8 của ROADMAP.
 | 6 | Peer: `list_peers`, `message_peer`, khoá `peers.enabled` tắt mặc định (D61) | Xong (dùng chung `Supervision.send` và hàng rào của thư dọc; đổi khoá cần khởi động lại daemon) |
 | 7 | Hết hạn lưu: `retention.days`, `expired_at`, lời nói rõ khi đọc thứ đã hết hạn (D64) | Xong (sổ cái bản 14; `Ledger.expire` chạy cùng nhịp dọn hằng giờ, mỗi lượt nhiều nhất 500 mục mỗi loại; D64 được sửa trước khi viết mã: tên trong mã là *expired*, bằng chứng sống lâu bằng thứ dẫn chiếu tới nó, bản ghi lời cũ của ghế còn mở cũng hết hạn; `describeAge` in ngày khi từ 48 giờ) |
 | 8 | `tropero audit` (D65) | Xong (`audit.ts`: `Audit.of` dựng chuỗi, `renderAudit` in cho người, `--json` cho máy; sổ cái bản 15 thêm `past_holders`; `inspect_staff` đọc lời giao qua `Audit.task`; `audit.test.ts`) |
-| 9 | Prompt của Manager và Chief (dạng chỉ giám sát), đoạn về thư trong prompt của Lead, mô tả tool mới | Chờ kiểm (commit 75c4f46: `supervisorPrompt` có thêm "việc người nhờ thì người tự giao cho phiên làm việc đó" và "không nhìn theo vòng lặp"; prompt của Lead không đổi vì lời dặn về thư đã nằm trong tin mang thư; còn lượt review câu chữ) |
-| 10 | Đo: bề mặt tool bốn vai; client có nạp lại danh sách tool không; đợt đo theo kịch bản trên Paseo thật | Đang làm (bề mặt tool: Lead có cấp trên 2 913, Manager 1 104, Chief 889 token, trần 3 050 / 1 250 / 1 000; peer bật thêm nhiều nhất 350) |
-| – | Chạy dài giả lập, Paseo thật, review độc lập (logic và câu chữ), khối trạng thái, commit, push | Đang làm (chạy dài: xong, 30 vòng, 12 hạt giống đều xanh; Paseo thật và review: đang chạy) |
+| 9 | Prompt của Manager và Chief (dạng chỉ giám sát), đoạn về thư trong prompt của Lead, mô tả tool mới | Xong (commit 75c4f46: `supervisorPrompt` có thêm "việc người nhờ thì người tự giao cho phiên làm việc đó" và "không nhìn theo vòng lặp"; prompt của Lead không đổi vì lời dặn về thư đã nằm trong tin mang thư; lượt review câu chữ: 26 phát hiện, bản quyết định từng cái nằm trong commit 54d8336) |
+| 10 | Đo: bề mặt tool bốn vai; client có nạp lại danh sách tool không; đợt đo theo kịch bản trên Paseo thật | Xong (bề mặt tool: Lead có cấp trên 2 913, Manager 1 104, Chief 889 token, trần 3 050 / 1 250 / 1 000; peer bật thêm nhiều nhất 350; client không nạp lại danh sách tool, thành D66; số đo sổ cái ở khối trạng thái G8) |
+| – | Chạy dài giả lập, Paseo thật, review độc lập (logic và câu chữ), khối trạng thái, commit, push | Xong (chạy dài: 30 vòng, 12 hạt giống; Paseo thật: 72 ca trên `6833321`; hai lượt review đã xét từng phát hiện) |
+
+Rà khi đóng G8:
+
+- **Nợ đã trả** (mục 8 của ROADMAP): sức khoẻ phiên gốc và luật giữ thư cho mọi ghế; sổ cái có trần về phần thân (D64).
+- **Nợ chuyển đi**: agent archive đã lâu có tiếp tục được không → G12 (lượt chạy thử thật); bộ kiểm hành vi cho prompt → G12; kênh mang lời của ghế giám sát tới người → G10; peer và Chief giám sát Manager chưa có ca trên Paseo thật → G10 (Chief) và khi có người bật peer.
+- **Lỗi chấp nhận mới** (mục 9): B22 (người gửi không được báo khi thư chưa đọc mà ghế nhận bị đóng). B21 vẫn mở, đo lại ở G9 hạng mục 11.
+- **Bài học mang sang G9:**
+  1. Một phép đo trên agent thật phải có mã riêng cho **từng nhánh** của câu trả lời (`WROTE-IT` / `NO-SUCH-TOOL`), không khớp một chữ có thể nằm trong cả hai. Lần đo "client có nạp lại danh sách tool không" đầu tiên ra kết luận ngược vì thế.
+  2. Sửa lớp tiếp hợp thì chạy lại **cả** bộ hợp đồng host trên Paseo thật ngay, không chờ cuối giai đoạn: bản sửa cho agent con ở thư mục khác đã âm thầm đổi workspace của mọi agent con, và chỉ ca "dừng cha thì con dừng" trên Paseo thật thấy.
+  3. Chạy lại toàn bộ bộ kiểm thật trên **một** commit trước khi viết khối trạng thái; kết quả ghép từ nhiều commit không chứng minh được gì cho commit cuối.
+  4. `deps.wake()` chỉ xin một vòng bơm thường; tin dành cho một phiên cụ thể cần `touch(id)`. Hai lỗi "tin không đi cho tới vòng quét sau" ở G8 và G9 đều do nhầm hai thứ này.
+  5. Đường dẫn qua symlink (`/tmp` → `/private/tmp` trên macOS) phải được chuẩn hoá trước khi so: "cùng một dự án" và "cùng một worktree" đều là phép so đường dẫn.
+  6. Trên Paseo, mỗi phiên gốc tạo bằng `cwd` có workspace riêng, và dừng một phiên chỉ dừng các con trong workspace của nó. Thứ gì dựa vào "dừng dây chuyền" phải biết con nằm ở workspace nào.
+  7. Bản sao một sổ cái SQLite đang ở chế độ WAL phải chép cả file `-wal`: phép đo sổ cái đầu tiên đếm thiếu gần nửa số nhiệm vụ vì chỉ chép file chính. |
 
 ## G9. Manager
 
-| Việc | Trạng thái |
-| --- | --- |
-| Nghiên cứu: hàng đợi merge, cổng chất lượng, best of N, đo làn bằng Git | Chờ |
-| Lease một Manager mỗi repo; `ProjectAssignment` | Chờ |
-| `delegate_work`, Managed Lead, báo cáo tự động theo phần chênh | Chờ |
-| `stop_lead`, `resume_work`; khôi phục Manager | Chờ |
-| Worktree theo agent (`isolation`), đo làn bằng `git diff` | Chờ |
-| Cổng chất lượng do tropero tự chạy (`gates`) | Chờ |
-| `integrate_branch` là hàng đợi merge | Chờ |
-| Best of N | Chờ |
-| `remove_worktree` qua người duyệt | Chờ |
-| Bằng chứng bắt buộc truyền xuống cả cây; trần chi phí theo phân công | Chờ |
-| Chạy dài giả lập, Paseo thật, review, khối trạng thái, commit, push | Chờ |
+Số hạng mục khớp với mục G9 của ROADMAP (viết lại sau nghiên cứu; quyết định D69–D87).
+
+| # | Việc | Trạng thái |
+| --- | --- | --- |
+| – | Nghiên cứu (`research/g9-paseo-and-code.md`, `research/g9-integration.md`) và quyết định D69–D82; viết lại mục G9 của ROADMAP trước khi viết mã | Xong |
+| 1 | Gói `@tropero/git` (D81) | Xong (host giả; Git thật trong thư mục tạm) |
+| 2 | Chạy cổng: `@tropero/project` (D74) | Xong |
+| 3 | Tin cậy theo dự án (D80) | Xong |
+| 4 | Phân công: sổ cái bản 17, `delegate_work`, `stop_lead`, `end_work`, gỡ worktree có phép chứng minh (D69, D70, D72, D82–D86) | Xong (`work.ts`, `work.test.ts`) |
+| 5 | Hàng chờ duyệt: `tropero approve`, `tropero deny`, mục `approval` trong inbox (D73) | Xong |
+| 6 | Nộp và tích hợp: `submit_work`, hàng đợi theo dự án, cổng, `integrate_branch`, phép chứng minh tổ tiên (D75, D87) | Xong trên host giả (commit ad514ea; `submissions.ts`, `submissions.test.ts` 20 ca, đã kiểm bằng đột biến) |
+| 7 | Báo cáo lên Manager (D76, D88): sự kiện `idle`, `budget`, `unwell`; khối dữ kiện "từ báo cáo trước" theo con trỏ của phân công; `list_staff` / `inspect_staff` cho thấy phân công, nhánh, lần nộp và cổng; `tropero audit` đi qua phân công | Xong trên host giả (commit 096994e; `reports.ts`, `reports.test.ts` 6 ca, mười đột biến đều bị bắt; `limits.idleReportSeconds` mặc định 900) |
+| 8 | Manager đổi người và Manager đóng. Kèm hai ca còn nợ của điều kiện hoàn thành về báo cáo: tin mang báo cáo hỏng thì báo cáo đi lại và khối dữ kiện vẫn tính từ con trỏ cũ; Manager đổi người giữa chừng thì phân công, lần nộp đang chờ và con trỏ đều còn | Xong trên host giả (commit 03c1253, D89; hai ca trong `reports.test.ts`, một đoạn trong `daemon.test.ts`, chín đột biến đều bị bắt). Con trỏ báo cáo là của ghế đã đọc: Manager mới được kể từ lúc giao việc |
+| 9 | Worktree cho agent và đo làn (D78, D90) | Xong trên host giả (`isolation.ts`, `isolation.test.ts` 7 ca, mười lăm đột biến: mười ba bị bắt, hai chỉ ra mã thừa và mã đó đã bỏ; sổ cái bản 18 thêm `results.work`). Ca Paseo thật cho agent cách ly nằm trong bộ kiểm thật của G9 |
+| 10 | Best of N (D79) | Chờ |
+| 11 | Prompt của Manager, đoạn về phân công trong lời mở của Managed Lead, mô tả năm tool mới; review câu chữ độc lập. Kèm: thử câu dặn Lead thụ động khoá theo "phiên có ticket `report_result` thì bỏ qua" và đo lại B21 trên ca thang câu hỏi có chép lời. Mô tả `list_staff` và `inspect_staff` nói thêm rằng chúng cho thấy phân công và lần nộp (D88) | Chờ |
+| 12 | `tropero status` cho thấy phân công, nhánh, hàng đợi; README (bảng gói thêm `@tropero/git`, `@tropero/project`; `approve` / `deny`; nộp và tích hợp) | Chờ |
+| 13 | Đo: bề mặt tool của Manager và Managed Lead so với trần; trên Paseo thật: `base_moved` khi hai Lead song song, thời gian chạy cổng, hai số của D79; ba phép đo S1–S3 của mục G9 | Chờ |
+| – | Chạy dài giả lập, bộ kiểm Paseo thật (ca "một Manager thật, hai Lead thật, một cổng thật, một nhánh được tích hợp"), review độc lập (logic: Fable; câu chữ), khối trạng thái, commit, push | Chờ |
 
 ## G10. Chief
 
@@ -244,6 +263,22 @@ Các quyết định tôi đã tự chọn mà chủ có thể muốn đảo. Vi
 | 49 | **D60**: cấp trên chỉ đọc và nhắn được **cấp dưới trực tiếp**; transcript trả về không kèm đầu ra của tool | "Mỗi agent chỉ nghe chủ của nó" (D19); đầu ra tool là bề mặt tiêm lệnh lớn nhất | Mở rộng sau khi có số đo cho thấy cấp trên hay phải đi vòng |
 | 50 | "Đợt dùng thật" giữa G8 và G9 mà phần nghiên cứu khuyên được thay bằng một đợt đo theo kịch bản trên Paseo thật, vì chủ vắng mặt | Không dừng được để chờ người dùng thử | Chủ nên tự dùng Lead vài ngày và đọc `tropero stats`, `tropero audit` trước khi tin vào tầng Manager |
 | 51 | Bộ kiểm `control` trên Paseo thật: ba ca từng đếm "từ khoá xuất hiện trong mọi tin gửi Lead"; nay đếm đúng khối câu hỏi và khối kết quả | Tin "người dùng đã giao việc thay bạn" chép cả lời giao nên từ khoá bị đếm thừa; không phải lỗi của tropero | – |
+| 52 | **D64**: hết hạn lưu gọi là *expired* trong mã và trong lời gửi agent; bằng chứng sống lâu bằng thứ còn dẫn chiếu tới nó; bản ghi lời cũ của một ghế còn mở cũng hết hạn (bản mới nhất thì không) | Một tên cho một việc; bằng chứng mà kết quả mới hơn còn trỏ tới thì chưa "cũ"; bản ghi lời bị thay thế không còn ai đọc | Đổi tên là sửa chuỗi; giữ mọi bản ghi lời của ghế mở: bỏ nhánh đó trong `Ledger.expire` |
+| 53 | **D65**: `tropero audit` hỏi daemon đang chạy, không tự đọc file sổ cái; sổ cái bản 15 thêm `past_holders` để chuỗi kiểm toán còn tên các phiên host cũ của một ghế | Một nơi đọc sổ cái, một bộ mã dựng chuỗi; ghế đổi người thì dấu vết của người cũ không được mất | Cho CLI mở sổ cái ở chế độ chỉ đọc khi daemon tắt |
+| 54 | Prompt của ghế giám sát dặn: việc người nhờ thì người tự nói với phiên sẽ làm việc đó; ghế giám sát chỉ ra Lead phù hợp chứ không kể lại yêu cầu bằng lời của mình. Prompt của Lead **không đổi** ở G8 | Nguyên tắc 1: mỗi lần kể lại là một lần lệch; tropero chép nguyên văn lời người, còn lời kể của một tầng giữa thì không ai kiểm được. Đo trên Paseo thật: Manager làm đúng như thế | Từ G9 Manager có `delegate_work`, lời người vẫn đi nguyên văn; muốn Manager chuyển lời ở G8 thì sửa `supervisorPrompt` |
+| 55 | Trần bề mặt tool của ghế: Lead có cấp trên 3 050, Manager 1 250, Chief 1 000 token (ước lượng); peer bật thêm nhiều nhất 350 | Mỗi token mô tả tool tốn ở mọi lượt của mọi phiên | Đổi số trong `surface.test.ts` |
+| 56 | `inspect_staff` có tham số `agent` để đọc nguyên văn một lời giao của cấp dưới cho agent của nó | Cấp trên kiểm được "Lead giao đúng ý người chưa" mà không phải đọc cả transcript | Bỏ tham số; cấp trên dùng `read_staff_transcript` |
+| 57 | **D66**: sổ cái ghi danh sách tool mà cổng MCP đã trả cho từng token; mọi câu "phiên này viết lên được chưa" đọc từ đó | Đo trên Paseo thật: không client nào hỏi lại danh sách tool giữa các lượt; đoán thì sai ở ca Chief mở trước Manager | Không nên đảo; muốn Lead cũ có tool mới thì `tropero renew` nó |
+| 58 | **D67** (sửa D62): tin gửi một **ghế** chạm trần gửi lại thì nằm yên chứ không hỏng; trần đếm lại khi ghế sống lại hoặc đổi người. `failed` chỉ còn cho tin gửi agent | Đánh hỏng rồi nhả các mục ra làm cùng một kết quả đi hai lần khi phiên đọc muộn | Trở lại D62: bỏ nhánh `parked` trong hộp thư đi |
+| 59 | Ghế giám sát **không có kênh nào tới người** ngoài chính phiên của nó: không mục `tropero inbox`, không lệnh báo. Prompt nói thật rằng người chỉ đọc khi ghé | Kênh đó thuộc luồng duyệt chung của G10 (Chief là đỉnh thang); làm sớm là làm hai lần | Làm sớm ở G9 nếu chủ dùng Manager mà không có Chief |
+| 60 | **B22** (chấp nhận): người gửi không được báo khi thư chưa đọc mà ghế nhận bị `tropero close`; lệnh `close` in nguyên văn các thư đó cho người | Người vừa tự đóng ghế và đã thấy thư | Thêm một loại tin "thư của bạn không tới ai" |
+| 61 | **B21**: lời giao nay có câu nói rõ thứ người bảo Lead tự làm không phải là lệnh cho agent; ca thang câu hỏi và ca nén context của bộ kiểm thật chạy với `intentMaxChars: 0` | Ba trong sáu lượt của ca thang câu hỏi đỏ vì agent Haiku làm theo lời dặn dành cho Lead thụ động; phép đo của hai ca đó không phải về D24 | Bật lại `intentMaxChars` cho hai ca đó sau khi G9 đo lại B21 |
+| 62 | Ghế giám sát (Manager, Chief) bị từ chối trên Pi | Pi qua Paseo không giới hạn được tool gốc, nên ghế "chỉ nhìn và nhắn" sẽ có đủ `edit` và `bash` | Cho mở kèm cảnh báo: bỏ phép kiểm provider trong `seatSetup` |
+| 63 | **D87** (G9): không có tool nới làn của một phân công; `setup` chạy trước mỗi lượt cổng; cổng dừng ở cổng bắt buộc đầu tiên trượt; worktree còn thay đổi chưa commit thì `submit_work` bị từ chối; commit merge mang danh tính riêng của tropero; mục chờ duyệt được kiểm lại lúc người quyết, không trước; `tropero call … integrate_branch` do người gõ được tính là người đã duyệt | Từng điểm ghi ở D87 trong ROADMAP | Từng điểm một, theo D87 |
+| 64 | **D88** (G9): báo cáo `idle` sau `limits.idleReportSeconds` (900) không có bước mới, đồng hồ nằm trong bộ nhớ; kết quả `large` không tự mở báo cáo; mỗi lô chỉ có một khối dữ kiện cho mỗi phân công; việc đã tích hợp hết thì không báo `idle` | Manager chỉ bị đánh thức khi có thứ cần nó quyết | `limits.idleReportSeconds`; 0 là tắt |
+| 65 | **D89** (G9): Manager mới nhận **một** tin liệt kê việc còn dở của dự án; báo cáo người trước đã đọc không gửi lại; con trỏ báo cáo là của từng ghế đã đọc, nên Manager mới được kể mọi thứ từ lúc giao việc | Người mới không có context của người cũ; gửi lại nguyên các báo cáo cũ thì tốn mà khối dữ kiện đã phủ | Gửi lại các báo cáo cũ: bỏ điều kiện người nhận trong `reportCursor` |
+| 66 | **D90** (G9): agent có worktree riêng tự chạy lệnh `setup` của dự án khi cần (tropero chỉ nói lệnh đó trong lời giao); `report_result` với `completed` hoặc `partial` bị từ chối khi worktree còn thứ chưa commit; nhánh được đo lúc giao kết quả; worktree của agent còn nhánh chưa ghép thì ở lại chừng nào chủ còn mở; worktree còn file dở sau khi agent chết thành một mục `tropero inbox` | Chủ chỉ nhận được thứ nằm trên nhánh, nên thứ ngoài nhánh phải được agent xử trước khi báo xong; gỡ là việc không đảo được nên đi đúng đường D72 | Bỏ cổng: xoá lời gọi `requireOnBranch` trong `report_result`; cho tropero chạy `setup`: gọi `runGate` trong `Isolation.create` |
+| 67 | Lớp tiếp hợp Paseo gọi thêm một lần `getSession(parent)` mỗi khi tạo agent con, để biết con có ở cùng thư mục với cha không | Con cùng thư mục phải vào workspace của cha (dừng cha thì con dừng); con ở thư mục khác cần workspace của thư mục đó | Truyền `cwd` của cha từ lớp điều phối xuống để bỏ lời gọi |
 
 ## Nhật ký mốc
 
@@ -257,3 +292,5 @@ Các quyết định tôi đã tự chọn mà chủ có thể muốn đảo. Vi
 | 2026-12-03 | G6 đóng: hai lượt review độc lập (logic 17 phát hiện, câu chữ 25), D42 và D43, sổ cái bản 8; 235 ca host giả, 49 ca Paseo thật chạy lại sau khi sửa. G7 đã có thiết kế D30–D41 và hạng mục 1 |
 | 2026-12-03 | G7 đóng: hai lượt review độc lập (logic 9 phát hiện, câu chữ 23), D54 và D55, `orchestrator.ts` tách thành mười file; 300 ca host giả, 68 ca Paseo thật chạy lại sau khi sửa |
 | 2026-12-03 | G8 có thiết kế: hai bản nghiên cứu (`research/g8-coordination.md`, `research/g8-paseo-and-code.md`), D56–D65, mục G8 của ROADMAP viết lại |
+| 2026-12-03 | G8 đóng: ghế Manager và Chief, thư giữa các tầng, tool giám sát, peer (tắt), hết hạn lưu, `tropero audit`; hai lượt review độc lập (logic 7, câu chữ 26), D66–D68; sổ cái bản 16; 417 ca host giả, 72 ca Paseo thật trên một commit |
+| 2026-12-03 | G9, chín hạng mục đầu: gói `git` và `project`, tin cậy theo dự án, phân công trong worktree, hàng chờ duyệt, nộp và tích hợp qua cổng, báo cáo lên Manager, Manager đổi người, worktree cho agent; D69–D90; sổ cái bản 18; 457 ca host giả |
