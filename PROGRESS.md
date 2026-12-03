@@ -8,10 +8,10 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 
 ## Đang đứng ở đâu
 
-- **Đang làm:** G10. G9 đã đóng: khối trạng thái kèm số đo nằm ở mục G9 của ROADMAP.
-- **Bước kế tiếp:** đóng G10: xét từng phát hiện của hai bản review logic độc lập (Fable `high`; một bản về dừng, trần ngày, thư và workspace, một bản về lời xin duyệt, `prepare_repository`, `ask_user`, `start_coordinator`), sửa, rồi chạy lại cả mười bộ thật trên một commit, viết khối trạng thái. Hạng mục 1 tới 13 và ca chạy dài giả lập (`chief-long-run.test.ts`) đã xong.
-- **Nghiên cứu G11 đã có** (hai agent phụ, Opus `xhigh`): `research/g11-paseo-and-code.md` và `research/g11-delivery-and-triggers.md`. Chưa kiểm lại: đọc và kiểm các điểm quan trọng trước khi chốt thiết kế G11. Ba điều chúng nói sẽ đổi kế hoạch: connected hosts chỉ một chặng và một chiều, và phiên mở trên máy kia trỏ MCP về `127.0.0.1` của chính nó; webhook của Paseo chỉ có qua Hub; nhãn nguồn mua được rất ít trước tiêm lệnh, cổng tất định theo tác giả mới là biện pháp đo được.
-- **G6, G7, G8 và G9 đã đóng**: khối trạng thái kèm số đo nằm ở mục tương ứng của ROADMAP.
+- **Đang làm:** G11. G10 đã đóng: khối trạng thái kèm số đo nằm ở mục G10 của ROADMAP.
+- **G11 đang ở đâu:** mã của cả hai phần (thư liên máy D111–D113, trigger D114–D116) đã viết và có kiểm thử trên host giả, **chưa commit**. Ba agent review đang đọc (logic thư: Fable `high`; logic trigger: Fable `high`; câu chữ: Opus `xhigh`).
+- **Bước kế tiếp:** (1) chạy `npm run check` đầy đủ trên cây G11 (không chạy khi một bộ kiểm thật đang chạy), commit theo đường dẫn nêu rõ, push; (2) xét từng phát hiện của ba bản review, sửa kèm ca kiểm đỏ trên mã cũ; (3) viết bộ kiểm trên hai daemon thật (`.g0/home` cổng 6790 và `.g0/home-b` cổng 6791, B đã đăng ký trên A với nhãn `B`): hai tropero, hai Lead thật nhắn và trả lời, dừng daemon B giữa chừng; một `POST` có chữ ký mở một Manager thật; (4) khối trạng thái G11, rà nợ, mục "Chờ chủ xem" từ số 109; (5) G12.
+- **G6, G7, G8, G9 và G10 đã đóng**: khối trạng thái kèm số đo nằm ở mục tương ứng của ROADMAP.
 - **Daemon Paseo thử** (`.g0/home`, cổng 6790): bật khi chạy các bộ kiểm thật (`scratchpad/real/run-at2.sh` trong phiên làm việc, hoặc lệnh ở mục 5 của ROADMAP); tắt khi không dùng. Mỗi lần chỉ chạy một bộ.
 - **Chạy bộ kiểm thật trên đúng một commit**: dùng một `git worktree` riêng trỏ vào commit đó, để cây làm việc chính vẫn sửa được trong lúc bộ kiểm chạy.
 
@@ -24,8 +24,8 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 | G7 | Chế độ Lead và giao diện người dùng | Xong | 300 ca host giả, 68 ca Paseo thật (chạy lại toàn bộ sau lần sửa cuối). Thiết kế: D30–D41, D44–D55. Hai lượt review độc lập: 9 phát hiện về logic (sửa 8), 23 về câu chữ (nhận 20). `orchestrator.ts` được tách thành lớp chính và chín module |
 | G8 | Sổ đăng ký, giám sát, peer cục bộ | Xong | 417 ca host giả tại điểm mã G8, 72 ca Paseo thật (cả tám bộ chạy lại trên một commit sau lần sửa cuối). Thiết kế: D56–D68. Hai lượt review độc lập: 7 phát hiện về logic (xử lý cả 7), 26 về câu chữ (nhận 26, một cái một phần) |
 | G9 | Manager | Xong | 481 ca host giả, 75 ca Paseo thật (chín bộ trên `04b18c6`: 74 xanh; ca còn lại đỏ vì chính ca kiểm, sửa ở `b5243d4` và `6222242`, bộ `seats` xanh lại trên `6222242`). Thiết kế: D69–D97. Hai lượt review độc lập: 12 phát hiện về logic (sửa 10, một thành D94, hai chấp nhận có ghi), 25 về câu chữ (nhận 25) |
-| G10 | Chief | Đang làm | Hạng mục 1 tới 12 và ca chạy dài xong trên host giả (603 ca). Còn: hạng mục 13 trên Paseo thật, review logic, khối trạng thái |
-| G11 | Liên máy và trigger từ ngoài | Chờ | |
+| G10 | Chief | Xong | 647 ca host giả, 83 ca Paseo thật (mười bộ trên mã của `8f20889`; `tree` chạy lại vì model lỡ tay, `chief` chạy lại trên `45ecd58` sau khi sửa chính ca kiểm). Thiết kế: D98–D110. Bốn lượt review độc lập: câu chữ 25 (nhận 23), logic A 16 (sửa 12), logic B 19 (sửa 17, một thành D110), review lại bản sửa 12 (xử lý 11) |
+| G11 | Liên máy và trigger từ ngoài | Đang làm | Mã và kiểm thử host giả xong, chưa commit. Còn: `npm run check`, ba lượt review, bộ kiểm hai daemon thật, khối trạng thái |
 | G12 | Plugin mỏng và chuẩn bị 1.0 | Chờ | Không phát hành: chỉ chuẩn bị, chủ bấm |
 
 ## Việc chung của đợt
@@ -209,7 +209,17 @@ Thiết kế: D98–D108 và mục G10 của ROADMAP (viết lại ngày 2026-12
 | 12 | CLI và README | Xong (sáu lệnh có trong `tropero --help` và README; mỗi lệnh có ca CLI trong `packages/cli/test/daemon.test.ts`, ca cho `tropero answer <ghế>` thêm ở lượt rà này; README trỏ tới `packages/orchestrator/tool-table.md`, file được một ca kiểm giữ khớp với bảng trong mã) |
 | 13 | Đo: bề mặt tool so với trần; trên Paseo thật: thời gian dừng một cây, một Chief thật dựng một dự án | Xong (bộ `chief.contract.ts`, 2 ca, xanh ngay lượt đầu trên `dbb4b95`: một Chief thật (Claude Haiku) tạo repository, mở Manager, Manager giao việc cho Lead trong 22 giây, không cần lời nhắc nào; `tropero halt --all` trên cây ba ghế trả về sau 343 ms; dừng một Lead có hai agent (Claude và Pi) đang chạy lệnh shell: lệnh trả về sau 1 061 ms, mọi lệnh shell đã chết sau 1 084 ms. Bề mặt tool: `surface.test.ts` giữ Chief dưới 1 960, Manager dưới 1 420. Chế độ `direct` của Pi: đo bốn cách bằng `.g0/probe-pi-direct.ts`, ra D109 và mã của nó (room Pi ghi mục `tropero` vào `mcp.json`, token theo phiên qua `TROPERO_MCP_TOKEN`); hai ca trong `rooms.test.ts`, một ca trong `orchestrator.test.ts`, 12 phép đột biến (11 bị bắt, một tương đương làm lộ một điều kiện thừa đã bỏ), một ca trên Paseo thật trong `delegation.contract.ts` (đỏ trên mã cũ: agent Pi gọi `codemode` hai lần; xanh trên mã mới: gọi thẳng `mcp__tropero__report_result`)) |
 | – | Chạy dài giả lập | Xong (`packages/orchestrator/test/chief-long-run.test.ts`, khoảng 9 giây: 12 dự án, một Chief xin tạo repository, mở Manager, Manager giao việc, Lead giao agent, nộp và ghép; xen lẫn lệnh dừng của người và của Chief, cho chạy lại, trần ngày đóng rồi mở, đêm dài 25 giờ cho mục hết hạn, tropero chết giữa chừng kể cả giữa một lần duyệt và giữa một lần dừng. Bất biến: không lời gọi nào được nhận ở ghế đang dừng hoặc khi trần đã đóng, không tin nào tới phiên của ghế đang dừng, mỗi mục xin đúng một tin kết cục, mỗi repository tạo đúng một lần, mọi bảng trong bộ nhớ về 0. Bảy phép đột biến bị bắt, một cái chấp nhận sống vì ca riêng của nó giữ. Tìm ra và sửa một lỗi: lệnh duyệt giữ một tiến trình đang tắt sống thêm tới 20 giây) |
-| – | Bộ kiểm Paseo thật, review logic độc lập (Fable), khối trạng thái, commit, push | Chờ |
+| – | Bộ kiểm Paseo thật, review logic độc lập (Fable), khối trạng thái, commit, push | Xong (83 ca trên mười bộ; khối trạng thái ở mục G10 của ROADMAP) |
+
+Rà khi đóng G10:
+
+- **Lỗi chấp nhận mới** (mục 9 của ROADMAP): B24 tới B29.
+- **Bài học mang sang G11:**
+  1. Bộ kiểm thật bắt được thứ host giả không thể thấy (thứ tự thời gian thật giữa "tiến trình hỏi tool" và "tropero ghi dòng phiên"); mỗi G phải có một bộ thật chạm đúng đường mới.
+  2. Một bộ thật đỏ: đọc transcript của phiên thật trước khi kết luận. Đỏ một lần rồi chạy lại xanh mà transcript cho thấy lời gọi sai của model là "model lỡ tay", ghi lại và chạy lại. Đỏ hai lần cùng lý do là lỗi của mã hoặc của ca kiểm.
+  3. Ca kiểm thật phải tự đứng được trước luật mới của sản phẩm: bộ `chief` hỏng vì thư mục thử nằm trong một thư mục có tên bắt đầu bằng dấu chấm.
+  4. Hai client cùng `clientId` trên một daemon Paseo giẫm route của nhau; mỗi tiến trình kiểm một `clientId`.
+  5. Không sửa một script đang chạy, và không chạy `npm run check` đầy đủ khi một bộ thật đang chạy.
 
 Ghi chú mang sang từ lúc đóng G9:
 
@@ -220,18 +230,26 @@ Ghi chú mang sang từ lúc đóng G9:
 | Việc | Trạng thái |
 | --- | --- |
 | Nghiên cứu (hai agent phụ) và đo trên hai daemon thật; quyết định D111–D115; viết lại mục G11 của ROADMAP trước khi viết mã | Xong (`research/g11-paseo-and-code.md`, `research/g11-delivery-and-triggers.md`, `research/g11-two-daemons.md`) |
-| 1. Lớp tiếp hợp host biết máy khác; host giả có hai host nối nhau và ba điểm tiêm lỗi | Chờ |
-| 2. Sổ cái bản 27: danh tính sổ cái, người gửi ở máy khác, `remote_seats`, `remote_outbox`, `remote_inbox`, `trigger_deliveries` | Chờ |
-| 3. Hộp thư và đường chở: lớp `Remote`, vòng quét 5 giây (D111, D112) | Chờ |
-| 4. `list_peers`, `message_peer` thấy ghế ở máy khác; `peers.remote` (D113) | Chờ |
-| 5. Thư bị từ chối, thư chờ quá 24 giờ, thư chưa đọc của ghế đã đóng (D112) | Chờ |
-| 6. Hộp thư không lẫn vào `list_environment`; dòng đường nối trong `tropero status` | Chờ |
-| 7. Trigger: cửa nhận `POST /hooks/<tên>` (D114) | Chờ |
-| 8. Trigger: cổng, mục inbox, mở hoặc nhắn Manager, trần (D115) | Chờ |
-| 9. Prompt và mô tả tool; review câu chữ | Chờ |
-| 10. CLI `tropero trigger add \| list \| remove`; README | Chờ |
+| 1. Lớp tiếp hợp host biết máy khác; host giả có hai host nối nhau và ba điểm tiêm lỗi | Xong trên host giả (`identity`, `listHosts`, `openWorkspace`, `readWorkspace`, `findWorkspaces`, `patchNotes`; ca hợp đồng chung cho host giả và Paseo thật) |
+| 2. Sổ cái bản 27 (thư liên máy) và bản 28 (`trigger_deliveries`, `trigger_sources`) | Xong |
+| 3. Hộp thư và đường chở: lớp `Remote`, vòng quét 5 giây (D111, D112) | Xong trên host giả (`packages/orchestrator/src/remote.ts`, `remote.test.ts`) |
+| 4. `list_peers`, `message_peer` thấy ghế ở máy khác; `peers.remote`, `peers.name` (D113) | Xong trên host giả |
+| 5. Thư bị từ chối, thư chờ quá 24 giờ, thư chưa đọc của ghế đã đóng (D112) | Xong trên host giả |
+| 6. Hộp thư không lẫn vào `list_environment`; dòng đường nối trong `tropero status` | Xong |
+| 7. Trigger: cửa nhận `POST /hooks/<tên>` (D114) | Xong trên host giả (`trigger-events.ts`, `triggers.ts`, đường `/hooks/` trong daemon) |
+| 8. Trigger: cổng, mục inbox, mở hoặc nhắn Manager, trần (D115); sự kiện của Manager bị đóng trở về người (D116) | Xong trên host giả (`triggers.test.ts`: 22 ca và ca chạy dài ba hạt giống; ba phép đột biến của ca chạy dài đều bị bắt) |
+| 9. Prompt và mô tả tool; review câu chữ | Chữ đã viết (`triggerBrief`, `triggerEventMessage`, câu về ghế xa trong `list_peers`/`message_peer`); review câu chữ: Chờ |
+| 10. CLI `tropero trigger add \| list \| remove`; README | Xong (hai ca trong `packages/cli/test/daemon.test.ts`, một ca qua HTTP thật; README có mục trigger và mục ghế ở máy khác) |
 | 11. Bộ kiểm trên hai daemon thật; `POST` có chữ ký mở Manager thật | Chờ |
-| Chạy dài giả lập, review độc lập, khối trạng thái, commit, push | Chờ |
+| Chạy dài giả lập | Xong: thư (`remote-long-run.test.ts`, ba hạt giống) và trigger (trong `triggers.test.ts`, ba hạt giống) |
+| `npm run check` trên cây G11, commit, push | Chờ (không chạy bộ đầy đủ khi một bộ kiểm thật đang chạy) |
+| Review logic độc lập, khối trạng thái | Chờ |
+
+Ghi chú G11:
+
+- Ca chạy dài của trigger tìm ra một lỗ thiết kế, không phải một lỗi mã: sự kiện đã chuyển cho một Manager mà Manager bị đóng trước khi đọc thì mất lặng lẽ. Thành D116.
+- Bộ `chief` trên Paseo thật đỏ hai lần liền với cùng một lý do thì không phải model lỡ tay: Chief từ chối đúng, vì bộ kiểm đặt repo trong `.tropero-test` (thư mục tên bắt đầu bằng dấu chấm, bị luật của D101 từ chối). Sửa ở ca kiểm (`45ecd58`). Bài học: đỏ lặp lại thì đọc transcript của phiên thật trước khi gọi nó là "model lỡ tay".
+- Ca kiểm chờ "đã làm xong" bằng `settled()` không đủ khi điều được xét nằm trong transcript của một phiên: tin đã `sent` chưa chắc đã vào lượt. `done()` của `triggers.test.ts` chờ thêm biên nhận.
 
 ## G12. Plugin mỏng và chuẩn bị 1.0
 
