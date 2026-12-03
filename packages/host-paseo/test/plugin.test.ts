@@ -1,0 +1,197 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { after, describe, it } from "node:test";
+import { PLUGIN_DIR } from "../src/plugin.ts";
+import { attach, type Opening } from "../plugin/server/attach.ts";
+import { ask, type Reply } from "../plugin/server/tropero.ts";
+import { watcher } from "../plugin/server/watch.ts";
+import type { TreeEvent } from "../plugin/shared/contracts.ts";
+
+const NOT_RUNNING = 'The tropero daemon is not running on this machine. Start it with "tropero serve".';
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const cleanups: Array<() => unknown> = [];
+after(async () => {
+  for (const cleanup of cleanups) await cleanup();
+});
+
+/** Một lần mở phiên như Paseo đưa cho hook: phiên người vừa mở trong app, trừ khi `over` nói khác. */
+const opening = (over: Partial<Opening> = {}): Opening => ({ agentId: "agent-1", provider: "claude", cwd: "/work/shop", reason: "create", purpose: "interactive", background: false, labels: {}, mcpServers: {}, ...over });
+const YES: Reply = { ok: true, body: { attach: true, url: "http://127.0.0.1:7/mcp", token: "trp_abc", prompt: "Rules." } };
+
+/** Một tropero giả: một cổng HTTP trả lời bằng `answer`, và `daemon.json` trỏ vào nó. */
+async function door(answer: (req: http.IncomingMessage, res: http.ServerResponse) => void, token = "admin-1") {
+  const home = mkdtempSync(path.join(os.tmpdir(), "tropero-plugin-"));
+  const server = http.createServer(answer);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+  const write = (adminToken: string) => writeFileSync(path.join(home, "daemon.json"), JSON.stringify({ port, adminToken }));
+  write(token);
+  cleanups.push(() => {
+    server.closeAllConnections();
+    server.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  return { home, write, close: () => new Promise((resolve) => (server.closeAllConnections(), server.close(resolve))) };
+}
+
+describe("the plugin's hook on a session that is about to open", () => {
+  it("asks tropero about a session the user opened, and adds what tropero answers to what the session already had", async () => {
+    const asked: unknown[] = [];
+    const changed = await attach(opening({ mcpServers: { notes: { type: "http", url: "http://notes" } }, appendSystemPrompt: ["Be brief."] }), async (body) => (asked.push(body), YES));
+    assert.deepEqual(asked, [{ session: "agent-1", provider: "claude", cwd: "/work/shop", reason: "create" }]);
+    assert.deepEqual(changed?.mcpServers, { notes: { type: "http", url: "http://notes" }, tropero: { type: "http", url: "http://127.0.0.1:7/mcp", headers: { Authorization: "Bearer trp_abc" } } });
+    assert.deepEqual(changed?.appendSystemPrompt, ["Be brief.", "Rules."]);
+  });
+
+  it("leaves alone, without asking anyone, a session read for its history, a hidden one, one that carries tropero's tools already, one tropero labelled, a child of another agent and a scheduled run", async () => {
+    const asked: unknown[] = [];
+    const never = async (body: unknown) => (asked.push(body), YES);
+    const untouched: Array<[string, Partial<Opening>]> = [
+      ["history", { purpose: "history" }],
+      ["hidden", { background: true }],
+      ["has the server", { mcpServers: { tropero: { type: "http", url: "http://127.0.0.1:7/mcp" } } }],
+      ["labelled by tropero", { labels: { "tropero.op": "op_1" } }],
+      ["child", { labels: { "paseo.parent-agent-id": "agent-0" } }],
+      ["scheduled", { labels: { "paseo.schedule-id": "s-1" } }],
+    ];
+    for (const [what, over] of untouched) assert.equal(await attach(opening(over), never), undefined, what);
+    assert.deepEqual(asked, []);
+  });
+
+  it("opens the session unchanged whenever tropero does not say yes in the form it knows", async () => {
+    const answers: Reply[] = [
+      { ok: false, why: NOT_RUNNING },
+      { ok: true, body: { attach: false, why: "attach.providers does not list pi" } },
+      { ok: true, body: { attach: true, url: "http://127.0.0.1:7/mcp" } },
+      { ok: true, body: null },
+    ];
+    for (const answer of answers) assert.equal(await attach(opening(), async () => answer), undefined, JSON.stringify(answer));
+  });
+});
+
+describe("the plugin asking tropero", () => {
+  it("reads the port and the token again at every call, and passes tropero's own refusal on as a sentence", async () => {
+    const seen: string[] = [];
+    const d = await door((req, res) => {
+      seen.push(`${req.method} ${req.url} ${req.headers.authorization}`);
+      if (req.headers.authorization !== "Bearer admin-2") return void res.writeHead(401, { "content-type": "application/json" }).end(JSON.stringify({ error: { message: "Missing or invalid admin token." } }));
+      if (req.url === "/control/decide") return void res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ error: { message: "Item 9 does not exist.", nextAction: 'Run "tropero inbox".' } }));
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ inbox: [] }));
+    });
+    assert.deepEqual(await ask(d.home, "GET", "inbox"), { ok: false, why: "Missing or invalid admin token." });
+    // Tropero khởi động lại: token mới trong file, và lời hỏi kế tiếp dùng nó.
+    d.write("admin-2");
+    assert.deepEqual(await ask(d.home, "GET", "inbox"), { ok: true, body: { inbox: [] } });
+    assert.deepEqual(await ask(d.home, "POST", "decide", { body: { id: 9, approve: true } }), { ok: false, why: 'Item 9 does not exist. Run "tropero inbox".' });
+    assert.deepEqual(seen, ["GET /control/inbox Bearer admin-1", "GET /control/inbox Bearer admin-2", "POST /control/decide Bearer admin-2"]);
+  });
+
+  it("says tropero is not running when it left no file, left a file nobody listens behind, or left one that is not its own", async () => {
+    const empty = mkdtempSync(path.join(os.tmpdir(), "tropero-plugin-"));
+    cleanups.push(() => rmSync(empty, { recursive: true, force: true }));
+    assert.deepEqual(await ask(empty, "GET", "status"), { ok: false, why: NOT_RUNNING });
+    writeFileSync(path.join(empty, "daemon.json"), JSON.stringify({ port: "80" }));
+    assert.deepEqual(await ask(empty, "GET", "status"), { ok: false, why: NOT_RUNNING });
+
+    const d = await door((_req, res) => void res.end("{}"));
+    await d.close();
+    assert.deepEqual(await ask(d.home, "GET", "status"), { ok: false, why: NOT_RUNNING });
+  });
+
+  it("gives up after the time it was given when tropero takes the connection and stays silent", async () => {
+    const d = await door(() => {});
+    const started = Date.now();
+    const reply = await ask(d.home, "POST", "attach", { body: {}, timeoutMs: 150 });
+    assert.equal(reply.ok, false);
+    assert.match(reply.ok ? "" : reply.why, /^tropero did not answer within \d+ s\. /);
+    assert.ok(Date.now() - started < 2_000, "it did not wait for the answer");
+  });
+});
+
+describe("the plugin's watch on the trees", () => {
+  const picture = (roots: string[]): TreeEvent => ({ ok: true, trees: roots.map((root) => ({ root, role: "lead", mode: "flexible", cwd: "/work", supervisor: null, nodes: [], total: { tokens: 0 } })), waiting: 0 });
+
+  it("reads tropero once per beat for everyone watching, pushes only a picture that changed, shows a newcomer the current one at once, and stops reading when the last one leaves", async () => {
+    let reads = 0;
+    let roots = ["lead-1"];
+    const w = watcher(async () => (reads++, picture(roots)), 10);
+    const a: TreeEvent[] = [];
+    const b: TreeEvent[] = [];
+    const [leaveA, leaveB] = [new AbortController(), new AbortController()];
+    w.watch((event) => void a.push(event), leaveA.signal);
+    await sleep(60);
+    assert.deepEqual(a, [picture(["lead-1"])], "the same picture is pushed once however often it is read");
+    assert.ok(reads >= 3, "it keeps reading");
+
+    w.watch((event) => void b.push(event), leaveB.signal);
+    assert.deepEqual(b, [picture(["lead-1"])], "the newcomer does not wait for a beat");
+    const before = reads;
+    await sleep(60);
+    assert.ok(reads - before <= 8, `two watchers share one loop (${reads - before} reads in 60 ms at one per 10 ms)`);
+
+    roots = ["lead-1", "lead-2"];
+    await sleep(40);
+    assert.deepEqual([a.length, b.length, a.at(-1), b.at(-1)], [2, 2, picture(["lead-1", "lead-2"]), picture(["lead-1", "lead-2"])]);
+
+    leaveA.abort();
+    leaveB.abort();
+    assert.equal(w.watchers, 0);
+    await sleep(30);
+    const stopped = reads;
+    await sleep(60);
+    assert.equal(reads, stopped, "nobody watches, so tropero is not asked");
+  });
+
+  it("keeps watching after a watcher's push throws and after a read that tropero could not answer", async () => {
+    const pictures: TreeEvent[] = [{ ok: false, why: NOT_RUNNING }, picture(["lead-1"])];
+    let reads = 0;
+    const w = watcher(async () => pictures[Math.min(reads++, 1)] as TreeEvent, 10);
+    const seen: TreeEvent[] = [];
+    const leave = new AbortController();
+    w.watch(() => {
+      throw new Error("the app went away");
+    }, leave.signal);
+    w.watch((event) => void seen.push(event), leave.signal);
+    await sleep(60);
+    leave.abort();
+    assert.deepEqual(seen, pictures);
+  });
+});
+
+describe("the plugin is thin (D120)", () => {
+  const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? files(path.join(dir, entry.name)) : /\.tsx?$/.test(entry.name) ? [path.join(dir, entry.name)] : []));
+  const sources = files(PLUGIN_DIR).map((file) => ({ file: path.relative(PLUGIN_DIR, file), text: readFileSync(file, "utf8") }));
+  /** Mọi thứ một file nạp: `import … from "x"`, `export … from "x"`, `import "x"` và `import("x")`. */
+  const imports = (text: string) => [...text.matchAll(/^\s*(?:import|export)\b[^;"]*?\bfrom\s+"([^"]+)"|^\s*import\s+"([^"]+)"|\bimport\s*\(\s*"([^"]+)"/gm)].map((match) => (match[1] ?? match[2] ?? match[3]) as string);
+  const serverHalf = (file: string) => file === "index.server.ts" || file.startsWith(`server${path.sep}`);
+
+  it("has both halves and the data shapes they share", () => {
+    for (const expected of ["index.server.ts", "index.client.tsx", path.join("shared", "contracts.ts")]) assert.ok(sources.some((source) => source.file === expected), expected);
+  });
+
+  it("imports only the plugin SDK, React, zod, Node's own modules in the server half, and its own files: nothing of tropero", () => {
+    const allowed = /^(@getpaseo\/plugin(\/.*)?|react|react\/jsx-runtime|react-native|@tanstack\/react-query|zod)$/;
+    for (const { file, text } of sources) {
+      for (const name of imports(text)) {
+        if (name.startsWith(".")) {
+          const target = path.resolve(PLUGIN_DIR, path.dirname(file), name);
+          assert.ok(target.startsWith(PLUGIN_DIR + path.sep), `${file} imports ${name}, a file outside the plugin`);
+          // Token quản trị chỉ nửa server đọc: nửa chạy trong app không nạp gì của nửa kia.
+          if (!serverHalf(file)) assert.ok(!serverHalf(path.relative(PLUGIN_DIR, target)), `${file} runs in the app and imports ${name} from the server half`);
+        } else if (name.startsWith("node:")) assert.ok(serverHalf(file), `${file} runs in the app and imports ${name}`);
+        else assert.match(name, allowed, `${file} imports ${name}`);
+      }
+    }
+  });
+
+  it("keeps no data of its own and adds no second way to tools: it writes no file, registers no settings, no metadata, no timeline entry and no agent tool", () => {
+    // `require(` và `import(` với tên không phải chuỗi: hai đường nạp mà phép kiểm ở trên không đọc được.
+    const forbidden = /\b(writeFile(Sync)?|appendFile(Sync)?|mkdir(Sync)?|rm(Sync)?|rename(Sync)?|createWriteStream|registerSettings|setMetadata|defineAgentTool|localStorage|AsyncStorage)\b|timeline\s*\.\s*append|\brequire\s*\(|\bimport\s*\(\s*[^"\s]/;
+    for (const { file, text } of sources) assert.doesNotMatch(text, forbidden, file);
+  });
+});

@@ -1,0 +1,8 @@
+{
+  "id": "tropero",
+  "name": "tropero",
+  "description": "The trees of sessions tropero coordinates, and what waits for you, inside Paseo. Sessions you open by hand get tropero's tools.",
+  "requirements": {
+    "paseo": ">=0.18.2"
+  }
+}
