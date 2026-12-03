@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { afterEach } from "node:test";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { after, afterEach } from "node:test";
 import { newRequestId, requestMarker, sleep } from "@tropero/core";
 import type { AgentDefinition, Roster } from "@tropero/definitions";
 import { FakeHost } from "@tropero/host";
@@ -12,6 +15,17 @@ const worlds: Array<() => void> = [];
 afterEach(() => {
   for (const stop of worlds.splice(0)) stop();
 });
+
+const made: string[] = [];
+after(() => {
+  for (const dir of made) rmSync(dir, { recursive: true, force: true });
+});
+/** Một thư mục trống, không thuộc repo Git nào: một dự án riêng. Lead của `world()` nằm ở `/tmp`. */
+export function project(): string {
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "tropero-project-")));
+  made.push(dir);
+  return dir;
+}
 
 export const reply = (word: string) => `Reply with exactly ${word} and nothing else.`;
 export const busy = (word: string, ms: number) => `[[sleep:${ms}]] ${reply(word)}`;

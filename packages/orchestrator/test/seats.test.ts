@@ -1,23 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { isTroperoError } from "@tropero/core";
 import type { SeatRole } from "@tropero/ledger";
-import { busy, quiesce, reply, until, world, type World } from "./world.ts";
+import { busy, project, quiesce, reply, until, world, type World } from "./world.ts";
 
-const made: string[] = [];
-after(() => {
-  for (const dir of made) rmSync(dir, { recursive: true, force: true });
-});
-/** Một thư mục trống: một dự án không thuộc repo Git nào. */
-function project(): string {
-  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "tropero-seat-")));
-  made.push(dir);
-  return dir;
-}
 /** Một repo Git có một commit và thêm một worktree; trả về hai thư mục làm việc của nó. */
 function repoWithWorktree(): { main: string; worktree: string } {
   const main = project();

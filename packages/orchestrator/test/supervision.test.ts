@@ -1,20 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import type { SeatRole, SessionRow } from "@tropero/ledger";
-import { TOOLS, busy, quiesce, reply, until, world, type World } from "./world.ts";
+import { TOOLS, busy, project, quiesce, reply, until, world, type World } from "./world.ts";
 
-const made: string[] = [];
-after(() => {
-  for (const dir of made) rmSync(dir, { recursive: true, force: true });
-});
-function project(): string {
-  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "tropero-watch-")));
-  made.push(dir);
-  return dir;
-}
 const open = (w: World, role: SeatRole, cwd: string) => w.orchestrator.openSeat({ role, provider: "fake/model", cwd });
 const refused = async (w: World, caller: SessionRow, tool: string, args: Record<string, unknown>) => {
   const result = await w.tool(caller, tool, args);

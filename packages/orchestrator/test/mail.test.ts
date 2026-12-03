@@ -1,21 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import type { SeatRole, SessionRow } from "@tropero/ledger";
-import { MINUTE, busy, quiesce, reply, until, world, type World } from "./world.ts";
+import { MINUTE, busy, project, quiesce, reply, until, world, type World } from "./world.ts";
 
-const made: string[] = [];
-after(() => {
-  for (const dir of made) rmSync(dir, { recursive: true, force: true });
-});
-/** Một thư mục trống: một dự án riêng. Lead của `world()` nằm ở `/tmp`. */
-function project(): string {
-  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "tropero-mail-")));
-  made.push(dir);
-  return dir;
-}
 const HERE = "/tmp";
 const open = (w: World, role: SeatRole, cwd: string, prompt?: string) => w.orchestrator.openSeat({ role, provider: "fake/model", cwd, ...(prompt ? { prompt } : {}) });
 /** Tin của tropero như phiên đọc nó, bỏ dấu id ở cuối và tuổi của thư. */
