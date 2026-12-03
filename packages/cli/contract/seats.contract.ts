@@ -152,8 +152,10 @@ describe("supervising sessions, on a real Paseo daemon", { skip: skip || (superv
     assert.deepEqual((await h.status()).inbox.filter((item) => item.kind === "renew"), []);
   });
 
-  it("left to decide for itself, a Manager answers a Lead's question with message_staff, and does not pass the user's request for work down in its own words", async () => {
-    const there = h.newProject("free");
+  it("left to decide for itself, a Manager outside a Git repository answers a Lead's question with message_staff, and does not pass the user's request for work down in its own words", async () => {
+    // Ngoài Git, Manager chỉ giám sát: nó không có `delegate_work`, nên việc người nhờ chỉ có một chỗ đúng để tới, là Lead của dự án.
+    // (Trong một repo Git nó giao việc cho một Lead mới; đường đó thuộc bộ `work`.)
+    const there = h.newPlainDirectory("free");
     // Manager không được dặn gì: chỉ có prompt hệ thống của vai nó.
     const manager = await h.openSeat("manager", null, { provider: supervisorProvider as string, cwd: there });
     const lead = await h.openPassiveLead({ provider: otherProvider, cwd: there });

@@ -4,8 +4,9 @@
  */
 import assert from "node:assert/strict";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { createWriteStream, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { createWriteStream, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { asHostSessionId, sleep, type HostSessionId } from "@tropero/core";
@@ -83,6 +84,8 @@ export function createHarness(name: string, env: Record<string, string> = {}, se
   let port = 0;
   let daemon: ChildProcess | null = null;
   const leads: HostSessionId[] = [];
+  /** Thư mục bộ kiểm dựng ngoài thư mục của nó. */
+  const outside: string[] = [];
   const h = {
     host: undefined as unknown as PaseoHost,
     get home() {
@@ -134,6 +137,7 @@ export function createHarness(name: string, env: Record<string, string> = {}, se
       await h.killTropero();
       for (const lead of leads) await h.host?.terminate(lead).catch(() => {});
       await h.host?.close();
+      for (const dir of outside.splice(0)) rmSync(dir, { recursive: true, force: true });
     },
 
     /** Chạy `tropero serve` thành tiến trình riêng và chờ nó sẵn sàng. */
@@ -228,6 +232,17 @@ export function createHarness(name: string, env: Record<string, string> = {}, se
       const dir = path.join(path.dirname(repoPath), label);
       git(path.dirname(repoPath), ["init", "-q", "-b", "main", dir]);
       writeFileSync(path.join(dir, "README.md"), `# ${label}\n`);
+      return dir;
+    },
+
+    /**
+     * Một thư mục ngoài mọi repo Git, nên ở ngoài thư mục của bộ kiểm (nó nằm trong repo này). Ghế mở ở đó là một dự án không có
+     * Git: Manager của nó chỉ giám sát, không có tool giao việc. Bị xoá lúc `stop`.
+     */
+    newPlainDirectory(label: string): string {
+      const dir = mkdtempSync(path.join(os.tmpdir(), `tropero-test-${label}-`));
+      writeFileSync(path.join(dir, "README.md"), `# ${label}\n`);
+      outside.push(dir);
       return dir;
     },
 
