@@ -2791,7 +2791,7 @@ export class Orchestrator implements ToolSurface {
     const expireAfterMs = this.options.expireAfterMs ?? DEFAULT_EXPIRE_AFTER_MS;
     if (expireAfterMs > 0) {
       const expired = this.ledger.expire(expireAfterMs);
-      this.counters.expired += expired.tasks + expired.mail + expired.intents + expired.assignments;
+      this.counters.expired += expired.tasks + expired.mail + expired.intents + expired.assignments + expired.approvals;
       // Còn tồn đọng (lần đầu bật trên một sổ cái cũ): làm tiếp sau một phút, không chờ hết giờ.
       if (expired.more) this.lastPrunedAt = now - 59 * 60_000;
       await this.work.pruneLogs(expireAfterMs);

@@ -944,4 +944,8 @@ export const MIGRATIONS: readonly string[] = [
   ) STRICT, WITHOUT ROWID;
   CREATE INDEX attached_sessions_by_time ON attached_sessions(attached_at);
   `,
+  // 31: lời xin của mục duyệt đã có kết cục cũng hết hạn lưu (D64).
+  `
+  CREATE INDEX approvals_with_text ON approvals(decided_at) WHERE state <> 'open' AND body <> '';
+  `,
 ];

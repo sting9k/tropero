@@ -372,13 +372,13 @@ Paseo keeps plugins off until its `config.json` has `"pluginsEnabled": true` at 
 | What | Kept |
 | --- | --- |
 | The record of a task: who gave it to whom, its title, acceptance criteria, constraints and write lane, its status, what was claimed for each criterion, tokens and times | for good |
-| The text of finished work: the task as written, the report, questions, notes and answers; messages between sessions that have been read; earlier records of your words | `retention.days` (90; `0` keeps it for good) |
+| The text of finished work: the task as written, the report, questions, notes and answers; messages between sessions that have been read; earlier records of your words; what an item of your inbox asked you to approve, once it is decided (what you decided, and why, stays) | `retention.days` (90; `0` keeps it for good) |
 | The full output of each gate run and of each `worktree.setup` run, as files under `logs/` in tropero's directory | `retention.days`, the same |
 | The text of `[tropero]` messages as they were sent | 7 days |
 | A delivery a trigger took, held or put to you: its shortened event and what was done with it | 30 days; after that the same delivery would count as new |
 | The identity of each message received from another machine (not its text) | for good, so that none is delivered twice |
 
-Text is never dropped while something still needs it: an open task, a result that has not been delivered, a result that newer work attached or handed up, an unread message, the latest record of what you said to an open session. Reading something whose text is gone says so, with the day it expired, and still shows what is kept.
+Text is never dropped while something still needs it: an open task, a result that has not been delivered, a result that newer work attached or handed up, an unread message, the latest record of what you said to an open session, an item you have not decided or one you approved that tropero is still carrying out. Reading something whose text is gone says so, with the day it expired, and still shows what is kept.
 
 `tropero audit` traces one piece of work through those records, without asking any agent:
 
@@ -508,7 +508,7 @@ Both together keep an agent's writes inside its working directory. Neither can n
 
 `serve` runs the daemon as a child process and restarts it when it dies unexpectedly, waiting longer after each quick failure (up to 30 seconds). All state is in the ledger (`~/.tropero/ledger.db`), so the new process continues where the old one stopped: results are delivered once, a half-finished stop is finished, open questions stay open. A failure of the very first start is not retried, because that is a configuration error you need to see. `serve --no-supervise` runs the daemon directly, for use under a service manager of your own.
 
-The daemon stops itself, to be restarted clean, when it loses its lock on the ledger to another process or when its memory passes `TROPERO_MAX_RSS_MB` (default 1536). Calls to Paseo time out after 60 seconds instead of hanging. `tropero status --json` shows uptime, memory, and counters for the sizes of the daemon's internal tables.
+The daemon stops itself, to be restarted clean, when it loses its lock on the ledger to another process or when its memory passes `TROPERO_MAX_RSS_MB` (default 1536). Calls to Paseo time out after 60 seconds instead of hanging. `tropero status --json` shows uptime, memory, and counters for the sizes of the daemon's internal tables. Among them `ledger.usedKb` is the space the ledger's rows take: unlike the size of the file, it leaves out free pages and the write-ahead log, so it is the number to watch for growth.
 
 | Variable | Meaning | Default |
 | --- | --- | --- |

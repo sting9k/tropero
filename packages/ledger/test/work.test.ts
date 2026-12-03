@@ -202,6 +202,36 @@ describe("an item waiting for the user's approval", () => {
     assert.deepEqual(work.expireApprovals(), [], "a decided item does not expire");
   });
 
+  it("the text of an item goes once the time text is kept has passed since its end; an open item, and an approved one whose work is not recorded as done, keep theirs", () => {
+    const { ledger, time, work, manager, said } = office();
+    const ask = (subject: string, payload?: unknown) => work.askApproval({ kind: "prepare_repository", project: null, subject, askedBy: manager.id, intentId: said.id, body: `Create a Git repository in ${subject}.`, confirm: null, ...(payload === undefined ? {} : { payload }) });
+    const denied = ask("/denied");
+    const open = ask("/open");
+    const working = ask("/working", { directory: "/working" });
+    const done = ask("/done", { directory: "/done" });
+    // Loại đọc lại mọi thứ từ sổ cái lúc duyệt: việc xong ngay trong lần duyệt, không có kết cục nào được ghi sau đó.
+    const plain = ask("/plain");
+    work.decideApproval(plain.id, "approved", "user");
+    work.decideApproval(denied.id, "denied", "user", "Not there.");
+    work.decideApproval(working.id, "approved", "user");
+    work.decideApproval(done.id, "approved", "user");
+    work.finishApproval(done.id, "Created /done.");
+    const texts = () => [denied, open, working, done, plain].map((item) => work.getApproval(item.id)?.body);
+
+    time.now += KEEP;
+    assert.equal(ledger.expire(KEEP).approvals, 0, "exactly at the limit is not past it");
+    time.now += 1;
+    assert.equal(ledger.expire(KEEP).approvals, 3);
+    assert.deepEqual(texts(), ["", "Create a Git repository in /open.", "Create a Git repository in /working.", "", ""]);
+    const end = work.getApproval(denied.id);
+    assert.deepEqual([end?.state, end?.decidedBy, end?.note, end?.subject, work.getApproval(done.id)?.outcome, work.getApproval(done.id)?.payload], ["denied", "user", "Not there.", "/denied", "Created /done.", { directory: "/done" }]);
+
+    // Việc đã duyệt không làm được: mục trở lại hàng chờ với đúng lời người đã đọc.
+    work.reopenApproval(working.id, "Git said no");
+    assert.deepEqual([work.getApproval(working.id)?.state, work.getApproval(working.id)?.body], ["open", "Create a Git repository in /working."]);
+    assert.equal(ledger.expire(KEEP).approvals, 0);
+  });
+
   it("upgrades a ledger whose items were written before deadlines existed: numbers are never reused, and the user is not called afresh about an item already announced", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "tropero-ledger-"));
     try {
@@ -398,7 +428,7 @@ describe("text of delegated work past its retention", () => {
 
     const kept = () => [ledger.getRequest(task.id)?.body, ledger.getIntent(said.id)?.expiredAt, work.getAssignment(one.id)?.body];
     time.now += KEEP + 1;
-    assert.deepEqual(ledger.expire(KEEP), { tasks: 0, mail: 0, intents: 0, assignments: 0, more: false });
+    assert.deepEqual(ledger.expire(KEEP), { tasks: 0, mail: 0, intents: 0, assignments: 0, approvals: 0, more: false });
     assert.deepEqual(kept(), ["Find where the login is.", null, "The retry lives in src/auth."]);
     assert.deepEqual(submitted(), [claims, { gate: { name: "test" } }, ["expected three"]]);
 
@@ -411,10 +441,10 @@ describe("text of delegated work past its retention", () => {
     // Việc đã kết thúc: nhiệm vụ trong cây hết hạn theo tuổi của chính nó; mục tiêu của phân công tính từ lúc việc kết thúc.
     time.now += KEEP;
     assert.deepEqual(candidateRun(), [["expected three, as a candidate", "fail", 4]]);
-    assert.deepEqual(ledger.expire(KEEP), { tasks: 1, mail: 0, intents: 0, assignments: 0, more: false });
+    assert.deepEqual(ledger.expire(KEEP), { tasks: 1, mail: 0, intents: 0, assignments: 0, approvals: 0, more: false });
     assert.deepEqual([submitted()[2], candidateRun()], [["expected three"], [["", "fail", 4]]]);
     time.now += 1;
-    assert.deepEqual(ledger.expire(KEEP), { tasks: 0, mail: 0, intents: 0, assignments: 1, more: false });
+    assert.deepEqual(ledger.expire(KEEP), { tasks: 0, mail: 0, intents: 0, assignments: 1, approvals: 0, more: false });
     const gone = work.getAssignment(one.id);
     assert.deepEqual([ledger.getRequest(task.id)?.body, gone?.body, gone?.title, gone?.brief.acceptance, gone?.expiredAt], ["", "", "Retry the login", ["It retries."], time.now]);
     // Lời khai và đầu ra của cổng là văn bản của agent: chúng đi cùng mục tiêu. Kết luận, commit và mã thoát ở lại.

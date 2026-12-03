@@ -845,6 +845,19 @@ export class WorkStore {
     });
   }
 
+  /**
+   * Bỏ lời xin của các mục đã có kết cục trước `before` (D64): mục, quyết định, lý do và kết cục ở lại. Mục còn mở giữ lời xin dù cũ
+   * tới đâu, và mục đã duyệt mà việc chưa xong cũng vậy: nó có thể trở lại hàng chờ với đúng lời đó.
+   */
+  expireApprovalText(before: number, limit: number): number {
+    return this.sql.run(
+      "UPDATE approvals SET body = '' WHERE id IN (SELECT id FROM approvals WHERE state <> 'open' AND body <> '' AND decided_at < ?1 " +
+        "AND NOT (state = 'approved' AND payload IS NOT NULL AND finished_at IS NULL) ORDER BY decided_at LIMIT ?2)",
+      before,
+      limit,
+    );
+  }
+
   /** Việc người đã duyệt đã làm xong. Trả `false` khi đã ghi rồi: làm nốt sau một lần chết không ghi kết cục hai lần. */
   finishApproval(id: number, outcome: string): boolean {
     return this.sql.run("UPDATE approvals SET finished_at = ?, outcome = ? WHERE id = ? AND state = 'approved' AND finished_at IS NULL", this.sql.now(), outcome, id) === 1;

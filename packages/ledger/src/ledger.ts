@@ -437,6 +437,8 @@ export interface ExpireReport {
   intents: number;
   /** Phân công đã kết thúc: mục tiêu như Manager viết, lời khai của các lần nộp và đoạn đầu ra của các lần chạy cổng. */
   assignments: number;
+  /** Mục duyệt đã có kết cục: lời xin như người đã đọc. */
+  approvals: number;
   /** Lượt này đã chạm trần mỗi lượt: còn mục đủ điều kiện, nên gọi lại sớm. */
   more: boolean;
 }
@@ -1964,7 +1966,8 @@ export class Ledger {
    * - nhiệm vụ có kết quả đang được một nhiệm vụ chưa hết hạn đính kèm hoặc gửi kèm báo cáo;
    * - thư chưa có biên nhận khi ghế nhận còn mở, và thư gửi sang máy khác chưa có câu trả lời của máy đó;
    * - bản ghi lời mà một nhiệm vụ hay một phân công chưa hết hạn còn trỏ tới, và bản mới nhất của một phiên gốc còn mở;
-   * - mọi nhiệm vụ trong cây của một phân công chưa kết thúc (D82): Manager quyết việc tích hợp trên chính những văn bản đó.
+   * - mọi nhiệm vụ trong cây của một phân công chưa kết thúc (D82): Manager quyết việc tích hợp trên chính những văn bản đó;
+   * - lời xin của một mục duyệt còn mở, và của một mục đã duyệt mà việc chưa xong.
    * Mỗi lần gọi làm nhiều nhất `limit` mục mỗi loại, trong một giao dịch: một sổ cái tồn đọng lớn không chặn vòng điều phối.
    */
   expire(olderThanMs: number, limit = 500): ExpireReport {
@@ -2021,7 +2024,9 @@ export class Ledger {
         this.run("UPDATE assignments SET body = '', expired_at = ? WHERE id = ?", now, id);
         this.work.expireSubmissions(id);
       }
-      return { tasks: tasks.length, mail, intents, assignments: assignments.length, more: tasks.length === limit || mail === limit || intents === limit || assignments.length === limit };
+      const approvals = this.work.expireApprovalText(before, limit);
+      const full = [tasks.length, mail, intents, assignments.length, approvals].includes(limit);
+      return { tasks: tasks.length, mail, intents, assignments: assignments.length, approvals, more: full };
     });
   }
 

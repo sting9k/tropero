@@ -671,9 +671,9 @@ describe("text past its retention", () => {
     receive(owner.id, { results: [report(young.id).id] });
     const open = start("the release");
 
-    assert.deepEqual(ledger.expire(KEEP), { tasks: 0, mail: 0, intents: 0, assignments: 0, more: false }, "exactly at the limit is not past it");
+    assert.deepEqual(ledger.expire(KEEP), { tasks: 0, mail: 0, intents: 0, assignments: 0, approvals: 0, more: false }, "exactly at the limit is not past it");
     time.now += 1;
-    assert.deepEqual(ledger.expire(KEEP), { tasks: 1, mail: 0, intents: 0, assignments: 0, more: false });
+    assert.deepEqual(ledger.expire(KEEP), { tasks: 1, mail: 0, intents: 0, assignments: 0, approvals: 0, more: false });
 
     const kept = ledger.getRequest(done.id);
     assert.deepEqual(
@@ -757,14 +757,14 @@ describe("text past its retention", () => {
     time.now += KEEP + 1;
     const recent = write("Anything new?", owner.id);
 
-    assert.deepEqual(ledger.expire(KEEP), { tasks: 0, mail: 1, intents: 0, assignments: 0, more: false });
+    assert.deepEqual(ledger.expire(KEEP), { tasks: 0, mail: 1, intents: 0, assignments: 0, approvals: 0, more: false });
     const rows = () => ledger.unreceivedMail(manager.id).concat(ledger.unreceivedMail(owner.id)).map((row) => [row.id, row.body, row.expiredAt]);
     assert.deepEqual(rows(), [[waiting.id, "And the scope.", null], [down.id, "Noted.", null], [recent.id, "Anything new?", null]], "unread mail for an open seat is kept, however old");
     // Bản bàn giao chỉ kể thư còn chữ.
     assert.deepEqual(ledger.recentMailOf(manager.id, 10).map((row) => row.id), [waiting.id, down.id, recent.id]);
 
     ledger.closeSession(manager.id);
-    assert.deepEqual(ledger.expire(KEEP), { tasks: 0, mail: 1, intents: 0, assignments: 0, more: false }, "nobody is left to read what waited for the closed seat");
+    assert.deepEqual(ledger.expire(KEEP), { tasks: 0, mail: 1, intents: 0, assignments: 0, approvals: 0, more: false }, "nobody is left to read what waited for the closed seat");
     assert.deepEqual(ledger.recentMailOf(owner.id, 10).map((row) => [row.id, row.expiredAt]), [[down.id, null], [recent.id, null]]);
     assert.equal(ledger.counts().mail, 4, "no row is deleted");
     assert.deepEqual(ledger.check(), []);
@@ -780,7 +780,7 @@ describe("text past its retention", () => {
     const latest = said(["Fix the build.", "Use spaces.", "And write tests."]);
     time.now += KEEP + 1;
 
-    assert.deepEqual(ledger.expire(KEEP), { tasks: 0, mail: 0, intents: 1, assignments: 0, more: false });
+    assert.deepEqual(ledger.expire(KEEP), { tasks: 0, mail: 0, intents: 1, assignments: 0, approvals: 0, more: false });
     const bodies = () => [first, unused, latest].map((row) => ledger.getIntent(row.id)).map((row) => [row?.body, row?.expiredAt === null]);
     assert.deepEqual(bodies(), [
       ['{"messages":["Fix the build."],"dropped":0}', true],
@@ -790,7 +790,7 @@ describe("text past its retention", () => {
 
     receive(owner.id, { results: [report(task.id).id] });
     time.now += KEEP + 1;
-    assert.deepEqual(ledger.expire(KEEP), { tasks: 1, mail: 0, intents: 1, assignments: 0, more: false }, "the record goes together with the last task that pointed to it");
+    assert.deepEqual(ledger.expire(KEEP), { tasks: 1, mail: 0, intents: 1, assignments: 0, approvals: 0, more: false }, "the record goes together with the last task that pointed to it");
     assert.equal(ledger.getIntent(latest.id)?.expiredAt, null);
     assert.equal(ledger.latestIntent(owner.id)?.id, latest.id);
 
@@ -814,9 +814,9 @@ describe("text past its retention", () => {
       return request;
     });
     time.now += KEEP + 1;
-    assert.deepEqual(ledger.expire(KEEP, 2), { tasks: 2, mail: 0, intents: 0, assignments: 0, more: true });
+    assert.deepEqual(ledger.expire(KEEP, 2), { tasks: 2, mail: 0, intents: 0, assignments: 0, approvals: 0, more: true });
     assert.deepEqual(tasks.map((row) => expired(row.id) !== null), [true, true, false, false, false]);
-    assert.deepEqual(ledger.expire(KEEP, 2), { tasks: 2, mail: 0, intents: 0, assignments: 0, more: true });
-    assert.deepEqual(ledger.expire(KEEP, 2), { tasks: 1, mail: 0, intents: 0, assignments: 0, more: false });
+    assert.deepEqual(ledger.expire(KEEP, 2), { tasks: 2, mail: 0, intents: 0, assignments: 0, approvals: 0, more: true });
+    assert.deepEqual(ledger.expire(KEEP, 2), { tasks: 1, mail: 0, intents: 0, assignments: 0, approvals: 0, more: false });
   });
 });
