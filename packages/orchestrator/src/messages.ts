@@ -75,7 +75,7 @@ export const criterionId = (index: number) => `A${index + 1}`;
  */
 export function quoteAgentText(text: string): string {
   return text
-    .replaceAll(/<(\/?)(agent-|tropero-|user-|seat-|attached-result|your-question|answer>|guidance>)/gi, "&lt;$1$2")
+    .replaceAll(/<(\/?)(agent-|tropero-|user-|seat-|attached-result|your-question|candidates|answer>|guidance>)/gi, "&lt;$1$2")
     .replaceAll(/\[tropero\]/gi, "[quoted: tropero]");
 }
 
@@ -750,6 +750,9 @@ export interface ResultView {
   work: (ResultWork & { lane: string[] | null }) | null;
 }
 
+/** Một danh sách đường dẫn đã cắt bớt, ví dụ `src/a.ts, src/b.ts, and 3 more`. Tên file do agent đặt: xuống dòng và thẻ trong đó bị vô hiệu. */
+const listPaths = (shown: string[], total: number) => `${shown.map((file) => quoteAgentText(file.replaceAll(/\s+/g, " "))).join(", ")}${total > shown.length ? `, and ${total - shown.length} more` : ""}`;
+
 /**
  * Số đo tropero đọc trên nhánh của một agent cách ly (D78, D90), dạng đọc được; kết thúc bằng một dòng trống, rỗng khi không có.
  * `forOwner`: người đọc là chủ của agent, người ghép được nhánh đó. Ví dụ dòng đầu:
@@ -758,7 +761,7 @@ export interface ResultView {
 export function renderBranch(work: ResultView["work"], forOwner: boolean): string {
   if (!work) return "";
   if (work.head === null) return `tropero could not read the agent's branch ${work.branch}: ${work.error ?? "unknown error"}.\n\n`;
-  const listed = (shown: string[], total: number) => `${shown.join(", ")}${total > shown.length ? `, and ${total - shown.length} more` : ""}`;
+  const listed = listPaths;
   const own =
     work.commits === 0
       ? "with no commit of its own"
@@ -840,6 +843,87 @@ export function renderClaims(criteria: CriterionView[] | null, gaps: string | nu
   return `${head}Gaps, as the agent reports them: ${quoteAgentText(oneLine(gaps ?? "") || "(left empty)")}\n\n`;
 }
 
+/** Một ứng viên có trong bảng (D91). Mọi trường do tropero đọc từ Git và từ mã thoát của cổng; riêng `criteria` là lời khai của agent. */
+export interface CandidateView {
+  label: string;
+  handle: string;
+  ref: string;
+  status: ResultStatus;
+  branch: string;
+  commits: number;
+  files: number;
+  insertions: number;
+  deletions: number;
+  changed: string[];
+  changedCount: number;
+  outside: string[];
+  outsideCount: number;
+  lane: string[] | null;
+  /** Kết luận của từng lệnh của người trên đầu nhánh này, theo thứ tự chạy. Rỗng: không lệnh nào đã chạy. */
+  gates: Array<{ name: string; required: boolean; verdict: "pass" | "fail" | "timed_out" | "error" | "flaky" }>;
+  criteria: Array<{ id: string; status: string }>;
+}
+
+/** Bảng so các ứng viên của một việc, như chủ đọc nó (D79, D91). Không có thân báo cáo của agent nào. */
+export interface ContestView {
+  title: string;
+  /** Số ứng viên chủ đã xin, và số đã mở được. */
+  asked: number;
+  started: number;
+  /** Commit mọi ứng viên mọc ra. */
+  base: string;
+  /** Các bản qua được cổng, mỗi tree một bản, theo nhãn. */
+  listed: CandidateView[];
+  /** Các bản không có trong bảng, kèm lý do viết thành vị ngữ, ví dụ `failed the required gate "test" (exit code 1)`. */
+  left: Array<{ handle: string; why: string }>;
+}
+
+const GATE_WORDS: Record<CandidateView["gates"][number]["verdict"], string> = { pass: "pass", flaky: "pass after a retry", fail: "fail", timed_out: "timed out", error: "could not run" };
+
+/**
+ * Khối `<candidates>` của một nhóm. `toRoot`: người đọc nói chuyện được với người; agent tầng giữa thì chỉ có chủ của nó.
+ * Lời dặn nằm trong chính khối: nó chỉ có nghĩa cạnh bảng này.
+ */
+export function renderContest(view: ContestView, toRoot: boolean): string {
+  const base = view.base.slice(0, 10);
+  const some = listPaths;
+  const asked = view.started < view.asked ? ` (you asked for ${view.asked}; the rest could not be started)` : "";
+  const intro =
+    `tropero started ${plural(view.started, "agent", "agents")} on this task${asked}, each in a worktree of its own that began at commit ${base}, with the same brief. All of them have ended. ` +
+    (view.listed.length === 0
+      ? "None left work that passed the project's gates, so there is nothing to choose from."
+      : `tropero ran the project's gates on what each one committed; ${view.listed.length === 1 ? "one candidate is" : `${view.listed.length} candidates are`} listed below. ` +
+        "The lines marked claims are the agents' own. Everything else is read from Git and from the exit codes of the gates.");
+  const candidates = view.listed.map((entry) => {
+    const lines = [
+      `Candidate ${entry.label} (${entry.handle}, reported ${entry.status}): branch ${entry.branch}, ${plural(entry.commits, "commit", "commits")}, ${plural(entry.files, "file", "files")} changed (+${entry.insertions} -${entry.deletions})`,
+      `  files: ${some(entry.changed, entry.changedCount)}`,
+    ];
+    if (entry.outsideCount > 0) lines.push(`  out_of_lane: ${some(entry.outside, entry.outsideCount)} (${entry.lane ? `its lane is ${describeLane(entry.lane)}` : "its task did not include changing files"})`);
+    lines.push(`  gates: ${entry.gates.length === 0 ? "none ran" : entry.gates.map((gate) => `${gate.name} ${GATE_WORDS[gate.verdict]}${gate.required ? "" : " (not required)"}`).join(", ")}`);
+    if (entry.criteria.length > 0) lines.push(`  claims: ${entry.criteria.map((claim) => `${claim.id} ${claim.status}`).join(", ")}`);
+    lines.push(`  result: ${entry.ref}`);
+    return lines.join("\n");
+  });
+  const left = view.left.length === 0 ? "" : `Not listed:\n${view.left.map((entry) => `- ${entry.handle} ${entry.why}.`).join("\n")}`;
+  const first = view.listed[0];
+  const above = toRoot ? "If the choice is the user's, show them this comparison and ask." : "If the choice is not yours to make, ask your owner with await_owner.";
+  const advice =
+    first === undefined
+      ? `Give the task again with what this tells you, do it yourself, or ${toRoot ? "tell the user" : "say so in your report"}.`
+      : [
+          view.listed.length === 1
+            ? `Only one candidate is left, so check it before you take it: git diff ${base} ${first.branch}`
+            : `Compare them by their diffs, for example: git diff ${base} ${first.branch}. The agents' reports are left out so that the work decides, not its description; read_evidence shows one if you need it.`,
+          view.listed.length === 1
+            ? `To take it, merge its branch into your work (git merge ${first.branch}), or delegate that merge if you cannot run commands. If it is not good enough, do not merge it: say what is missing and delegate again. ${above}`
+            : `To take a candidate, merge its branch into your work (for example git merge ${first.branch}), or delegate that merge if you cannot run commands. ` +
+              "Once one of them is in your branch, tropero removes the worktrees of the others and keeps their commits under refs/tropero/kept/. " +
+              `If none is good enough, merge none: say what is missing and delegate again. ${above}`,
+        ].join("\n");
+  return `<candidates task="${attribute(view.title)}" started="${view.started}" listed="${view.listed.length}">\n${[intro, ...candidates, left, advice].filter(Boolean).join("\n\n")}\n</candidates>`;
+}
+
 /**
  * Một thư từ ghế khác, như ghế nhận thấy nó (D59). `relation`: người gửi là gì với người nhận lúc viết. `changed`: quan hệ đó
  * không còn đúng lúc giao (D68), ví dụ `you now answer to chief-1`; `null` khi vẫn đúng.
@@ -898,7 +982,7 @@ const CAUSE_ADVICE: Record<string, (tell: string) => string> = {
  * Tin gửi chủ: câu hỏi, ghi chú, cảnh báo và kết quả của các agent, cùng thư từ các ghế khác, gom trong một tin. Ví dụ dòng đầu:
  * `[tropero] 1 question and 2 results about your agents; 1 message from manager-1. Still working: implementer-2 ("Add retry").`
  */
-export function formatUpdates(notices: NoticeView[], results: ResultView[], mail: MailView[], reports: WorkReportView[], context: UpdateContext): string {
+export function formatUpdates(notices: NoticeView[], results: ResultView[], mail: MailView[], reports: WorkReportView[], contests: ContestView[], context: UpdateContext): string {
   const asked = notices.filter((notice) => notice.kind === "question");
   const questions = asked.filter((notice) => !notice.reminders);
   const reminders = asked.filter((notice) => notice.reminders);
@@ -920,6 +1004,7 @@ export function formatUpdates(notices: NoticeView[], results: ResultView[], mail
   const list = (parts: string[]) => (parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : (parts[0] ?? ""));
   const head = [
     counts.length > 0 ? `${list(counts)} about your agents` : "",
+    contests.length > 0 ? `${plural(contests.length, "comparison", "comparisons")} of the candidates you started` : "",
     reports.length > 0 ? `${plural(reports.length, "report", "reports")} on work you delegated` : "",
     mail.length > 0 ? `${plural(mail.length, "message", "messages")} from ${list([...new Set(mail.map((entry) => entry.from))])}` : "",
   ]
@@ -931,7 +1016,7 @@ export function formatUpdates(notices: NoticeView[], results: ResultView[], mail
       : context.working.length > 0
         ? `Still working: ${context.working.map((agent) => `${agent.handle} ("${agent.title}")`).join(", ")}.`
         : // "other": ngoài các agent có mặt trong tin này.
-          `No ${counts.length > 0 ? "other " : ""}agents are working for you.`,
+          `No ${counts.length > 0 || contests.length > 0 ? "other " : ""}agents are working for you.`,
     context.waiting.length > 0 ? `Still waiting for your answer: ${context.waiting.join(", ")}.` : "",
   ].filter(Boolean);
 
@@ -962,6 +1047,8 @@ export function formatUpdates(notices: NoticeView[], results: ResultView[], mail
     const cut = result.body.trim().length > context.maxChars ? `\n[Shortened. Read all of it with read_evidence, ref "${result.ref}".]` : "";
     return `<agent-result agent="${result.handle}"${definition} task="${attribute(result.title)}" status="${result.status}" ref="${result.ref}"${handoff}${cause}${reason}>\n${renderBranch(result.work, true)}${claims}${body}${cut}\n</agent-result>`;
   });
+
+  const contestBlocks = contests.map((contest) => renderContest(contest, context.toRoot));
 
   const reportBlocks = reports.map(
     (report) => `<work-report lead="${report.lead}" work="${attribute(report.title)}" event="${report.event}" recorded="${describeAge(report.ageMs)} ago">\n${report.body.trim()}\n</work-report>`,
@@ -1053,5 +1140,5 @@ export function formatUpdates(notices: NoticeView[], results: ResultView[], mail
         "Answer with message_peer when you have something it needs; do not answer only to confirm that you received it.",
     );
   }
-  return [`${SYSTEM_PREFIX} ${head}. ${status.join(" ")}`.trimEnd(), ...noticeBlocks, ...resultBlocks, ...reportBlocks, ...mailBlocks, footer.join(" ")].filter((part) => part !== "").join("\n\n");
+  return [`${SYSTEM_PREFIX} ${head}. ${status.join(" ")}`.trimEnd(), ...noticeBlocks, ...resultBlocks, ...contestBlocks, ...reportBlocks, ...mailBlocks, footer.join(" ")].filter((part) => part !== "").join("\n\n");
 }

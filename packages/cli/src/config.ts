@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { TroperoError } from "@tropero/core";
-import { DEFAULT_HEALTH_EVERY_MS, DEFAULT_LIMITS, LEAD_MODES, type OrchestratorLimits } from "@tropero/orchestrator";
+import { DEFAULT_HEALTH_EVERY_MS, DEFAULT_LIMITS, LEAD_MODES, MAX_CANDIDATES, type OrchestratorLimits } from "@tropero/orchestrator";
 
 export const DEFAULT_PASEO_URL = "ws://127.0.0.1:6767/ws";
 export const DEFAULT_PORT = 6810;
@@ -111,6 +111,14 @@ export const SETTINGS: Setting[] = [
     fallback: [],
     env: "TROPERO_DELEGATE_MODELS",
     describe: "Models a Lead or agent may choose for one delegation, as provider/model; empty means every agent runs on the model of its type",
+  },
+  {
+    key: "delegate.candidates",
+    kind: "integer",
+    fallback: 1,
+    min: 1,
+    max: MAX_CANDIDATES,
+    describe: "Most agents a Lead or agent may start on one task to compare what they commit; each costs a full agent, and it needs a required gate in the project. 1 turns it off",
   },
   { key: "limits.healthEverySeconds", kind: "seconds", fallback: DEFAULT_HEALTH_EVERY_MS / 1000, min: 1, describe: "How often agents are checked for stalls, compaction and strangers" },
   ...LIMITS.map(

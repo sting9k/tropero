@@ -1,5 +1,5 @@
 import type { SQLInputValue } from "node:sqlite";
-import { TroperoError, asMessageId, asSessionId, type MessageId, type SessionId } from "@tropero/core";
+import { TroperoError, asMessageId, asSessionId, type MessageId, type RequestId, type SessionId } from "@tropero/core";
 import type { Brief, Claims, LeadMode, ResultWork } from "./ledger.ts";
 
 type Row = Record<string, unknown>;
@@ -133,7 +133,9 @@ export interface SubmissionRow {
 export interface GateRunRow {
   id: number;
   project: string;
+  /** Lần chạy là của một lần nộp, hoặc của một ứng viên (`requestId`). */
   submissionId: number | null;
+  requestId: RequestId | null;
   gate: string;
   gateHash: string;
   required: boolean;
@@ -146,6 +148,50 @@ export interface GateRunRow {
   excerpt: string;
   logPath: string;
   createdAt: number;
+}
+
+/** Một nhóm ứng viên cho cùng một việc (D79, D91): N agent, mỗi agent một worktree, cùng một lời giao. */
+export interface ContestRow {
+  id: number;
+  ownerId: SessionId;
+  project: string;
+  title: string;
+  /** Commit mọi ứng viên mọc ra. */
+  base: string;
+  /** Commit mà cổng của nhóm được đọc ở đó. */
+  gatesAt: string;
+  /** Số ứng viên chủ đã xin; số đã mở là số mục của nhóm. */
+  asked: number;
+  state: "open" | "judged" | "void";
+  createdAt: number;
+  judgedAt: number | null;
+}
+
+/**
+ * Kết cục của một ứng viên sau lần xét. `listed`: có trong bảng. `same_as`: cùng tree với một bản được liệt kê.
+ * `gate_failed`: trượt một cổng bắt buộc. `no_result`: không có báo cáo dùng được. `no_commit`: nhánh không có commit nào của nó.
+ * `unread`: tropero không đọc được nhánh.
+ */
+export type ContestOutcome = "listed" | "same_as" | "gate_failed" | "no_result" | "no_commit" | "unread";
+
+export interface ContestEntryDetail {
+  head?: string;
+  tree?: string;
+  files?: number;
+  insertions?: number;
+  deletions?: number;
+  /** Nhiệm vụ của ứng viên mà cổng đã chạy trên đầu nhánh của nó: chính nó, hoặc bản cùng tree với nó. */
+  ranAs?: RequestId;
+}
+
+export interface ContestEntryRow {
+  contestId: number;
+  requestId: RequestId;
+  /** Nhãn trong bảng (`A`, `B`, `C`). Bản trùng mang nhãn của bản nó trùng; bản bị loại không có nhãn. */
+  label: string | null;
+  /** `null`: chưa xét. */
+  outcome: ContestOutcome | null;
+  detail: ContestEntryDetail;
 }
 
 /** Một việc cần Manager quyết về một phân công (D76). */
@@ -164,7 +210,7 @@ const ASSIGNMENT_COLUMNS =
 const APPROVAL_COLUMNS = "id, kind, project, subject, asked_by, body, confirm, state, decided_by, note, created_at, told_at, decided_at";
 const REPORT_COLUMNS = "id, assignment_id, event, detail, message_id, created_at";
 const SUBMISSION_COLUMNS = "id, assignment_id, head, target_at, candidate, claims, state, reason, detail, decided_by, integrated_as, created_at, checked_at, decided_at, settled_at";
-const GATE_RUN_COLUMNS = "id, project, submission_id, gate, gate_hash, required, commit_sha, attempt, exit_code, verdict, duration_ms, excerpt, log_path, created_at";
+const GATE_RUN_COLUMNS = "id, project, submission_id, request_id, gate, gate_hash, required, commit_sha, attempt, exit_code, verdict, duration_ms, excerpt, log_path, created_at";
 /** Lời khai của một lần nộp đã hết hạn lưu. */
 const NO_CLAIMS = JSON.stringify({ criteria: [], gaps: "" } satisfies Claims);
 
@@ -270,6 +316,7 @@ function toGateRun(row: Row): GateRunRow {
     id: Number(row.id),
     project: String(row.project),
     submissionId: count(row.submission_id),
+    requestId: text(row.request_id) as RequestId | null,
     gate: String(row.gate),
     gateHash: String(row.gate_hash),
     required: Number(row.required) === 1,
@@ -281,6 +328,33 @@ function toGateRun(row: Row): GateRunRow {
     excerpt: String(row.excerpt),
     logPath: String(row.log_path),
     createdAt: Number(row.created_at),
+  };
+}
+
+const CONTEST_COLUMNS = "id, owner_id, project, title, base, gates_at, asked, state, created_at, judged_at";
+
+function toContest(row: Row): ContestRow {
+  return {
+    id: Number(row.id),
+    ownerId: asSessionId(String(row.owner_id)),
+    project: String(row.project),
+    title: String(row.title),
+    base: String(row.base),
+    gatesAt: String(row.gates_at),
+    asked: Number(row.asked),
+    state: row.state as ContestRow["state"],
+    createdAt: Number(row.created_at),
+    judgedAt: count(row.judged_at),
+  };
+}
+
+function toContestEntry(row: Row): ContestEntryRow {
+  return {
+    contestId: Number(row.contest_id),
+    requestId: String(row.request_id) as RequestId,
+    label: text(row.label),
+    outcome: text(row.outcome) as ContestOutcome | null,
+    detail: row.detail === null || row.detail === undefined ? {} : (JSON.parse(String(row.detail)) as ContestEntryDetail),
   };
 }
 
@@ -572,6 +646,7 @@ export class WorkStore {
   insertGateRun(input: {
     project: string;
     submissionId: number | null;
+    requestId: RequestId | null;
     gate: string;
     gateHash: string;
     required: boolean;
@@ -584,9 +659,10 @@ export class WorkStore {
     logPath: string;
   }): void {
     this.sql.run(
-      "INSERT INTO gate_runs (project, submission_id, gate, gate_hash, required, commit_sha, attempt, exit_code, verdict, duration_ms, excerpt, log_path, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO gate_runs (project, submission_id, request_id, gate, gate_hash, required, commit_sha, attempt, exit_code, verdict, duration_ms, excerpt, log_path, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       input.project,
       input.submissionId,
+      input.requestId,
       input.gate,
       input.gateHash,
       input.required ? 1 : 0,
@@ -604,6 +680,75 @@ export class WorkStore {
   /** Mọi lần thử của các cổng đã chạy cho một lần nộp, theo thứ tự chạy. Dòng của lần thử cuối của một cổng mang kết luận của cổng đó. */
   gateRunsOf(submissionId: number): GateRunRow[] {
     return this.sql.all(`SELECT ${GATE_RUN_COLUMNS} FROM gate_runs WHERE submission_id = ? ORDER BY id`, submissionId).map(toGateRun);
+  }
+
+  /** Mọi lần thử của các cổng đã chạy trên đầu nhánh của một ứng viên, theo thứ tự chạy. Xét lại sau khi tropero chết thì có thêm dòng. */
+  gateRunsOfRequest(requestId: RequestId): GateRunRow[] {
+    return this.sql.all(`SELECT ${GATE_RUN_COLUMNS} FROM gate_runs WHERE request_id = ? ORDER BY id`, requestId).map(toGateRun);
+  }
+
+  // --- Nhóm ứng viên (D79, D91) ---
+
+  insertContest(input: { ownerId: SessionId; project: string; title: string; base: string; gatesAt: string; asked: number }): ContestRow {
+    const id = this.sql.insert(
+      "INSERT INTO contests (owner_id, project, title, base, gates_at, asked, state, created_at) VALUES (?, ?, ?, ?, ?, ?, 'open', ?)",
+      input.ownerId,
+      input.project,
+      input.title,
+      input.base,
+      input.gatesAt,
+      input.asked,
+      this.sql.now(),
+    );
+    return this.getContest(id) as ContestRow;
+  }
+
+  /** Một ứng viên đã mở: nhiệm vụ của nó thuộc nhóm này. */
+  addContestEntry(contestId: number, requestId: RequestId): void {
+    this.sql.run("INSERT INTO contest_entries (request_id, contest_id) VALUES (?, ?)", requestId, contestId);
+  }
+
+  getContest(id: number): ContestRow | null {
+    const row = this.sql.get(`SELECT ${CONTEST_COLUMNS} FROM contests WHERE id = ?`, id);
+    return row ? toContest(row) : null;
+  }
+
+  /** Các nhóm chưa có kết luận, cũ trước. */
+  openContests(): ContestRow[] {
+    return this.sql.all(`SELECT ${CONTEST_COLUMNS} FROM contests WHERE state = 'open' ORDER BY id`).map(toContest);
+  }
+
+  /** Các ứng viên của một nhóm, theo thứ tự được mở. */
+  contestEntries(contestId: number): ContestEntryRow[] {
+    return this.sql.all("SELECT request_id, contest_id, label, outcome, detail FROM contest_entries WHERE contest_id = ? ORDER BY rowid", contestId).map(toContestEntry);
+  }
+
+  /** Mục của một agent trong nhóm nó là ứng viên; `null`: agent thường. */
+  contestEntryOfSession(sessionId: SessionId): ContestEntryRow | null {
+    const row = this.sql.get("SELECT e.request_id, e.contest_id, e.label, e.outcome, e.detail FROM contest_entries e JOIN requests q ON q.id = e.request_id WHERE q.target_id = ?", sessionId);
+    return row ? toContestEntry(row) : null;
+  }
+
+  /** Nhóm mà một nhiệm vụ là ứng viên của nó; `null`: nhiệm vụ thường. */
+  contestOfRequest(requestId: RequestId): ContestRow | null {
+    const row = this.sql.get(`SELECT ${CONTEST_COLUMNS.split(", ").map((column) => `c.${column}`).join(", ")} FROM contests c JOIN contest_entries e ON e.contest_id = c.id WHERE e.request_id = ?`, requestId);
+    return row ? toContest(row) : null;
+  }
+
+  /** Ghi kết luận của một lần xét, một lần: nhóm đã có kết luận hoặc đã bị bỏ thì không gì đổi, và hàm trả `false`. */
+  judgeContest(id: number, entries: ReadonlyArray<Pick<ContestEntryRow, "requestId" | "label" | "outcome" | "detail">>): boolean {
+    return this.sql.transaction(() => {
+      if (this.sql.run("UPDATE contests SET state = 'judged', judged_at = ? WHERE id = ? AND state = 'open'", this.sql.now(), id) === 0) return false;
+      for (const entry of entries) {
+        this.sql.run("UPDATE contest_entries SET label = ?, outcome = ?, detail = ? WHERE contest_id = ? AND request_id = ?", entry.label, entry.outcome, JSON.stringify(entry.detail), id, entry.requestId);
+      }
+      return true;
+    });
+  }
+
+  /** Bỏ một nhóm chưa có kết luận: chủ đã đóng, hoặc không ứng viên nào mở được. */
+  voidContest(id: number): boolean {
+    return this.sql.run("UPDATE contests SET state = 'void' WHERE id = ? AND state = 'open'", id) > 0;
   }
 
   /** Bỏ phần văn bản của các lần nộp và lần chạy cổng của một phân công đã hết hạn lưu (D64); dòng và kết luận ở lại. */

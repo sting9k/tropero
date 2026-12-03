@@ -323,6 +323,8 @@ export interface OrchestratorOptions {
   peers?: boolean;
   /** Model mà Lead và agent được chọn cho từng lần giao, dạng `provider/model` (D52). Rỗng (mặc định): không có lựa chọn nào. */
   modelChoices?: readonly string[];
+  /** Số agent nhiều nhất mà một lần giao được mở cho cùng một việc (D79): 1 (mặc định, tắt), 2 hoặc 3. */
+  candidates?: number;
   /** Chu kỳ quét toàn bộ, phòng khi lỡ sự kiện. */
   sweepMs?: number;
   /** Gom các sự kiện tới sát nhau vào một lần xử lý. */
@@ -362,6 +364,8 @@ export interface AgentView {
   ageMs: number;
   /** Câu hỏi đang chờ trả lời, khi `state` là `blocked`. */
   question?: string;
+  /** Ứng viên đã xong của một nhóm chưa có bảng: kết quả của nó không đi riêng (D91). */
+  compared?: true;
 }
 
 /** Một phiên trong khung nhìn của một cây. */
@@ -589,6 +593,26 @@ export interface Delegation {
   writes: string[] | null;
   /** Agent làm việc trong worktree riêng (D78): nhánh, commit nó mọc ra, và số thay đổi chưa commit của chủ không có trong đó. */
   place?: { branch: string; base: string; ownerDirty: number } | null;
+}
+
+/** Trần của `candidates` (D79): quá ba thì bộ chọn, không phải việc sinh, là nút cổ chai. */
+export const MAX_CANDIDATES = 3;
+
+/** Thứ một lời gọi `delegate_agent` mang. */
+export type DelegateInput = TermsInput & { agentType: string; title: string; task: string; files?: string[]; model?: string; thinking?: string; isolation?: "worktree" };
+
+/** Kết quả của một lời giao: một agent, hoặc một nhóm ứng viên cho cùng một việc (D79, D91). */
+export interface CandidateDelegation {
+  title: string;
+  /** Số agent đã xin, và các agent đã mở được. */
+  asked: number;
+  started: Delegation[];
+  /** Lý do của từng agent không mở được. */
+  failed: string[];
+  /** Commit các ứng viên mọc ra; `null`: lời giao thường. */
+  base: string | null;
+  /** Tên các lệnh của người sẽ chạy trên mỗi ứng viên, theo thứ tự. */
+  gates: string[];
 }
 
 export const DEFAULT_LIMITS: OrchestratorLimits = {

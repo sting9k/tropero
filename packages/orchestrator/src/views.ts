@@ -62,6 +62,7 @@ export class Views {
         state: this.stateOf(child, request, question, connected),
         ageMs: now - (question?.createdAt ?? request.taskAt),
         ...(question ? { question: question.body } : {}),
+        ...(request.state !== "accepted" && this.ledger.work.contestOfRequest(request.id)?.state === "open" ? { compared: true as const } : {}),
       });
     }
     return views;

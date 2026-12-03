@@ -61,7 +61,7 @@ const READ_EVIDENCE = {
  * `models`: các model được chọn cho từng lần giao (D52); rỗng thì lược đồ không có `model` và `thinking`.
  * `isolation`: thư mục của người gọi nằm trong một repo Git, nên agent có thể được cho worktree riêng (D78).
  */
-export function delegateTool(roster: string, maxActive: number, models: readonly string[], isolation = false): ToolDefinition {
+export function delegateTool(roster: string, maxActive: number, models: readonly string[], isolation = false, candidates = 1): ToolDefinition {
   return {
     name: "delegate_agent",
     description:
@@ -90,6 +90,18 @@ export function delegateTool(roster: string, maxActive: number, models: readonly
                 enum: ["worktree"],
                 description:
                   "Give the agent a Git worktree of its own, on a branch of its own that starts from the commit your directory is at. Your uncommitted changes are not in it. It cannot disturb your files or another agent's, so it may be given a lane that another agent holds; tropero reads its branch when it reports and tells you which files it changed and which of them are outside its lane. Nothing reaches your directory until you merge that branch. Leave it out to start the agent in your own directory.",
+              },
+            }
+          : {}),
+        ...(isolation && candidates > 1
+          ? {
+              candidates: {
+                type: "integer",
+                minimum: 2,
+                maximum: candidates,
+                description:
+                  "Start this many agents on the same task instead of one, each in a worktree of its own, and get one comparison instead of their separate results: tropero runs the project's gates on what each commits and lists those that pass. " +
+                  "Every candidate costs a full agent, so use it only where a second attempt is worth that: a hard change with more than one sound approach. Refused when the project has no required gate.",
               },
             }
           : {}),
@@ -592,6 +604,14 @@ export function optionalCount(input: Record<string, unknown>, tool: string, fiel
 }
 
 /** Đọc `status` của `report_result`. */
+/** Đọc `candidates` của `delegate_agent`: số agent cho cùng một việc (D79), hoặc `null` khi lời giao là một agent. Trần do người đặt được kiểm ở nơi mở nhóm. */
+export function parseCandidates(input: Record<string, unknown>, tool: string): number | null {
+  const value = input.candidates;
+  if (value === undefined || value === null || value === 1) return null;
+  if (typeof value === "number" && Number.isInteger(value) && value >= 2) return value;
+  throw new TroperoError({ category: "invalid_request", operation: `tool.${tool}`, message: '"candidates" must be a whole number, 2 or more.', nextAction: "Leave it out to start one agent." });
+}
+
 /** Đọc `isolation` của `delegate_agent`: `true` khi agent được cho worktree riêng (D78). */
 export function parseIsolation(input: Record<string, unknown>, tool: string): boolean {
   const value = input.isolation;

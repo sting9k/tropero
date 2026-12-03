@@ -23,6 +23,7 @@ import {
   type AgentOutcome,
   type Brief,
   type Claims,
+  type ContestRow,
   type CriterionClaim,
   type LeadMode,
   type Ledger,
@@ -39,7 +40,7 @@ import { TreeBudgets } from "./budget.ts";
 import { Audit } from "./audit.ts";
 import { Evidence, RESULT_REF, RESULT_REFS, endedCleanly } from "./evidence.ts";
 import { formatTokens, isRunning, label } from "./format.ts";
-import { describeAgents, describeDelegatedWork, describeDelegation, describeError, describeIntegration, describeStop, describeSubmitted, describeWorkEnd, describeWorkStop, stopFailures } from "./describe.ts";
+import { describeAgents, describeCandidates, describeDelegatedWork, describeDelegation, describeError, describeIntegration, describeStop, describeSubmitted, describeWorkEnd, describeWorkStop, stopFailures } from "./describe.ts";
 import { Intents } from "./intent.ts";
 import { Models } from "./models.ts";
 import { RootHealth } from "./root-health.ts";
@@ -88,6 +89,7 @@ import {
   optionalText,
   parseCriteria,
   parseLimit,
+  parseCandidates,
   parseIsolation,
   parseOutcome,
   requireList,
@@ -97,10 +99,13 @@ import {
   DEFAULT_HEALTH_EVERY_MS,
   DEFAULT_LIMITS,
   LEAD_MODES,
+  MAX_CANDIDATES,
   MCP_SERVER_NAME,
   classifyFailure,
   type AgentView,
   type AuditReport,
+  type CandidateDelegation,
+  type DelegateInput,
   type Delegation,
   type EndReason,
   type InboxItem,
@@ -371,6 +376,13 @@ export class Orchestrator implements ToolSurface {
       stopAgents: async (seat, detail, operation) => (await this.stopEach(this.agentsOf(seat), detail, operation, true)).map(({ target, report }) => ({ agent: target.handle ?? target.id, report })),
       // Một lần nộp chưa nói việc đã xong: lời khai được kiểm như của một báo cáo `partial`, nên tiêu chí chưa đạt vẫn nộp được.
       claimProblems: (callerId, acceptance, criteria) => this.reportProblems(callerId, acceptance, { status: "partial", criteria }),
+      candidates: Math.min(Math.max(Math.trunc(options.candidates ?? 1), 1), MAX_CANDIDATES),
+      rootOf: (id) => this.ledger.getSession(this.rootOf(id)),
+      alert: (requestId, body) => {
+        const request = this.ledger.getRequest(requestId);
+        const target = request ? this.ledger.getSession(request.targetId) : null;
+        if (request && target) this.alert(target, request, "candidates", body, { ref: `candidates:${requestId}` });
+      },
     });
   }
 
@@ -736,32 +748,77 @@ export class Orchestrator implements ToolSurface {
    * Giao một nhiệm vụ cho một agent mới. Trả về ngay khi agent được chấp nhận; kết quả tới sau bằng tin nhắn.
    * Lời giao gồm phần văn tự do (`task`) và phần tropero giữ nguyên rồi kiểm lại lúc báo cáo: tiêu chí nhận, ràng buộc, làn ghi.
    */
-  async delegate(
-    callerId: SessionId,
-    input: TermsInput & { agentType: string; title: string; task: string; files?: string[]; model?: string; thinking?: string; isolation?: "worktree" },
-  ): Promise<Delegation> {
+  async delegate(callerId: SessionId, input: DelegateInput): Promise<Delegation> {
+    return (await this.startAgents(callerId, input, null)).started[0] as Delegation;
+  }
+
+  /**
+   * Giao cùng một nhiệm vụ cho `candidates` agent, mỗi agent một worktree từ cùng một commit (D79, D91). Chủ nhận một bảng so các
+   * bản qua được cổng của dự án, không nhận từng kết quả. Ứng viên nào không mở được thì nằm ở `failed`; không cái nào mở được
+   * thì lời gọi ném lỗi của cái đầu tiên.
+   */
+  delegateCandidates(callerId: SessionId, input: DelegateInput, candidates: number): Promise<CandidateDelegation> {
+    return this.startAgents(callerId, input, candidates);
+  }
+
+  private async startAgents(callerId: SessionId, input: DelegateInput, candidates: number | null): Promise<CandidateDelegation> {
     const operation = "orchestrator.delegate";
     const caller = this.requireCaller(callerId, operation);
     const own = this.requireDelegator(caller, operation);
     const definition = this.resolveDefinition(caller, input.agentType, operation);
     const plan = await this.models.plan(caller, definition, input, operation);
+    const terms = candidates === null ? null : await this.work.contests.terms(caller, candidates, operation);
     // Từ đây tới lúc giữ chỗ không có lần `await` nào: sức chứa và làn được xét rồi giữ trong cùng một nhịp.
     this.requireSettledHost(caller, operation);
-    this.requireCapacity(caller, own, operation);
-    const isolated = input.isolation === "worktree";
+    const count = candidates ?? 1;
+    this.requireCapacity(caller, own, operation, count);
+    const isolated = terms !== null || input.isolation === "worktree";
     // Agent có worktree riêng không chia thư mục với ai: làn của nó chỉ phải nằm trong làn của người giao (D78).
     const writes = this.claimLane(caller, own, definition.name, input.writes ?? null, null, operation, isolated ? null : caller.cwd);
-
-    const id = newSessionId();
-    const requestId = newRequestId();
-    const handle = `${definition.name}-${this.ledger.nextSequence(`handle:${definition.name}`)}`;
     const identity: Identity = { role: "agent", cwd: caller.cwd, project: null, definition: definition.name, depth: this.depthOf(caller.id) + 1, managed: false };
-    // Giữ chỗ trước lần `await` đầu tiên: từ đây agent này đã tính vào sức chứa của chủ và của cây, và đã giữ làn của nó.
-    this.starting.set(id, { ...identity, ownerId: caller.id, rootId: this.rootOf(caller.id), handle, writes, apart: isolated });
+    // Giữ chỗ trước lần `await` đầu tiên: từ đây các agent này đã tính vào sức chứa của chủ và của cây, và đã giữ làn của chúng.
+    const seats = Array.from({ length: count }, () => {
+      const seat = { id: newSessionId(), requestId: newRequestId(), handle: `${definition.name}-${this.ledger.nextSequence(`handle:${definition.name}`)}` };
+      this.starting.set(seat.id, { ...identity, ownerId: caller.id, rootId: this.rootOf(caller.id), handle: seat.handle, writes, apart: isolated });
+      return seat;
+    });
+    const contest = terms ? this.work.contests.open(caller, terms, input.title, count) : null;
+    const started: Delegation[] = [];
+    const failed: unknown[] = [];
+    try {
+      // Từng agent một: hai lệnh `git worktree add` chạy cùng lúc trên một repo tranh khoá của nhau.
+      for (const seat of seats) {
+        try {
+          started.push(await this.startAgent(caller, own, definition, plan, input, { ...seat, identity, writes, isolated, contest, base: terms?.base ?? null }, operation));
+        } catch (error) {
+          // Một lời giao thường hỏng thì hỏng; một nhóm thì chạy với các ứng viên mở được.
+          if (!contest) throw error;
+          failed.push(error);
+        }
+      }
+    } finally {
+      for (const seat of seats) this.starting.delete(seat.id);
+      if (contest) this.work.contests.launched(contest);
+    }
+    if (started.length === 0) throw failed[0];
+    return { title: input.title, asked: count, started, failed: failed.map((error) => (error instanceof Error ? error.message : String(error))), base: terms?.base ?? null, gates: terms?.gates ?? [] };
+  }
+
+  /** Mở một agent đã được giữ chỗ, và ghi nhiệm vụ của nó trong cùng giao dịch ghi phiên. */
+  private async startAgent(
+    caller: SessionRow,
+    own: RequestRow | null,
+    definition: AgentDefinition,
+    plan: Awaited<ReturnType<Models["plan"]>>,
+    input: DelegateInput,
+    seat: { id: SessionId; requestId: RequestRow["id"]; handle: string; identity: Identity; writes: string[] | null; isolated: boolean; contest: ContestRow | null; base: string | null },
+    operation: string,
+  ): Promise<Delegation> {
+    const { id, requestId, handle, identity, writes } = seat;
     let place: Place | null = null;
     let opened: SessionRow | null = null;
     try {
-      place = isolated ? await this.work.isolation.create(caller, handle, operation) : null;
+      place = seat.isolated ? await this.work.isolation.create(caller, handle, operation, seat.base) : null;
       const cwd = place?.cwd ?? caller.cwd;
       // Agent có tool của tropero thì phải kết thúc bằng `report_result` kèm ticket; không có thì tin cuối là kết quả.
       const ticket = this.hasTools(plan.spec.provider) ? newTicket() : null;
@@ -819,6 +876,7 @@ export class Orchestrator implements ToolSurface {
               intentId: intent?.id ?? null,
             });
             this.ledger.setAttachments(requestId, attached.items);
+            if (seat.contest) this.ledger.work.addContestEntry(seat.contest.id, requestId);
           },
         },
       );
@@ -1344,6 +1402,16 @@ export class Orchestrator implements ToolSurface {
     const operation = "orchestrator.interrupt";
     const caller = this.requireCaller(callerId, operation);
     const target = this.resolveAgent(caller, input.agent, operation);
+    // Một ứng viên đổi việc thì nhóm của nó không còn so được gì (D91).
+    const contest = this.work.contests.openContestOf(target.id);
+    if (contest) {
+      throw new TroperoError({
+        category: "invalid_request",
+        operation,
+        message: `${input.agent} is one of the candidates for "${contest.title}", so it cannot be given a different task while they are being compared.`,
+        nextAction: "Use steer_agent to add guidance, or stop_agent to take it out of the comparison.",
+      });
+    }
     const attached = this.evidence.attach(caller, input.files ?? [], operation, this.requireOpenTask(target, operation).reportMode === "tool");
     const own = this.ledger.openRequestOf(caller.id);
     const intent = await this.intents.capture(caller, own);
@@ -1782,7 +1850,7 @@ export class Orchestrator implements ToolSurface {
         case "delegate_agent": {
           const title = cleanTitle(text("title"));
           const chosen = { model: optionalText(input, "model"), thinking: optionalText(input, "thinking") };
-          const delegation = await this.delegate(session.id, {
+          const given: DelegateInput = {
             agentType: text("agent_type"),
             title,
             task: text("task"),
@@ -1791,8 +1859,10 @@ export class Orchestrator implements ToolSurface {
             ...(chosen.model !== undefined ? { model: chosen.model } : {}),
             ...(chosen.thinking !== undefined ? { thinking: chosen.thinking } : {}),
             ...(parseIsolation(input, name) ? { isolation: "worktree" as const } : {}),
-          });
-          return { text: describeDelegation(delegation, title) };
+          };
+          const candidates = parseCandidates(input, name);
+          if (candidates !== null) return { text: describeCandidates(await this.delegateCandidates(session.id, given, candidates)) };
+          return { text: describeDelegation(await this.delegate(session.id, given), title) };
         }
         case "list_agents":
           return { text: describeAgents(this.views.listAgents(session.id)) };
@@ -2603,11 +2673,18 @@ export class Orchestrator implements ToolSurface {
    */
   private async dispatch(ownerId: SessionId): Promise<void> {
     const notices = this.ledger.undeliveredNotices(ownerId).slice(0, this.limits.batchMaxResults);
-    const results = this.ledger.undeliveredResults(ownerId).slice(0, this.limits.batchMaxResults);
+    // Kết quả của một nhóm ứng viên không đi lẻ (D91): nhóm chưa có kết luận thì chúng được giữ lại, có rồi thì đi thành một bảng.
+    const pending = this.ledger.undeliveredResults(ownerId);
+    const sorted = this.work.contests.sort(pending);
+    const results = sorted.plain.slice(0, this.limits.batchMaxResults);
+    const contests = sorted.judged;
+    const compared = contests.flatMap((group) => group.results);
+    // Còn kết quả bị giữ: nhóm của chúng có thể vừa đủ, và được xét ngay thay vì chờ vòng quét.
+    if (pending.length > sorted.plain.length + compared.length) this.work.contests.advance(this.clock.now());
     const mail = this.ledger.undeliveredMail(ownerId).slice(0, this.limits.batchMaxResults);
     const owner = this.ledger.getSession(ownerId);
     const reports = owner && owner.closedAt === null && owner.role === "manager" && owner.project !== null ? this.work.pendingReports(owner.project, this.limits.batchMaxResults) : [];
-    if (notices.length === 0 && results.length === 0 && mail.length === 0 && reports.length === 0) return;
+    if (notices.length === 0 && results.length === 0 && compared.length === 0 && mail.length === 0 && reports.length === 0) return;
     if ((owner && this.heldWhy(owner) !== null) || this.ledger.unconfirmedMessages(ownerId).some((message) => message.kind === UPDATES_KIND)) return;
 
     if (owner && owner.closedAt === null) {
@@ -2615,7 +2692,7 @@ export class Orchestrator implements ToolSurface {
       // Phiên của một ghế mất khỏi host: ghi chú, kết quả và thư nằm lại trong sổ cái cho phiên thay nó, và người dùng được báo ngay.
       if (!live && isSeat(owner.role)) return this.roots.advise(owner.id, "gone");
       if (live && isRunning(live.status)) return;
-      const newest = Math.max(...[...notices, ...results, ...mail, ...reports].map((item) => item.createdAt));
+      const newest = Math.max(...[...notices, ...results, ...compared, ...mail, ...reports].map((item) => item.createdAt));
       const wait = newest + this.coalesceMs - this.clock.now();
       if (wait > 0) return this.schedule(wait);
     }
@@ -2623,6 +2700,7 @@ export class Orchestrator implements ToolSurface {
     // Đọc Git và transcript trước khi dựng tin: từ dòng kế tới lúc ghi tin không còn lần chờ nào. Kết quả của agent có worktree
     // riêng được đo trên nhánh của nó ở đây (D90), rồi đọc lại từ sổ cái kèm số đo.
     if (results.length > 0) await this.work.isolation.measure();
+    const contestViews = contests.map((group) => this.work.contests.view(group.contest));
     const measured = results.map((result) => this.ledger.getResult(result.id) ?? result);
     const reportViews = await this.work.reportViews(reports, ownerId);
     const asked = new Set(notices.filter((notice) => notice.kind === "question").map((notice) => notice.sessionId));
@@ -2632,6 +2710,7 @@ export class Orchestrator implements ToolSurface {
       measured.map((result) => this.evidence.view(result)),
       mail.map((entry) => this.supervision.view(entry)),
       reportViews,
+      contestViews,
       {
         // Ghế giám sát không có agent của riêng nó: không có gì để kể ở dòng trạng thái.
         working: owner && owner.role !== "lead" && owner.role !== "agent" ? null : open.filter((agent) => !agent.blocked),
@@ -2645,9 +2724,9 @@ export class Orchestrator implements ToolSurface {
     );
     // Tin và việc gắn các mục vào tin nằm trong một giao dịch: không mục nào đi hai tin.
     const message = this.ledger.transaction(() => {
-      const row = this.ledger.enqueueMessage({ recipientId: ownerId, kind: UPDATES_KIND, body, behavior: "queue", refId: results[0]?.id ?? notices[0]?.id ?? null });
+      const row = this.ledger.enqueueMessage({ recipientId: ownerId, kind: UPDATES_KIND, body, behavior: "queue", refId: results[0]?.id ?? compared[0]?.id ?? notices[0]?.id ?? null });
       this.ledger.assignNotices(notices.map((notice) => notice.id), row.id);
-      this.ledger.assignResults(results.map((result) => result.id), row.id);
+      this.ledger.assignResults([...results, ...compared].map((result) => result.id), row.id);
       this.ledger.assignMail(mail.map((entry) => entry.id), row.id);
       this.ledger.work.assignReports(reports.map((report) => report.id), row.id);
       return row;
@@ -2909,11 +2988,24 @@ export class Orchestrator implements ToolSurface {
    * Ba trần của việc giao (D25): số agent cùng lúc của một chủ, số agent cùng mở trong cả cây, và số lần giao trong một nhiệm vụ.
    * Phiên đang được tạo chưa có trong sổ cái nhưng đã chiếm chỗ: nhiều lời gọi song song không vượt được trần.
    */
-  private requireCapacity(caller: SessionRow, own: RequestRow | null, operation: string): void {
+  private requireCapacity(caller: SessionRow, own: RequestRow | null, operation: string, count = 1): void {
     const refuse = (message: string, nextAction: string) => new TroperoError({ category: "agent_busy", operation, message, nextAction });
     const reserved = [...this.starting.values()];
     const active = this.views.openAgents(caller.id);
     const starting = reserved.filter((entry) => entry.ownerId === caller.id).length;
+    const rootId = this.rootOf(caller.id);
+    const inTree = this.subtree(rootId).filter((id) => this.ledger.openRequestOf(id) !== null).length + reserved.filter((entry) => entry.rootId === rootId && entry.ownerId !== null).length;
+    const given = own ? this.ledger.countRequestsBy(caller.id, own.taskAt) + starting : 0;
+    if (count > 1) {
+      // Một nhóm ứng viên vào cả nhóm hoặc không vào: thiếu chỗ cho một ứng viên là thiếu chỗ cho lời gọi.
+      const room = Math.min(this.limits.maxActiveAgents - active.length - starting, this.limits.maxTreeAgents - inTree, own ? this.limits.maxDelegationsPerTask - given : count);
+      if (room < count) {
+        throw refuse(
+          `${count} candidates need room for ${count} agents, and ${room <= 0 ? "there is none" : `there is room for ${room}`}: the limits are ${this.limits.maxActiveAgents} agents of yours at once, ${this.limits.maxTreeAgents} in one tree${own ? `, and ${this.limits.maxDelegationsPerTask} delegations in one task` : ""}.`,
+          room >= 2 ? `Ask for ${room} candidates, or wait for a result to arrive.` : 'Leave out "candidates" to start one agent, or wait for a result to arrive.',
+        );
+      }
+    }
     if (active.length + starting >= this.limits.maxActiveAgents) {
       throw refuse(
         active.length > 0
@@ -2922,17 +3014,13 @@ export class Orchestrator implements ToolSurface {
         "Do other work or end your turn; delegate more once a result has arrived.",
       );
     }
-    const rootId = this.rootOf(caller.id);
-    const inTree = this.subtree(rootId).filter((id) => this.ledger.openRequestOf(id) !== null).length + reserved.filter((entry) => entry.rootId === rootId && entry.ownerId !== null).length;
     if (inTree >= this.limits.maxTreeAgents) {
       throw refuse(
         `${inTree} agents are already working under ${this.ledger.getSession(rootId)?.handle ?? "the lead"}, counting the agents of your agents, which is the limit for one tree.`,
         "Wait for a result to arrive, or do this part yourself.",
       );
     }
-    if (!own) return;
-    const given = this.ledger.countRequestsBy(caller.id, own.taskAt) + starting;
-    if (given >= this.limits.maxDelegationsPerTask) {
+    if (own && given >= this.limits.maxDelegationsPerTask) {
       throw refuse(`You have already delegated ${plural(given, "time", "times")} on this task, which is the limit.`, 'Do the rest yourself, or report what is left under "gaps".');
     }
   }
@@ -3112,7 +3200,7 @@ export class Orchestrator implements ToolSurface {
       roster = `(agent definitions failed to load: ${error instanceof Error ? error.message : String(error)})`;
     }
     const names = new Set(own.map((tool) => tool.name));
-    return [...own, delegateTool(roster, this.limits.maxActiveAgents, this.modelChoices, this.work.isolation.offered(identity.cwd)), ...OWNER_TOOLS.filter((tool) => !names.has(tool.name)), ...this.work.tools(identity), ...this.supervision.tools(identity)];
+    return [...own, delegateTool(roster, this.limits.maxActiveAgents, this.modelChoices, this.work.isolation.offered(identity.cwd), this.work.contests.max), ...OWNER_TOOLS.filter((tool) => !names.has(tool.name)), ...this.work.tools(identity), ...this.supervision.tools(identity)];
   }
 
 }

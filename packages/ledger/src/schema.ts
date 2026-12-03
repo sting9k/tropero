@@ -647,4 +647,35 @@ export const MIGRATIONS: readonly string[] = [
   -- Thứ tropero đọc được trên nhánh của agent lúc giao kết quả, dạng JSON. NULL: agent không có worktree riêng, hoặc chưa được đo.
   ALTER TABLE results ADD COLUMN work TEXT;
   `,
+  // 19: nhóm ứng viên cho cùng một việc (D79, D91).
+  `
+  CREATE TABLE contests (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id   TEXT NOT NULL REFERENCES sessions(id),
+    project    TEXT NOT NULL,
+    title      TEXT NOT NULL,
+    -- Commit mọi ứng viên mọc ra, và commit mà cổng của nhóm được đọc ở đó.
+    base       TEXT NOT NULL,
+    gates_at   TEXT NOT NULL,
+    -- Số ứng viên chủ đã xin; số đã mở là số dòng contest_entries.
+    asked      INTEGER NOT NULL,
+    -- open: còn ứng viên đang làm, hoặc đang được xét. judged: kết luận đã ghi. void: chủ đã đóng trước khi có kết luận.
+    state      TEXT NOT NULL CHECK (state IN ('open', 'judged', 'void')),
+    created_at INTEGER NOT NULL,
+    judged_at  INTEGER
+  ) STRICT;
+  CREATE INDEX contests_open ON contests(id) WHERE state = 'open';
+
+  CREATE TABLE contest_entries (
+    request_id TEXT PRIMARY KEY REFERENCES requests(id),
+    contest_id INTEGER NOT NULL REFERENCES contests(id),
+    -- Nhãn trong bảng giao cho chủ (A, B, C); chỉ bản được liệt kê có nhãn.
+    label      TEXT,
+    -- NULL: chưa xét.
+    outcome    TEXT CHECK (outcome IN ('listed', 'same_as', 'gate_failed', 'no_result', 'no_commit', 'unread')),
+    -- JSON: đầu nhánh, tree, diffstat, bản đại diện của một bản trùng.
+    detail     TEXT
+  ) STRICT;
+  CREATE INDEX contest_entries_by_contest ON contest_entries(contest_id);
+  `,
 ];

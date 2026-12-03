@@ -1,9 +1,9 @@
-import { createHash } from "node:crypto";
 import path from "node:path";
 import { TroperoError, type Clock, type SessionId } from "@tropero/core";
-import { advanceBranch, buildCandidate, changedPaths, checkoutDetached, currentBranch, diffStat, isAncestor, mergeBase, resolveCommit, treeState, underPrefix } from "@tropero/git";
+import { advanceBranch, buildCandidate, changedPaths, currentBranch, diffStat, isAncestor, mergeBase, resolveCommit, treeState, underPrefix } from "@tropero/git";
 import type { ApprovalRow, AssignmentRow, Claims, CriterionClaim, GateRunRow, Ledger, ReturnReason, SessionRow, SubmissionRow, WorkReportRow, WorkStore, WorktreeRow } from "@tropero/ledger";
-import { DECLARATION_DIR, passed, runGate, type Declared, type Gate, type ProjectDeclaration } from "@tropero/project";
+import { DECLARATION_DIR, type Declared } from "@tropero/project";
+import { SETUP_GATE, gateSteps, type GateLine } from "./gates.ts";
 import { laneOutside } from "./lanes.ts";
 import { criterionId, describeAge, gateVerdict, plural, quoteAgentText, renderClaims, submissionIntegrated, submissionReturned, truncateMiddle, type GateFailure, type ReturnView } from "./messages.ts";
 import type { Decision, InboxItem, Landing, OrchestratorLimits, Submitted } from "./types.ts";
@@ -20,10 +20,6 @@ export const DECISION_VOID = "decision_void";
 export const RETURNED_OFTEN = "returned_often";
 export const BLOCKED = "blocked";
 
-/** Tên của lệnh `worktree.setup` trong `gate_runs`. Tên cổng của người không chứa dấu chấm, nên không trùng được. */
-const SETUP_GATE = "worktree.setup";
-/** Thư mục của worktree chạy cổng, cạnh các worktree của Lead (tên của chúng luôn bắt đầu bằng `lead-`). */
-const GATES_DIR = "gates";
 /** Git báo lỗi: thử lại sau chừng này. Chờ người hoặc chờ thứ chỉ người sửa được: xét lại thưa hơn. */
 const RETRY_MS = 60_000;
 const RECHECK_MS = 10 * 60_000;
@@ -89,8 +85,8 @@ export interface SubmissionDeps {
   /** Điều người khai cho dự án ở một commit; dự án chưa được tin thì là các mặc định (D74, D80). */
   declared(project: string, commit: string): Promise<Declared>;
   trusted(project: string): boolean;
-  /** Thư mục chứa các worktree của một dự án. */
-  root(project: string): Promise<string>;
+  /** Hàng chạy cổng của các dự án, dùng chung với các nhóm ứng viên. */
+  gates: GateLine;
   /** Các chỗ một bộ lời khai không khớp với tiêu chí của phân công. */
   claimProblems(callerId: SessionId, acceptance: string[], criteria: CriterionClaim[]): string[];
 }
@@ -211,7 +207,7 @@ export class Submissions {
       target: shortRef(target),
       head: submission.head,
       lane: assignment.brief.writes,
-      gates: declared === null || !declared.ok ? null : this.steps(declared.declaration).map((gate) => gate.name),
+      gates: declared === null || !declared.ok ? null : gateSteps(declared.declaration).map((gate) => gate.name),
       replaced: withdrawn.length > 0,
     };
   }
@@ -309,17 +305,6 @@ export class Submissions {
     }
   }
 
-  /** Các lệnh của người chạy trên một ứng viên, theo thứ tự: lệnh dựng (nếu có) rồi các cổng như người khai. */
-  private steps(declaration: ProjectDeclaration): Gate[] {
-    const setup = declaration.worktree.setup;
-    return [
-      ...(setup === null
-        ? []
-        : [{ name: SETUP_GATE, run: setup, required: true, timeoutSeconds: declaration.worktree.setupTimeoutSeconds, retries: 0, hash: createHash("sha256").update(setup).digest("hex").slice(0, 16) }]),
-      ...declaration.gates,
-    ];
-  }
-
   private async examine(submission: SubmissionRow, assignment: AssignmentRow, worktree: WorktreeRow, signal: AbortSignal): Promise<void> {
     const { id, head } = submission;
     const project = assignment.project;
@@ -362,8 +347,8 @@ export class Submissions {
     if (candidate.kind === "base_moved") return this.sendBack(submission, "checking", "base_moved", { files: candidate.conflicts }, { targetAt: tip });
     if (candidate.kind === "conflict") return this.sendBack(submission, "checking", "conflict", { files: candidate.files }, { targetAt: tip });
 
-    const steps = this.steps(declaration);
-    const failure = await this.runGates(submission, project, candidate.commit, steps, signal);
+    const steps = gateSteps(declaration);
+    const failure = await this.deps.gates.run({ project, commit: candidate.commit, steps, label: `submission-${id}`, of: { submissionId: id, requestId: null }, signal });
     if (!mine()) return;
     if (failure) return this.sendBack(submission, "checking", "gate_failed", { gate: { ...failure, merged: candidate.merged } }, { targetAt: tip, candidate: candidate.commit });
 
@@ -396,54 +381,6 @@ export class Submissions {
       return true;
     });
     if (moved) this.deps.wake();
-  }
-
-  /**
-   * Chạy các lệnh của người trên ứng viên, trong worktree chạy cổng của dự án, và ghi mỗi lần thử vào sổ cái. Dừng ở lệnh bắt buộc
-   * đầu tiên không đạt: thứ tự khai là thứ tự người muốn, và hàng đợi của cả dự án đang chờ. Trả lệnh đã trượt, hoặc `null`.
-   */
-  private async runGates(submission: SubmissionRow, project: string, commit: string, steps: Gate[], signal: AbortSignal): Promise<GateFailure | null> {
-    if (steps.length === 0) return null;
-    const root = await this.deps.root(project);
-    const cwd = path.join(root, GATES_DIR);
-    await checkoutDetached(project, { path: cwd, commit, reason: "tropero: where the gates of this project run" });
-    const logDir = path.join(this.deps.dir as string, "logs", "gates", path.basename(root));
-    for (const [index, gate] of steps.entries()) {
-      if (signal.aborted) return null;
-      const outcome = await runGate(gate, { cwd, logDir, label: `submission-${submission.id}`, signal });
-      // Bị ngắt: kết luận của lần chạy dở không nói gì về commit này.
-      if (signal.aborted) return null;
-      const last = outcome.attempts.at(-1) as (typeof outcome.attempts)[number];
-      for (const attempt of outcome.attempts) {
-        this.store.insertGateRun({
-          project,
-          submissionId: submission.id,
-          gate: gate.name,
-          gateHash: gate.hash,
-          required: gate.required,
-          commit,
-          attempt: attempt.attempt,
-          exitCode: attempt.exitCode,
-          verdict: attempt === last ? outcome.verdict : attempt.verdict,
-          durationMs: attempt.durationMs,
-          excerpt: attempt.excerpt,
-          logPath: attempt.logPath,
-        });
-      }
-      if (gate.required && !passed(outcome.verdict)) {
-        return {
-          name: gate.name,
-          run: gate.run,
-          verdict: outcome.verdict as GateFailure["verdict"],
-          exitCode: last.exitCode,
-          timeoutSeconds: gate.timeoutSeconds,
-          excerpt: last.excerpt,
-          logPath: last.logPath,
-          notRun: steps.slice(index + 1).map((later) => later.name),
-        };
-      }
-    }
-    return null;
   }
 
   /**

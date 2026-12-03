@@ -1,13 +1,15 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { TroperoError, isTroperoError, type Clock, type SessionId, type ToolDefinition } from "@tropero/core";
+import { TroperoError, isTroperoError, type Clock, type RequestId, type SessionId, type ToolDefinition } from "@tropero/core";
 import { addWorktree, blockers, canonicalPath, currentBranch, inspectRemoval, removeWorktree, repoFacts, resolveCommit, withPrefix, type RemovalFindings } from "@tropero/git";
 import type { ApprovalRow, AssignmentRow, Claims, CriterionClaim, LeadMode, Ledger, SessionRow, WorkReportRow, WorkStore, WorktreeRow } from "@tropero/ledger";
 import { NO_DECLARATION, declarationAt, runCommand, type Declared, type ProjectDeclaration } from "@tropero/project";
 import type { TreeBudgets } from "./budget.ts";
 import type { Evidence } from "./evidence.ts";
 import type { Intents, Said } from "./intent.ts";
+import { Contests } from "./contests.ts";
+import { GateLine } from "./gates.ts";
 import { Isolation } from "./isolation.ts";
 import { normalizeLane } from "./lanes.ts";
 import { assignmentBrief, plural, quoteAgentText, truncateMiddle, workStopMessage, type AssignmentView, type WorkReportView } from "./messages.ts";
@@ -70,6 +72,12 @@ export interface WorkDeps {
   stopAgents(seat: SessionRow, detail: string, operation: string): Promise<Array<{ agent: string; report: StopReport }>>;
   /** Các chỗ một bộ lời khai không khớp với tiêu chí của một phân công. */
   claimProblems(callerId: SessionId, acceptance: string[], criteria: CriterionClaim[]): string[];
+  /** Số ứng viên nhiều nhất của một lần `delegate_agent`; 1: tắt (D79). */
+  candidates: number;
+  /** Phiên gốc của cây chứa một phiên. */
+  rootOf(id: SessionId): SessionRow | null;
+  /** Báo cho chủ của một nhiệm vụ một điều tropero thấy về nó. */
+  alert(requestId: RequestId, body: string): void;
 }
 
 /** Kết quả của `delegate_work`: thứ đã được ghi vào sổ cái trước khi worktree có trên đĩa. */
@@ -109,10 +117,13 @@ export class Work {
   private readonly closing = new AbortController();
   /** Worktree đang được xét hoặc gỡ: lệnh của người, tool của Manager và vòng quét không cùng chạy Git trên một thư mục. */
   private readonly settling = new Map<number, Promise<Retirement>>();
+  private readonly gates: GateLine;
   private readonly submissions: Submissions;
   private readonly reports: WorkReports;
   /** Worktree riêng của agent (D78): tạo và đo ở đó, gỡ ở đây. */
   readonly isolation: Isolation;
+  /** Nhóm ứng viên cho cùng một việc (D79, D91). */
+  readonly contests: Contests;
 
   constructor(deps: WorkDeps) {
     this.deps = deps;
@@ -121,6 +132,7 @@ export class Work {
     this.clock = deps.clock;
     this.limits = deps.limits;
     this.options = deps.options;
+    this.gates = new GateLine({ store: deps.ledger.work, dir: deps.options?.dir ?? null, root: (project) => this.root(project) });
     this.submissions = new Submissions({
       ledger: deps.ledger,
       clock: deps.clock,
@@ -133,7 +145,7 @@ export class Work {
       onError: deps.onError,
       declared: (project, commit) => this.declared(project, commit),
       trusted: (project) => deps.options?.trusted(project) === true,
-      root: (project) => this.root(project),
+      gates: this.gates,
       claimProblems: deps.claimProblems,
     });
     this.reports = new WorkReports({
@@ -157,6 +169,27 @@ export class Work {
       declared: (project, commit) => this.declared(project, commit),
       discard: async (worktree) => void (await this.settle(worktree, null)),
     });
+    this.contests = new Contests({
+      ledger: deps.ledger,
+      isolation: this.isolation,
+      evidence: deps.evidence,
+      gates: this.gates,
+      max: deps.options === null ? 1 : deps.candidates,
+      closing: this.closing.signal,
+      declared: (project, commit) => this.declared(project, commit),
+      targetTip: (owner) => this.targetTip(owner),
+      touch: deps.touch,
+      alert: deps.alert,
+      onError: deps.onError,
+    });
+  }
+
+  /** Đầu nhánh đích của phân công mà cây của một phiên đang làm; `null`: cây đó không mang phân công nào, hoặc nhánh đích đã mất. */
+  private async targetTip(owner: SessionRow): Promise<string | null> {
+    const root = this.deps.rootOf(owner.id);
+    const assignment = root ? this.assignmentOf(root) : null;
+    const target = assignment ? (this.store.getWorktree(assignment.worktreeId)?.target ?? null) : null;
+    return target === null || assignment === null ? null : resolveCommit(assignment.project, target);
   }
 
   /**
@@ -182,12 +215,12 @@ export class Work {
   /** Số mục trong các bảng trong bộ nhớ, cho số đo nội bộ. */
   get counts(): Record<string, number> {
     const { queues, holds } = this.submissions.counts;
-    return { preparingWork: this.preparing.size, settlingWorktrees: this.settling.size, worktreeRetries: this.retries.size, submissionQueues: queues, submissionHolds: holds, ...this.reports.counts };
+    return { preparingWork: this.preparing.size, settlingWorktrees: this.settling.size, worktreeRetries: this.retries.size, submissionQueues: queues, submissionHolds: holds, gateLines: this.gates.waiting, ...this.contests.counts, ...this.reports.counts };
   }
 
-  /** Còn việc đang chạy ở nền: một phân công đang được chuẩn bị, hoặc một lần nộp đang được xét hay đưa vào nhánh đích. */
+  /** Còn việc đang chạy ở nền: một phân công đang được chuẩn bị, một lần nộp đang được xét hay đưa vào nhánh đích, hoặc một nhóm ứng viên đang được xét. */
   get busy(): boolean {
-    return this.preparing.size > 0 || this.submissions.busy;
+    return this.preparing.size > 0 || this.submissions.busy || this.contests.busy;
   }
 
   /** Chờ mọi việc đang chạy ở nền xong hoặc hỏng hẳn. */
@@ -195,6 +228,7 @@ export class Work {
     while (this.busy) {
       await Promise.all(this.preparing.values());
       await this.submissions.settled();
+      await this.contests.settled();
     }
   }
 
@@ -387,6 +421,7 @@ export class Work {
     }
     for (const id of this.retries.keys()) if (!["preparing", "ready"].includes(this.store.getWorktree(id)?.state ?? "")) this.retries.delete(id);
     this.submissions.advance();
+    this.contests.advance(this.clock.now());
     await this.reports.watch();
   }
 
@@ -404,7 +439,8 @@ export class Work {
       const owner = ownerId === null ? null : this.ledger.getSession(ownerId);
       if (owner && owner.closedAt === null) {
         try {
-          if ((await this.inspect(worktree)).unmerged) return void this.retries.set(worktree.id, { at: this.clock.now() + RETRY_MS, why: "its branch is not in its owner's branch yet" });
+          // Ứng viên không có trong bảng, hoặc chủ đã ghép một bản khác của nhóm: không ai còn chờ nhánh này (D91).
+          if (!(await this.contests.released(agent.id, worktree)) && (await this.inspect(worktree)).unmerged) return void this.retries.set(worktree.id, { at: this.clock.now() + RETRY_MS, why: "its branch is not in its owner's branch yet" });
         } catch (error) {
           return void this.retries.set(worktree.id, { at: this.clock.now() + RETRY_MS, why: messageOf(error) });
         }

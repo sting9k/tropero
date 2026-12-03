@@ -252,6 +252,42 @@ describe("a submitted branch", () => {
   });
 });
 
+describe("a group of candidates for one task", () => {
+  it("is judged once: its verdict stands against a later one, a group that was given up takes none, and each task leads back to its group", () => {
+    const { ledger, work, manager, session } = office();
+    const candidate = (title: string) => {
+      const agent = session({ role: "agent" });
+      ledger.addOwnership(manager.id, agent.id);
+      return { agent, task: ledger.insertRequest({ kind: "task", ownerId: manager.id, targetId: agent.id, title, body: "Make it retry." }) };
+    };
+    const group = work.insertContest({ ownerId: manager.id, project: PROJECT, title: "Retry", base: "abc", gatesAt: "abc", asked: 2 });
+    const [one, two] = [candidate("Retry"), candidate("Retry")];
+    work.addContestEntry(group.id, one.task.id);
+    work.addContestEntry(group.id, two.task.id);
+    const outcomes = () => work.contestEntries(group.id).map((entry) => [entry.requestId, entry.label, entry.outcome, entry.detail.head ?? null]);
+    assert.deepEqual([work.openContests().map((open) => open.id), outcomes()], [[group.id], [[one.task.id, null, null, null], [two.task.id, null, null, null]]]);
+
+    const verdict = [
+      { requestId: one.task.id, label: "A", outcome: "listed" as const, detail: { head: "aaa" } },
+      { requestId: two.task.id, label: null, outcome: "gate_failed" as const, detail: { head: "bbb" } },
+    ];
+    assert.equal(work.judgeContest(group.id, verdict), true);
+    // Một lần xét thứ hai (hai tiến trình, hoặc một lần xét lại sau khi khởi động) không đổi được nhãn mà chủ đã có thể đã đọc.
+    assert.equal(work.judgeContest(group.id, [{ ...verdict[0], label: "B", outcome: "gate_failed" }, { ...verdict[1], label: "A", outcome: "listed" }] as typeof verdict), false);
+    assert.equal(work.voidContest(group.id), false);
+    assert.deepEqual(outcomes(), [[one.task.id, "A", "listed", "aaa"], [two.task.id, null, "gate_failed", "bbb"]]);
+    assert.deepEqual([work.getContest(group.id)?.state, work.openContests(), work.contestOfRequest(two.task.id)?.id, work.contestEntryOfSession(two.agent.id)?.outcome], ["judged", [], group.id, "gate_failed"]);
+
+    const dropped = work.insertContest({ ownerId: manager.id, project: PROJECT, title: "Log it", base: "abc", gatesAt: "abc", asked: 2 });
+    const third = candidate("Log it");
+    work.addContestEntry(dropped.id, third.task.id);
+    assert.equal(work.voidContest(dropped.id), true);
+    assert.equal(work.judgeContest(dropped.id, [{ requestId: third.task.id, label: "A", outcome: "listed", detail: {} }]), false);
+    assert.deepEqual([work.getContest(dropped.id)?.state, work.contestEntries(dropped.id).map((entry) => entry.outcome), work.contestOfRequest(third.task.id)?.state], ["void", [null], "void"]);
+    assert.deepEqual(ledger.check(), []);
+  });
+});
+
 describe("text of delegated work past its retention", () => {
   it("stays while the assignment is not ended: its goal, the user's words it carries, and every task in the tree of its Lead; afterwards each goes by its own age", () => {
     const { time, ledger, work, said, manager, session, assign, open } = office();
@@ -274,8 +310,11 @@ describe("text of delegated work past its retention", () => {
     const claims = { criteria: [{ id: "A1", status: "met" as const, evidence: "Saw three attempts." }], gaps: "none" };
     const submission = work.submit({ assignmentId: one.id, head: "aaa", claims }).submission;
     work.moveSubmission(submission.id, ["queued"], "returned", { reason: "gate_failed", detail: { gate: { name: "test" } } });
-    work.insertGateRun({ project: PROJECT, submissionId: submission.id, gate: "test", gateHash: "h", required: true, commit: "aaa", attempt: 1, exitCode: 1, verdict: "fail", durationMs: 5, excerpt: "expected three", logPath: "/logs/1.log" });
+    work.insertGateRun({ project: PROJECT, submissionId: submission.id, requestId: null, gate: "test", gateHash: "h", required: true, commit: "aaa", attempt: 1, exitCode: 1, verdict: "fail", durationMs: 5, excerpt: "expected three", logPath: "/logs/1.log" });
     const submitted = () => [work.getSubmission(submission.id)?.claims, work.getSubmission(submission.id)?.detail, work.gateRunsOf(submission.id).map((run) => run.excerpt)];
+    // Nhiệm vụ đó là một ứng viên: đầu ra của cổng chạy trên nó là văn bản của nhiệm vụ đó.
+    work.insertGateRun({ project: PROJECT, submissionId: null, requestId: task.id, gate: "test", gateHash: "h", required: true, commit: "bbb", attempt: 1, exitCode: 4, verdict: "fail", durationMs: 5, excerpt: "expected three, as a candidate", logPath: "/logs/2.log" });
+    const candidateRun = () => work.gateRunsOfRequest(task.id).map((run) => [run.excerpt, run.verdict, run.exitCode]);
 
     const kept = () => [ledger.getRequest(task.id)?.body, ledger.getIntent(said.id)?.expiredAt, work.getAssignment(one.id)?.body];
     time.now += KEEP + 1;
@@ -291,8 +330,9 @@ describe("text of delegated work past its retention", () => {
     work.moveAssignment(one.id, ["ending"], "ended");
     // Việc đã kết thúc: nhiệm vụ trong cây hết hạn theo tuổi của chính nó; mục tiêu của phân công tính từ lúc việc kết thúc.
     time.now += KEEP;
+    assert.deepEqual(candidateRun(), [["expected three, as a candidate", "fail", 4]]);
     assert.deepEqual(ledger.expire(KEEP), { tasks: 1, mail: 0, intents: 0, assignments: 0, more: false });
-    assert.deepEqual(submitted()[2], ["expected three"]);
+    assert.deepEqual([submitted()[2], candidateRun()], [["expected three"], [["", "fail", 4]]]);
     time.now += 1;
     assert.deepEqual(ledger.expire(KEEP), { tasks: 0, mail: 0, intents: 0, assignments: 1, more: false });
     const gone = work.getAssignment(one.id);

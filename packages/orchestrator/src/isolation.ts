@@ -73,15 +73,16 @@ export class Isolation {
 
   /**
    * Tạo worktree cho một agent sắp mở: mọc từ commit chủ đang đứng, trên nhánh `tropero/<tên agent>`. Ném `invalid_request`
-   * khi không tạo được; khi đó không thư mục, nhánh hay dòng sổ cái nào còn lại.
+   * khi không tạo được; khi đó không thư mục, nhánh hay dòng sổ cái nào còn lại. `at`: commit đã đọc sẵn, để các ứng viên của
+   * một nhóm mọc từ cùng một chỗ dù chủ có commit thêm giữa chừng (D91).
    */
-  async create(owner: SessionRow, handle: string, operation: string): Promise<Place> {
+  async create(owner: SessionRow, handle: string, operation: string, at: string | null = null): Promise<Place> {
     const refuse = (message: string, nextAction: string) => new TroperoError({ category: "invalid_request", operation, message, nextAction });
     const without = 'Leave out "isolation" to start the agent in your own directory, or tell the user.';
     if (this.deps.dir === null) throw refuse("Worktrees are turned off on this machine, so an agent cannot get one of its own.", without);
     const facts = await repoFacts(owner.cwd);
     if (!facts) throw refuse("Your working directory is not inside a Git repository, so an agent cannot get a worktree of its own.", without);
-    const base = await resolveCommit(owner.cwd, "HEAD");
+    const base = at ?? (await resolveCommit(owner.cwd, "HEAD"));
     if (base === null) throw refuse("Your directory has no commit yet, so a worktree has nothing to start from.", without);
     const branch = await currentBranch(owner.cwd);
     const project = facts.commonDir;
@@ -162,6 +163,7 @@ export class Isolation {
       // Agent có thể đã ghép nhánh của chủ vào nhánh mình: phần của riêng nó tính từ tổ tiên chung, không từ lúc mọc.
       const tip = worktree.target === null ? null : await resolveCommit(worktree.project, worktree.target);
       const from = (tip === null ? null : await mergeBase(worktree.project, tip, head)) ?? worktree.base;
+      work.from = from;
       work.commits = await commitsAhead(worktree.project, from, head);
       const inside = path.relative(worktree.path, cwd).split(path.sep).join("/");
       const prefix = inside === "" ? "" : `${inside}/`;

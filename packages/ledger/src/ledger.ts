@@ -278,6 +278,8 @@ export interface ResultWork {
   base: string;
   /** Đầu nhánh lúc đo. `null`: không đọc được, và `error` nói vì sao. */
   head: string | null;
+  /** Commit mà phần của riêng agent được tính từ đó: tổ tiên chung với nhánh của chủ, hoặc `base`. Số đo cũ không có trường này. */
+  from?: string;
   commits: number;
   /** File khác đi giữa `base` và `head`. */
   changed: string[];
@@ -1856,6 +1858,7 @@ export class Ledger {
       for (const id of tasks) {
         this.run("UPDATE requests SET body = '', report = NULL, expired_at = ? WHERE id = ?", now, id);
         this.run("UPDATE results SET body = '' WHERE request_id = ?", id);
+        this.run("UPDATE gate_runs SET excerpt = '' WHERE request_id = ?", id);
         this.run("UPDATE notices SET body = '', answer = CASE WHEN answer IS NULL THEN NULL ELSE '' END WHERE request_id = ?", id);
       }
       const mail = this.run(

@@ -1,7 +1,7 @@
 import { isTroperoError, type ToolResult } from "@tropero/core";
 import { describeLane } from "./lanes.ts";
 import { describeAge, plural, quoteAgentText, truncateMiddle } from "./messages.ts";
-import type { AgentState, AgentView, Delegation, Integration, Landing, StopReport, Submitted, WorkEnd } from "./types.ts";
+import type { AgentState, AgentView, CandidateDelegation, Delegation, Integration, Landing, StopReport, Submitted, WorkEnd } from "./types.ts";
 import type { Delegated } from "./work.ts";
 
 // Câu trả lời của tool, viết cho agent đọc: chuyện gì vừa xảy ra và nên làm gì tiếp.
@@ -30,6 +30,24 @@ export function describeDelegation(delegation: Delegation, title: string): strin
   return lines.join("\n");
 }
 
+/** Câu trả lời của `delegate_agent` có `candidates` (D79, D91). */
+export function describeCandidates(group: CandidateDelegation): string {
+  const first = group.started[0] as Delegation;
+  const names = group.started.map((agent) => agent.handle).join(", ");
+  const lines = [
+    `Accepted: ${group.started.length} candidates (${first.definition} on ${first.provider}${first.thinking ? `, reasoning ${first.thinking}` : ""}) are now working on "${group.title}": ${names}.`,
+    `Each works in a worktree of its own that started from your commit ${(group.base ?? "").slice(0, 10)}, with the same brief; none sees another's work, or your uncommitted changes.`,
+    `You will not get their separate results. When all of them have ended, tropero runs the project's gates (${group.gates.join(", ")}) on what each committed and sends you one message that compares those that pass. ` +
+      "Do not poll or wait in a loop: continue with something else, or end your turn.",
+  ];
+  if (group.failed.length > 0) {
+    lines.push(`You asked for ${group.asked}; ${group.failed.length === 1 ? "one" : group.failed.length} could not be started: ${group.failed.join(" | ")}`);
+  }
+  if (first.writes) lines.push(`Their lane is ${describeLane(first.writes)}, each in its own worktree, so the same files can still be given to another agent.`);
+  for (const field of first.unsupported) lines.push(`Note: the "${field.field}" setting of this agent type is not enforced for these agents (${field.reason}).`);
+  return lines.join("\n");
+}
+
 const STATE_NOTES: Record<AgentState, string> = {
   working: "working",
   waiting: "waiting for the agents it started",
@@ -39,12 +57,15 @@ const STATE_NOTES: Record<AgentState, string> = {
   unknown: "unknown; the agent host is unreachable",
 };
 
+/** Ứng viên đã xong trong lúc nhóm của nó chưa có bảng. */
+const COMPARED_NOTE = "finished; it will be in the comparison of the candidates, not in a result of its own";
+
 /** Ví dụ một dòng: `- scout-3 (scout) "Map the auth module": working, 2m`. */
 export function describeAgents(agents: AgentView[]): string {
   if (agents.length === 0) return "No agents are working for you.";
   const lines = agents.map((agent) => {
     const question = agent.question ? `\n  Its question: ${quoteAgentText(truncateMiddle(agent.question.replaceAll(/\s+/g, " "), 300))}` : "";
-    return `- ${agent.handle} (${agent.definition ?? "agent"}) "${agent.title}": ${STATE_NOTES[agent.state]}, ${describeAge(agent.ageMs)}${question}`;
+    return `- ${agent.handle} (${agent.definition ?? "agent"}) "${agent.title}": ${agent.compared ? COMPARED_NOTE : STATE_NOTES[agent.state]}, ${describeAge(agent.ageMs)}${question}`;
   });
   const blocked = agents.some((agent) => agent.state === "blocked");
   const footer = blocked
