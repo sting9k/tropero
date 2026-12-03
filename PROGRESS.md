@@ -9,7 +9,8 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 ## Đang đứng ở đâu
 
 - **Đang làm:** G8. G7 đã đóng: khối trạng thái kèm số đo nằm ở mục G7 của ROADMAP.
-- **Bước kế tiếp:** G8 hạng mục 9 trở đi theo ROADMAP: (9) prompt Manager, Chief (bản đầu đã có trong `messages.ts`, bổ sung đoạn về thư và tool) và review câu chữ; (10) đo, ca chạy dài, Paseo thật, hai lượt review, khối trạng thái, README (lệnh `manager`, `chief`, `close`), commit, push. Tám hạng mục đầu đã commit, chưa push. Việc còn treo của hạng mục 4, làm ở hạng mục 10: đo xem Claude và Pi có nạp lại danh sách tool giữa các lượt không, rồi chốt câu "can write back after: tropero renew" mà lệnh mở ghế giám sát in ra, và vế "(or to the user, if you do not have that tool)" trong lời dặn đi kèm thư.
+- **Bước kế tiếp:** G8 hạng mục 10, phần đóng. Đã xong và đã commit (chưa push): chín hạng mục đầu, trần bề mặt tool của các ghế (`surface.test.ts`), ca chạy dài giả lập của G8 (`long-run.test.ts`, ca thứ hai), bộ kiểm thật `packages/cli/contract/seats.contract.ts`. Còn lại, theo thứ tự: (a) cho bộ `seats` xanh trên Paseo thật; (b) xét từng phát hiện của hai lượt review độc lập (logic: Fable; câu chữ: Opus), mỗi lỗi nhận có ca kiểm đỏ trên mã cũ; (c) chạy lại toàn bộ bộ kiểm thật; (d) đo sổ cái bằng `scratchpad/g8/measure-ledgers.mjs` trên sổ cái của các bộ kiểm thật; (e) README (bản nháp ở `scratchpad/g8/readme-draft.md`), khối trạng thái G8 kèm số đo, mục 8 và 9 của ROADMAP, "Chờ chủ xem"; (f) commit, push. Hai agent phụ đang nghiên cứu G9 (`research/g9-integration.md`, `research/g9-paseo-and-code.md`).
+- **Phát hiện đang xử lý (đo trên Paseo thật):** Claude Code hỏi lại danh sách tool ở mỗi lượt, nên một phiên Claude mở trước cấp trên vẫn thấy `message_supervisor` ngay; Pi thì chưa đo xong. Ghế giám sát không mở được trên Pi (tool gốc không giới hạn được). Câu "can write back after: tropero renew" của `tropero manager` và vế "(or to the user, if you do not have that tool)" phải chỉnh theo kết quả đo.
 - **G6 và G7 đã đóng**: khối trạng thái kèm số đo nằm ở mục tương ứng của ROADMAP.
 - **Daemon Paseo thử** (`.g0/home`, cổng 6790): bật khi chạy các bộ kiểm thật (`scratchpad/real/run.sh` trong phiên làm việc, hoặc lệnh ở mục 5 của ROADMAP); tắt khi không dùng.
 - **Chạy bộ kiểm thật trên đúng một commit**: dùng một `git worktree` riêng trỏ vào commit đó, để cây làm việc chính vẫn sửa được trong lúc bộ kiểm chạy.
@@ -129,9 +130,9 @@ Số hạng mục khớp với mục G8 của ROADMAP.
 | 6 | Peer: `list_peers`, `message_peer`, khoá `peers.enabled` tắt mặc định (D61) | Xong (dùng chung `Supervision.send` và hàng rào của thư dọc; đổi khoá cần khởi động lại daemon) |
 | 7 | Hết hạn lưu: `retention.days`, `expired_at`, lời nói rõ khi đọc thứ đã hết hạn (D64) | Xong (sổ cái bản 14; `Ledger.expire` chạy cùng nhịp dọn hằng giờ, mỗi lượt nhiều nhất 500 mục mỗi loại; D64 được sửa trước khi viết mã: tên trong mã là *expired*, bằng chứng sống lâu bằng thứ dẫn chiếu tới nó, bản ghi lời cũ của ghế còn mở cũng hết hạn; `describeAge` in ngày khi từ 48 giờ) |
 | 8 | `tropero audit` (D65) | Xong (`audit.ts`: `Audit.of` dựng chuỗi, `renderAudit` in cho người, `--json` cho máy; sổ cái bản 15 thêm `past_holders`; `inspect_staff` đọc lời giao qua `Audit.task`; `audit.test.ts`) |
-| 9 | Prompt của Manager và Chief (dạng chỉ giám sát), đoạn về thư trong prompt của Lead, mô tả tool mới | Chờ |
-| 10 | Đo: bề mặt tool bốn vai; client có nạp lại danh sách tool không; đợt đo theo kịch bản trên Paseo thật | Chờ |
-| – | Chạy dài giả lập, Paseo thật, review độc lập (logic và câu chữ), khối trạng thái, commit, push | Chờ |
+| 9 | Prompt của Manager và Chief (dạng chỉ giám sát), đoạn về thư trong prompt của Lead, mô tả tool mới | Chờ kiểm (commit 75c4f46: `supervisorPrompt` có thêm "việc người nhờ thì người tự giao cho phiên làm việc đó" và "không nhìn theo vòng lặp"; prompt của Lead không đổi vì lời dặn về thư đã nằm trong tin mang thư; còn lượt review câu chữ) |
+| 10 | Đo: bề mặt tool bốn vai; client có nạp lại danh sách tool không; đợt đo theo kịch bản trên Paseo thật | Đang làm (bề mặt tool: Lead có cấp trên 2 913, Manager 1 104, Chief 889 token, trần 3 050 / 1 250 / 1 000; peer bật thêm nhiều nhất 350) |
+| – | Chạy dài giả lập, Paseo thật, review độc lập (logic và câu chữ), khối trạng thái, commit, push | Đang làm (chạy dài: xong, 30 vòng, 12 hạt giống đều xanh; Paseo thật và review: đang chạy) |
 
 ## G9. Manager
 
