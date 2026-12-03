@@ -13,7 +13,7 @@ export interface ViewDeps {
   clock: Clock;
   budgets: TreeBudgets;
   roots: RootHealth;
-  hasTools(role: SessionRole, provider: string): boolean;
+  hasTools(provider: string): boolean;
   toolsFor(id: SessionId): ToolDefinition[];
 }
 
@@ -146,7 +146,7 @@ export class Views {
           alerts: alerts.get(session.id) ?? [],
           hostSessionId: session.hostSessionId,
           definitionHash: session.definitionHash,
-          toolTokens: !open ? null : this.deps.hasTools(session.role, session.provider) ? Math.ceil(JSON.stringify(this.deps.toolsFor(session.id)).length / 4) : 0,
+          toolTokens: !open ? null : this.deps.hasTools(session.provider) ? Math.ceil(JSON.stringify(this.deps.toolsFor(session.id)).length / 4) : 0,
         });
         for (const child of children.get(session.id) ?? []) visit(child, depth + 1);
       };

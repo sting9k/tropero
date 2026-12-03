@@ -234,7 +234,7 @@ async function seat(role: "lead" | "manager" | "chief", args: Parsed, io: CliIo)
   const title = args.flags.get("title");
   // Chế độ là của Lead; ghế giám sát không có lựa chọn, và một `--mode` gõ nhầm cho nó bị daemon từ chối.
   const mode = args.flags.get("mode") ?? (role === "lead" ? config.get<string>("lead.mode") : undefined);
-  const created = await controlRequest<{ handle: string; hostSessionId: string; provider: string; cwd: string; mode: string }>(troperoHome(), "POST", "seat", {
+  const created = await controlRequest<{ handle: string; hostSessionId: string; provider: string; cwd: string; mode: string; staff: string[]; late: string[] }>(troperoHome(), "POST", "seat", {
     role,
     provider,
     cwd,
@@ -246,6 +246,11 @@ async function seat(role: "lead" | "manager" | "chief", args: Parsed, io: CliIo)
   io.out(`${created.handle} is ready on ${created.provider} in ${created.cwd}${limits}`);
   io.out(`Paseo agent: ${created.hostSessionId}`);
   io.out(`Talk to it in the Paseo app, or run: paseo attach ${created.hostSessionId}`);
+  if (role !== "lead") io.out(created.staff.length > 0 ? `It supervises: ${created.staff.join(", ")}` : "It supervises no one yet.");
+  // Danh sách tool của một phiên đóng băng từ lúc nó mở (D59): phiên mở trước khi có cấp trên chưa thấy tool nhắn lên.
+  if (created.late.length > 0) {
+    io.out(`${created.late.join(", ")} ${created.late.length === 1 ? "was" : "were"} opened before ${created.handle}: ${created.handle} can write to ${created.late.length === 1 ? "it" : "them"}, and ${created.late.length === 1 ? "it" : "each"} can write back after: tropero renew <name>`);
+  }
   return 0;
 }
 
@@ -259,6 +264,10 @@ async function close(args: Parsed, io: CliIo): Promise<number> {
   if (report.undelivered.length > 0) {
     io.out(`${report.undelivered.length === 1 ? "1 result" : `${report.undelivered.length} results`} had not reached it:`);
     for (const result of report.undelivered) io.out(`  ${result.ref}: ${result.agent} "${result.title}", ${result.status}`);
+  }
+  if (report.mail.length > 0) {
+    io.out(`${report.mail.length === 1 ? "1 message" : `${report.mail.length} messages`} from other sessions had not reached it:`);
+    for (const mail of report.mail) io.out(`  ${mail.from}, ${age(mail.sentMs)} ago: ${mail.body.replaceAll(/\s+/g, " ")}`);
   }
   return 0;
 }

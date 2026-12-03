@@ -193,6 +193,7 @@ describe("closing a lead", () => {
       role: "lead",
       hostSessionId: w.lead.hostSessionId,
       undelivered: [{ ref: "result:scout-1#1", agent: "scout-1", title: "Look", status: "completed" }],
+      mail: [],
     });
     assert.ok(await gone(w, w.lead));
     await quiesce(w);

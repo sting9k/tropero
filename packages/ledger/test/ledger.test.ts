@@ -453,7 +453,7 @@ describe("ledger", () => {
 });
 
 describe("a message that fails", () => {
-  it("gives back the results and notes it carried while its recipient is open, and keeps them once the recipient is closed", () => {
+  it("gives back the results, notes and mail it carried while its recipient is open, and keeps them once the recipient is closed", () => {
     const ledger = Ledger.open(":memory:");
     const owner = ledger.insertSession(lead(1));
     const agent = ledger.insertSession({ ...lead(2), role: "agent" });
@@ -461,10 +461,13 @@ describe("a message that fails", () => {
     const note = ledger.insertNotice({ kind: "note", sessionId: agent.id, ownerId: owner.id, requestId: request.id, body: "The schema changed." });
     const result = ledger.recordResult({ requestId: request.id, status: "completed", body: "done" });
     assert.ok(result);
+    const manager = ledger.insertSession({ ...lead(3), role: "manager" });
+    const mail = ledger.insertMail({ senderId: manager.id, senderGeneration: 1, recipientId: owner.id, relation: "supervisor", body: "Two Leads are editing the schema." });
     const carry = () => {
-      const message = ledger.enqueueMessage({ recipientId: owner.id, kind: "updates", body: "one note, one result", behavior: "queue" });
+      const message = ledger.enqueueMessage({ recipientId: owner.id, kind: "updates", body: "one note, one result, one message", behavior: "queue" });
       ledger.assignNotices([note.id], message.id);
       ledger.assignResults([result.id], message.id);
+      ledger.assignMail([mail.id], message.id);
       return message;
     };
 
@@ -472,6 +475,7 @@ describe("a message that fails", () => {
     ledger.failMessage(first.id, "no receipt after 5 deliveries");
     assert.deepEqual(ledger.undeliveredResults(owner.id).map((row) => row.id), [result.id]);
     assert.deepEqual(ledger.undeliveredNotices(owner.id).map((row) => row.id), [note.id]);
+    assert.deepEqual(ledger.undeliveredMail(owner.id).map((row) => row.id), [mail.id]);
 
     // Người nhận đã đóng: không còn ai để giao lại.
     const second = carry();
@@ -479,6 +483,38 @@ describe("a message that fails", () => {
     ledger.failMessage(second.id, "recipient is closed");
     assert.deepEqual(ledger.undeliveredResults(owner.id), []);
     assert.deepEqual(ledger.undeliveredNotices(owner.id), []);
+    assert.deepEqual(ledger.undeliveredMail(owner.id), []);
+    assert.deepEqual(ledger.check(), []);
+  });
+});
+
+describe("mail between seats", () => {
+  it("counts as unread until the message that carries it has a receipt, and travels in one message only", () => {
+    let now = 1_000;
+    const ledger = Ledger.open(":memory:", { clock: { now: () => now } });
+    const one = ledger.insertSession(lead(1));
+    const manager = ledger.insertSession({ ...lead(2), role: "manager" });
+    const up = ledger.insertMail({ senderId: one.id, senderGeneration: 3, recipientId: manager.id, relation: "staff", body: "The user moved the deadline." });
+    now += 60_000;
+    const down = ledger.insertMail({ senderId: manager.id, senderGeneration: 1, recipientId: one.id, relation: "supervisor", body: "Noted for the other Leads." });
+    assert.deepEqual([up.senderGeneration, up.relation, up.messageId, up.createdAt], [3, "staff", null, 1_000]);
+    assert.deepEqual(ledger.ownersWithUndeliveredMail().sort(), [one.id, manager.id].sort());
+
+    const message = ledger.enqueueMessage({ recipientId: manager.id, kind: "updates", body: "one message", behavior: "queue" });
+    ledger.assignMail([up.id], message.id);
+    assert.throws(() => ledger.assignMail([up.id], message.id), /already assigned/);
+    assert.deepEqual(ledger.undeliveredMail(manager.id), []);
+    assert.deepEqual(ledger.unreceivedMail(manager.id).map((row) => row.id), [up.id], "on its way is not read");
+    ledger.recordAttempt(message.id);
+    assert.deepEqual(ledger.unreceivedMail(manager.id).map((row) => row.id), [up.id]);
+    ledger.confirmDelivery(message.id, "transcript");
+    assert.deepEqual(ledger.unreceivedMail(manager.id), []);
+    assert.deepEqual(ledger.unreceivedMail(one.id).map((row) => row.id), [down.id], "what waits for the other seat is untouched");
+
+    assert.deepEqual([ledger.countMailSentSince(one.id, 1_000), ledger.countMailSentSince(one.id, 1_001), ledger.countMailSentSince(manager.id, 0)], [1, 0, 1]);
+    assert.deepEqual(ledger.recentMailOf(one.id, 10).map((row) => row.id), [up.id, down.id], "both directions, oldest first");
+    assert.deepEqual(ledger.recentMailOf(one.id, 1).map((row) => row.id), [down.id], "the latest are kept");
+    assert.equal(ledger.counts().mail, 2);
     assert.deepEqual(ledger.check(), []);
   });
 });

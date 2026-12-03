@@ -1,6 +1,6 @@
 import type { Clock, MessageId, SessionId } from "@tropero/core";
 import type { HostAdapter } from "@tropero/host";
-import { isSeat, type Ledger, type RenewReason, type SessionRow } from "@tropero/ledger";
+import { isSeat, type Ledger, type RenewReason, type SeatRole, type SessionRow } from "@tropero/ledger";
 import type { Outbox } from "@tropero/runtime";
 import { formatTokens, isRunning } from "./format.ts";
 import { redeliveryMessage } from "./messages.ts";
@@ -130,7 +130,7 @@ export class RootHealth {
       for (const message of read) {
         // Bản gửi lại, tin đã bị dọn thân, hoặc tin đã được gửi lại một lần: không gửi nữa.
         if (message.kind === REDELIVERY_KIND || message.body === "" || this.ledger.messagesByRef(message.id).some((other) => other.kind === REDELIVERY_KIND)) continue;
-        this.ledger.enqueueMessage({ recipientId: root.id, kind: REDELIVERY_KIND, body: redeliveryMessage({ error: root.attentionNote, body: message.body }), behavior: "queue", refId: message.id });
+        this.ledger.enqueueMessage({ recipientId: root.id, kind: REDELIVERY_KIND, body: redeliveryMessage({ role: root.role as SeatRole, error: root.attentionNote, body: message.body }), behavior: "queue", refId: message.id });
         this.redeliveries++;
       }
       this.ledger.clearAttention(root.id);

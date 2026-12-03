@@ -26,6 +26,7 @@ import {
   type CriterionClaim,
   type LeadMode,
   type Ledger,
+  type MailRow,
   type NoticeRow,
   type OutboxRow,
   type RequestRow,
@@ -61,13 +62,18 @@ import {
   reanchorMessage,
   resumeBrief,
   SEAT_TITLE,
+  SYSTEM_PREFIX,
   steerMessage,
   supervisorPrompt,
   truncateMiddle,
+  type HandoffMail,
   type IntentView,
 } from "./messages.ts";
+import { staffOf, supervisorOf } from "./supervision.ts";
 import {
   AGENT_TOOLS,
+  MESSAGE_STAFF,
+  MESSAGE_SUPERVISOR,
   OWNER_TOOLS,
   cleanTitle,
   delegateTool,
@@ -113,6 +119,12 @@ export const STOP_AGENT = "stop_agent";
 const STOP_RECOVERY_WINDOW_MS = 10 * 60_000;
 /** Các tool agent dùng để nói về nhiệm vụ đang làm của chính nó. */
 const WORKER_TOOLS = new Set(["report_result", "await_owner", "notify_owner", "attach_handoff"]);
+/** Tool thư giữa các ghế (D59). Như tool của agent, đó là lời của chính phiên gọi: người không gọi thay được. */
+const MAIL_TOOLS = new Set([MESSAGE_SUPERVISOR.name, MESSAGE_STAFF.name]);
+/** Số thư gần nhất, theo cả hai chiều, đi vào bản bàn giao của một ghế đổi người; và số ký tự của mỗi thư ở đó. */
+const HANDOFF_MAIL = 10;
+const HANDOFF_MAIL_CHARS = 600;
+const HOUR_MS = 60 * 60_000;
 /**
  * Tool của chủ làm thay đổi cây, và phần lời mà người gõ khi gọi nó từ dòng lệnh: tham số nào, và lời đó là gì đối với agent được nhắc tới.
  * Tool không có ở đây chỉ đọc: gọi thay thì không ai cần được báo.
@@ -153,7 +165,7 @@ const WRITES_MAX = 20;
 
 
 /** Thứ `toolsFor` cần biết về một phiên, kể cả phiên chưa kịp vào sổ cái. */
-type Identity = { role: SessionRole; cwd: string; definition: string | null; depth: number };
+type Identity = { role: SessionRole; cwd: string; project: string | null; definition: string | null; depth: number };
 /** Ai nói: chủ của agent, hoặc người dùng gõ thay chủ ở dòng lệnh. Lời tới agent ghi đúng tên người nói. */
 type Actor = "owner" | "human";
 /** Một phiên đang được tạo: chưa có trong sổ cái nhưng đã chiếm chỗ trong cây và đã giữ làn. */
@@ -298,7 +310,7 @@ export class Orchestrator implements ToolSurface {
       clock: this.clock,
       budgets: this.budgets,
       roots: this.roots,
-      hasTools: (role, provider) => this.hasTools(role, provider),
+      hasTools: (provider) => this.hasTools(provider),
       toolsFor: (id) => this.toolsFor(id),
     });
     this.evidence = new Evidence({ ledger: this.ledger, limits: this.limits, modelChoices: this.modelChoices });
@@ -348,8 +360,8 @@ export class Orchestrator implements ToolSurface {
    */
   async openSeat(input: { role: SeatRole; provider: string; cwd: string; prompt?: string; title?: string; mode?: LeadMode }): Promise<SessionRow> {
     const operation = "orchestrator.openSeat";
-    const setup = this.seatSetup(input.role, input.provider, input.cwd, input.mode ?? DEFAULT_MODE[input.role], operation);
     const project = projectOf(input.cwd);
+    const setup = this.seatSetup(input.role, input.provider, input.cwd, project, input.mode ?? DEFAULT_MODE[input.role], operation);
     this.requireVacant(input.role, project, operation);
     const id = newSessionId();
     const handle = `${input.role}-${this.ledger.nextSequence(`handle:${input.role}`)}`;
@@ -364,6 +376,12 @@ export class Orchestrator implements ToolSurface {
       this.requireVacant(input.role, project, operation);
       throw error;
     }
+  }
+
+  /** Cấp trên và các cấp dưới trực tiếp của một ghế lúc này, theo tên (D58). */
+  supervision(seat: SessionRow): { supervisor: string | null; staff: string[] } {
+    const open = this.ledger.openSeats();
+    return { supervisor: supervisorOf(seat, open)?.handle ?? null, staff: staffOf(seat, open).map((other) => other.handle ?? other.id) };
   }
 
   /** Ném lỗi khi ghế Manager của dự án, hoặc ghế Chief, đang có phiên giữ. */
@@ -381,7 +399,7 @@ export class Orchestrator implements ToolSurface {
   }
 
   /** Phần của một phiên host do vai và chế độ của ghế quyết định. Ném lỗi khi chế độ không có, hoặc provider không giữ được nó. */
-  private seatSetup(role: SeatRole, provider: string, cwd: string, mode: LeadMode, operation: string) {
+  private seatSetup(role: SeatRole, provider: string, cwd: string, project: string | null, mode: LeadMode, operation: string) {
     const title = SEAT_TITLE[role];
     if (role !== "lead" && mode !== "orchestrate") {
       throw new TroperoError({ category: "invalid_request", operation, message: `A ${title} has no "${String(mode)}" mode: it supervises and does not carry out work.`, nextAction: "Leave the mode out." });
@@ -402,7 +420,7 @@ export class Orchestrator implements ToolSurface {
     return {
       mode,
       spec: { systemPrompt, unattended: true, ...(capabilities ? { capabilities: [...capabilities] } : {}) },
-      definitionHash: configHash({ systemPrompt, capabilities }, this.toolsOf({ role, cwd, definition: null, depth: 0 })),
+      definitionHash: configHash({ systemPrompt, capabilities }, this.toolsOf({ role, cwd, project, definition: null, depth: 0 })),
     };
   }
 
@@ -432,7 +450,7 @@ export class Orchestrator implements ToolSurface {
     const root = this.requireSeat(input.session, operation);
     const handle = root.handle ?? root.id;
     if (this.renewing.has(root.id)) throw new TroperoError({ category: "agent_busy", operation, message: `${handle} is already being renewed.`, nextAction: "Wait for that renewal to finish." });
-    const setup = this.seatSetup(root.role, root.provider, root.cwd, input.mode ?? root.mode ?? DEFAULT_MODE[root.role], operation);
+    const setup = this.seatSetup(root.role, root.provider, root.cwd, root.project, input.mode ?? root.mode ?? DEFAULT_MODE[root.role], operation);
 
     // Từ đây hộp thư đi giữ tin của phiên này (xem constructor): tin giao lúc này sẽ tới phiên host sắp bị dừng.
     this.renewing.add(root.id);
@@ -459,11 +477,12 @@ export class Orchestrator implements ToolSurface {
                 }),
               }
             : null,
+        mail: this.handoffMail(root),
         note: note.text,
       });
       // Agent đang được tạo dưới phiên host cũ phải có mặt trên host trước khi phiên đó bị dừng, để được cắt ra kịp (D54).
       while ([...this.starting.values()].some((entry) => entry.ownerId === root.id)) await sleep(20);
-      const token = this.hasTools(root.role, root.provider) ? this.ledger.issueToken(root.id) : null;
+      const token = this.hasTools(root.provider) ? this.ledger.issueToken(root.id) : null;
       const spec = await this.withDefaults({ provider: root.provider, cwd: root.cwd, title: last?.title ?? handle, ...setup.spec, prompt }, token);
       const renewed = await renewTrackedSession({ host: this.host, ledger: this.ledger }, root, spec, {
         mode: setup.mode,
@@ -494,7 +513,7 @@ export class Orchestrator implements ToolSurface {
 
   /**
    * Cho một ghế nghỉ hẳn (D56): dừng phiên host của nó và đóng phiên. Ghế còn agent có nhiệm vụ đang mở thì bị từ chối.
-   * Kết quả đã có mà ghế chưa nhận được kể lại trong báo cáo, để người đọc thay.
+   * Kết quả đã có và thư đã gửi mà ghế chưa nhận được kể lại trong báo cáo, để người đọc thay.
    */
   async closeSeat(input: { session: string }): Promise<CloseReport> {
     const operation = "orchestrator.closeSeat";
@@ -514,6 +533,7 @@ export class Orchestrator implements ToolSurface {
       const { ref, handle: agent, title, status } = this.evidence.view(result);
       return { ref, agent, title, status };
     });
+    const mail = this.ledger.unreceivedMail(seat.id).map((entry) => ({ from: this.nameOf(entry.senderId), sentMs: this.clock.now() - entry.createdAt, body: entry.body }));
     // Đặt `idle` trước, để bộ theo dõi không hiểu việc dừng phiên thành mất lượt.
     this.ledger.setTurnState(seat.id, "idle");
     try {
@@ -525,7 +545,100 @@ export class Orchestrator implements ToolSurface {
     this.forget(seat.id);
     // Tin còn chờ của ghế hỏng ở vòng sau, và agent đã xong của nó được dọn.
     this.schedule(0, true);
-    return { handle, role: seat.role, hostSessionId: seat.hostSessionId, undelivered };
+    return { handle, role: seat.role, hostSessionId: seat.hostSessionId, undelivered, mail };
+  }
+
+  // --- Thư giữa các ghế (D59) ---
+
+  private nameOf(id: SessionId): string {
+    return this.ledger.getSession(id)?.handle ?? id;
+  }
+
+  /** Ghế nhận đã đọc thư này chưa: tin mang nó đã có biên nhận. */
+  private mailRead(mail: MailRow): boolean {
+    return mail.messageId !== null && this.ledger.getMessage(mail.messageId)?.state === "confirmed";
+  }
+
+  /**
+   * Thư gần đây của một ghế cho bản bàn giao, cũ trước. Thư tới mà phiên trước chưa đọc không nằm ở đây: nó tới phiên mới
+   * bằng tin, như mọi thư.
+   */
+  private handoffMail(seat: SessionRow): HandoffMail[] {
+    return this.ledger
+      .recentMailOf(seat.id, HANDOFF_MAIL)
+      .filter((mail) => mail.senderId === seat.id || this.mailRead(mail))
+      .map((mail) => ({
+        from: this.nameOf(mail.senderId),
+        to: this.nameOf(mail.recipientId),
+        ageMs: this.clock.now() - mail.createdAt,
+        body: truncateMiddle(mail.body, HANDOFF_MAIL_CHARS),
+        unread: !this.mailRead(mail),
+      }));
+  }
+
+  /** Cấp dưới trực tiếp mang tên `name` của một ghế giám sát. Tên lạ, agent, ghế đã nghỉ và ghế của người khác bị từ chối kèm việc nên làm. */
+  private requireStaff(sender: SessionRow, name: string, open: SessionRow[], operation: string): SessionRow {
+    const staff = staffOf(sender, open);
+    const yours = staff.length > 0 ? `You supervise: ${staff.map((seat) => seat.handle ?? seat.id).join(", ")}.` : "You supervise no session right now.";
+    const refuse = (message: string, nextAction = yours) => new TroperoError({ category: "target_not_found", operation, message, nextAction });
+    const target = this.ledger.findSessionByHandle(name);
+    if (!target) throw refuse(`No session is called "${name}".`);
+    if (target.role === "agent") {
+      const root = this.ledger.getSession(this.rootOf(target.id));
+      const owner = root?.handle ?? "another session";
+      // Giám sát không phải sở hữu (D58): điều muốn nói về một agent đi qua ghế đang lái nó.
+      throw refuse(`${name} is an agent working for ${owner}. You supervise sessions, not their agents.`, root && staff.some((seat) => seat.id === root.id) ? `Write to ${owner} about it.` : yours);
+    }
+    if (target.closedAt !== null) throw refuse(`${name} is closed.`);
+    if (!staff.some((seat) => seat.id === target.id)) {
+      const above = supervisorOf(target, open);
+      throw refuse(`You do not supervise ${name}. ${above ? `It answers to ${above.handle ?? above.id}.` : "No session supervises it."}`);
+    }
+    return target;
+  }
+
+  /**
+   * Một ghế gửi thư cho ghế khác (D59). `to === null`: lên cấp trên hiện tại; có tên: xuống một cấp dưới trực tiếp.
+   * Thư không mở lượt riêng: nó đi trong lô cập nhật kế tiếp của ghế nhận. Trả về câu trả lời của tool.
+   */
+  private sendMail(sender: SessionRow, to: string | null, body: string): string {
+    const operation = `tool.${to === null ? MESSAGE_SUPERVISOR.name : MESSAGE_STAFF.name}`;
+    const open = this.ledger.openSeats();
+    const recipient = to === null ? supervisorOf(sender, open) : this.requireStaff(sender, to, open, operation);
+    if (!recipient) {
+      throw new TroperoError({
+        category: "target_not_found",
+        operation,
+        message:
+          sender.role === "chief"
+            ? "No session supervises the Chief: you answer to the user."
+            : `No session supervises you right now: there is no ${sender.role === "lead" ? "Manager for this project and no Chief" : "Chief"}.`,
+        nextAction: "What you wanted to write, say to the user in your reply.",
+      });
+    }
+    const name = recipient.handle ?? recipient.id;
+    const refuse = (message: string, nextAction: string) => new TroperoError({ category: "invalid_request", operation, message, nextAction });
+    const { mailMaxChars, mailMaxWaiting, mailPerHour } = this.limits;
+    if (body.length > mailMaxChars) {
+      throw refuse(`The message has ${body.length} characters, and the limit is ${mailMaxChars}.`, "Send the conclusion and what you ask for. Point to results by their ref instead of quoting them.");
+    }
+    const waiting = this.ledger.unreceivedMail(recipient.id).filter((mail) => mail.senderId === sender.id);
+    if (waiting.some((mail) => mail.body === body)) {
+      throw refuse(`${name} has not read that same message yet.`, "Do not send it again: it is delivered at the start of its next turn.");
+    }
+    if (waiting.length >= mailMaxWaiting) {
+      throw refuse(`${plural(waiting.length, "message", "messages")} from you are waiting for ${name}, and the limit is ${mailMaxWaiting}.`, `Send ${name} nothing more until it has read them.`);
+    }
+    const sent = this.ledger.countMailSentSince(sender.id, this.clock.now() - HOUR_MS);
+    if (sent >= mailPerHour) {
+      throw refuse(`You have sent ${plural(sent, "message", "messages")} in the last hour, and the limit is ${mailPerHour}.`, "Carry on without sending more for now. Keep messages for what the other session cannot see for itself.");
+    }
+    this.ledger.insertMail({ senderId: sender.id, senderGeneration: sender.generation, recipientId: recipient.id, relation: to === null ? "staff" : "supervisor", body });
+    this.touch(recipient.id);
+    const who = to !== null ? name : recipient.role === "chief" ? `${name}, the Chief` : `${name}, the Manager of your project`;
+    // Ghế nhận không có phiên đọc được thư lúc này: nói thật, để người gửi không ngồi chờ.
+    const kept = this.heldWhy(recipient) !== null || recipient.renewReason === "gone" ? ` ${name} has no session that can read it right now: the message is kept and is delivered once the user has renewed ${name}.` : "";
+    return `Sent to ${who}. It reads the message at the start of its next turn; a reply, if there is one, arrives later in a ${SYSTEM_PREFIX} message. Do not wait for it.${kept}`;
   }
 
   /** Hỏi phiên host sắp bị thay một ghi chú bàn giao. Không có ghi chú thì `text` là `null` kèm lý do, và việc đổi phiên vẫn đi tiếp. */
@@ -582,12 +695,12 @@ export class Orchestrator implements ToolSurface {
     const id = newSessionId();
     const requestId = newRequestId();
     const handle = `${definition.name}-${this.ledger.nextSequence(`handle:${definition.name}`)}`;
-    const identity: Identity = { role: "agent", cwd: caller.cwd, definition: definition.name, depth: this.depthOf(caller.id) + 1 };
+    const identity: Identity = { role: "agent", cwd: caller.cwd, project: null, definition: definition.name, depth: this.depthOf(caller.id) + 1 };
     // Giữ chỗ trước lần `await` đầu tiên: từ đây agent này đã tính vào sức chứa của chủ và của cây, và đã giữ làn của nó.
     this.starting.set(id, { ...identity, ownerId: caller.id, rootId: this.rootOf(caller.id), handle, writes });
     try {
       // Agent có tool của tropero thì phải kết thúc bằng `report_result` kèm ticket; không có thì tin cuối là kết quả.
-      const ticket = this.hasTools("agent", plan.spec.provider) ? newTicket() : null;
+      const ticket = this.hasTools(plan.spec.provider) ? newTicket() : null;
       const attached = this.evidence.attach(caller, input.files ?? [], operation, ticket !== null);
       const intent = await this.intents.capture(caller, own);
       // Loại chỉ đọc mà provider không giới hạn được tool: lời dặn là thứ duy nhất còn lại.
@@ -923,7 +1036,7 @@ export class Orchestrator implements ToolSurface {
     // Tool của agent (báo cáo, hỏi chủ, ghi chú) là lời của chính agent: không ai nói thay nó được.
     const offered = this.toolsOf(this.identityOf(session), this.views.openAgents(session.id).length > 0)
       .map((tool) => tool.name)
-      .filter((name) => !WORKER_TOOLS.has(name));
+      .filter((name) => !WORKER_TOOLS.has(name) && !MAIL_TOOLS.has(name));
     if (!offered.includes(input.tool)) {
       throw new TroperoError({
         category: "invalid_request",
@@ -1490,7 +1603,10 @@ export class Orchestrator implements ToolSurface {
     let session: SessionRow | null = null;
     try {
       session = await this.awaitSession(caller);
-      if (!this.toolsOf(this.identityOf(session), this.views.openAgents(session.id).length > 0).some((tool) => tool.name === name)) {
+      // Danh sách tool của một phiên đóng băng từ lúc nó nối vào (D59): ghế gọi `message_supervisor` khi cấp trên vừa nghỉ
+      // phải nghe đúng lý do, không phải "tool này không có".
+      const late = name === MESSAGE_SUPERVISOR.name && isSeat(session.role);
+      if (!late && !this.toolsOf(this.identityOf(session), this.views.openAgents(session.id).length > 0).some((tool) => tool.name === name)) {
         throw new TroperoError({
           category: "not_authorized",
           operation: `tool.${name}`,
@@ -1599,6 +1715,10 @@ export class Orchestrator implements ToolSurface {
           const { owner } = this.notifyOwner(session.id, text("message"));
           return { text: `Note sent to ${owner}. There will be no reply; keep working.` };
         }
+        case "message_supervisor":
+          return { text: this.sendMail(session, null, text("message")) };
+        case "message_staff":
+          return { text: this.sendMail(session, text("staff"), text("message")) };
         default:
           throw new TroperoError({ category: "invalid_request", operation: `tool.${name}`, message: `Unknown tool "${name}".`, nextAction: "Use only the tools listed for you." });
       }
@@ -1679,7 +1799,7 @@ export class Orchestrator implements ToolSurface {
     if (full) await this.guarded(async () => this.afterFlush(await this.outbox.flush()));
     else for (const id of targets) await this.guarded(async () => this.afterFlush(await this.outbox.flush(id)));
     if (full) await this.guarded(async () => this.followUpQuestions(true));
-    const owners = new Set([...this.ledger.ownersWithUndeliveredNotices(), ...this.ledger.ownersWithUndeliveredResults()]);
+    const owners = new Set([...this.ledger.ownersWithUndeliveredNotices(), ...this.ledger.ownersWithUndeliveredResults(), ...this.ledger.ownersWithUndeliveredMail()]);
     for (const ownerId of owners) await this.guarded(() => this.dispatch(ownerId));
     // Dọn sau cùng: tin gửi cho chủ đã đóng thất bại ngay trong bước giao ở trên.
     await this.guarded(() => this.cleanup());
@@ -2283,22 +2403,23 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Giao các câu hỏi, ghi chú và kết quả đang chờ của một chủ trong một tin. Chủ đang chạy thì chờ hết lượt;
+   * Giao các câu hỏi, ghi chú, kết quả và thư đang chờ của một người nhận trong một tin. Người nhận đang chạy thì chờ hết lượt;
    * mỗi chủ chỉ có một tin như vậy chưa xác nhận tại một thời điểm.
    */
   private async dispatch(ownerId: SessionId): Promise<void> {
     const notices = this.ledger.undeliveredNotices(ownerId).slice(0, this.limits.batchMaxResults);
     const results = this.ledger.undeliveredResults(ownerId).slice(0, this.limits.batchMaxResults);
-    if (notices.length === 0 && results.length === 0) return;
+    const mail = this.ledger.undeliveredMail(ownerId).slice(0, this.limits.batchMaxResults);
+    if (notices.length === 0 && results.length === 0 && mail.length === 0) return;
     const owner = this.ledger.getSession(ownerId);
     if ((owner && this.heldWhy(owner) !== null) || this.ledger.unconfirmedMessages(ownerId).some((message) => message.kind === UPDATES_KIND)) return;
 
     if (owner && owner.closedAt === null) {
       const live = await this.host.getSession(owner.hostSessionId);
-      // Phiên của một ghế mất khỏi host: ghi chú và kết quả nằm lại trong sổ cái cho phiên thay nó, và người dùng được báo ngay.
+      // Phiên của một ghế mất khỏi host: ghi chú, kết quả và thư nằm lại trong sổ cái cho phiên thay nó, và người dùng được báo ngay.
       if (!live && isSeat(owner.role)) return this.roots.advise(owner.id, "gone");
       if (live && isRunning(live.status)) return;
-      const newest = Math.max(...notices.map((notice) => notice.createdAt), ...results.map((result) => result.createdAt));
+      const newest = Math.max(...[...notices, ...results, ...mail].map((item) => item.createdAt));
       const wait = newest + this.coalesceMs - this.clock.now();
       if (wait > 0) return this.schedule(wait);
     }
@@ -2308,13 +2429,18 @@ export class Orchestrator implements ToolSurface {
     const body = formatUpdates(
       notices.map((notice) => this.views.notice(notice, ownerId)),
       results.map((result) => this.evidence.view(result)),
+      mail.map((entry) => {
+        const sender = this.ledger.getSession(entry.senderId);
+        return { from: sender?.handle ?? entry.senderId, role: (sender?.role ?? "lead") as SeatRole, relation: entry.relation, ageMs: this.clock.now() - entry.createdAt, body: entry.body };
+      }),
       {
-        working: open.filter((agent) => !agent.blocked),
+        // Ghế giám sát không có agent của riêng nó: không có gì để kể ở dòng trạng thái.
+        working: owner && owner.role !== "lead" && owner.role !== "agent" ? null : open.filter((agent) => !agent.blocked),
         waiting: open.filter((agent) => agent.blocked && !asked.has(agent.id)).map((agent) => agent.handle),
         maxChars: this.limits.resultMaxChars,
         evidenceMaxChars: this.limits.evidenceMaxChars,
         largeContextTokens: this.limits.largeContextTokens,
-        toRoot: owner?.role === "lead",
+        toRoot: owner ? isSeat(owner.role) : false,
       },
     );
     // Tin và việc gắn các mục vào tin nằm trong một giao dịch: không mục nào đi hai tin.
@@ -2322,6 +2448,7 @@ export class Orchestrator implements ToolSurface {
       const row = this.ledger.enqueueMessage({ recipientId: ownerId, kind: UPDATES_KIND, body, behavior: "queue", refId: results[0]?.id ?? notices[0]?.id ?? null });
       this.ledger.assignNotices(notices.map((notice) => notice.id), row.id);
       this.ledger.assignResults(results.map((result) => result.id), row.id);
+      this.ledger.assignMail(mail.map((entry) => entry.id), row.id);
       return row;
     });
     if ((await this.outbox.deliverPending(message.id)) === "failed") this.afterFailure(message.id);
@@ -2358,19 +2485,19 @@ export class Orchestrator implements ToolSurface {
     // Giữ chỗ trước lần `await` đầu tiên. Agent được giao việc đã giữ chỗ (kèm làn của nó) trong `delegate`; phiên gốc giữ chỗ ở đây.
     const reserved = this.starting.has(id);
     if (!reserved) {
-      this.starting.set(id, { role: meta.role, cwd: spec.cwd, definition: meta.definition ?? null, depth: 0, ownerId: null, rootId: id, handle: meta.handle ?? id, writes: null });
+      this.starting.set(id, { role: meta.role, cwd: spec.cwd, project: meta.project ?? null, definition: meta.definition ?? null, depth: 0, ownerId: null, rootId: id, handle: meta.handle ?? id, writes: null });
     }
     try {
-      const token = this.hasTools(meta.role, spec.provider) ? this.ledger.issueToken(id) : null;
+      const token = this.hasTools(spec.provider) ? this.ledger.issueToken(id) : null;
       return await createTrackedSession({ host: this.host, ledger: this.ledger }, await this.withDefaults(spec, token), meta);
     } finally {
       if (!reserved) this.starting.delete(id);
     }
   }
 
-  /** Phiên với vai trò này trên provider này có tool của tropero không. */
-  private hasTools(role: SessionRole, provider: string): boolean {
-    return Boolean(this.options.mcpUrl) && this.host.capabilities(provider).mcpServers && (role === "agent" || role === "lead");
+  /** Phiên trên provider này có tool của tropero không. Mọi vai đều có: agent và Lead có tool làm việc, mọi ghế có tool thư. */
+  private hasTools(provider: string): boolean {
+    return Boolean(this.options.mcpUrl) && this.host.capabilities(provider).mcpServers;
   }
 
   /** Thêm vào một cấu hình phiên phần chung của mọi phiên tropero tạo: mặc định của room, và tool của tropero khi phiên có `token`. */
@@ -2391,7 +2518,7 @@ export class Orchestrator implements ToolSurface {
   }
 
   private identityOf(row: SessionRow): Identity {
-    return { role: row.role, cwd: row.cwd, definition: row.definition, depth: this.depthOf(row.id) };
+    return { role: row.role, cwd: row.cwd, project: row.project, definition: row.definition, depth: this.depthOf(row.id) };
   }
 
   /** Chuỗi chủ của một phiên, gần trước: chủ, chủ của chủ, … tới phiên gốc. Quan hệ đã đóng vẫn tính: chủ của một phiên không bao giờ đổi. */
@@ -2760,9 +2887,19 @@ export class Orchestrator implements ToolSurface {
     return definition;
   }
 
-  /** Tool của một phiên. Agent được giao việc tiếp thì có thêm đúng bộ tool của một chủ. */
+  /**
+   * Tool thư của một ghế (D59): hướng lên khi ghế đang có cấp trên, hướng xuống cho ghế giám sát. Agent không có tool thư nào.
+   * Quyền được kiểm lại lúc gọi: danh sách này chỉ là thứ phiên thấy lúc nó hỏi.
+   */
+  private mailTools(identity: Identity): ToolDefinition[] {
+    if (!isSeat(identity.role)) return [];
+    const up = supervisorOf(identity, this.ledger.openSeats()) ? [MESSAGE_SUPERVISOR] : [];
+    return identity.role === "lead" ? up : [...up, MESSAGE_STAFF];
+  }
+
+  /** Tool của một phiên. Agent được giao việc tiếp thì có thêm đúng bộ tool của một chủ. Ghế giám sát ở G8 chỉ có tool thư (D56). */
   private toolsOf(identity: Identity, owns = false): ToolDefinition[] {
-    if (identity.role !== "agent" && identity.role !== "lead") return [];
+    if (identity.role !== "agent" && identity.role !== "lead") return this.mailTools(identity);
     const own = identity.role === "agent" ? AGENT_TOOLS : [];
     // Agent còn agent con mà không còn được giao tiếp (định nghĩa hay trần độ sâu vừa đổi): vẫn phải trả lời, xem và dừng được chúng.
     const keeping = owns ? [...own, ...OWNER_TOOLS.filter((tool) => !own.some((mine) => mine.name === tool.name))] : own;
@@ -2777,7 +2914,7 @@ export class Orchestrator implements ToolSurface {
       roster = `(agent definitions failed to load: ${error instanceof Error ? error.message : String(error)})`;
     }
     const names = new Set(own.map((tool) => tool.name));
-    return [...own, delegateTool(roster, this.limits.maxActiveAgents, this.modelChoices), ...OWNER_TOOLS.filter((tool) => !names.has(tool.name))];
+    return [...own, delegateTool(roster, this.limits.maxActiveAgents, this.modelChoices), ...OWNER_TOOLS.filter((tool) => !names.has(tool.name)), ...this.mailTools(identity)];
   }
 
 }

@@ -111,6 +111,12 @@ export interface OrchestratorLimits {
   renewNoteWaitMs: number;
   /** Một tin được gửi tối đa chừng này lần; không lần nào có biên nhận thì người nhận bị coi là không giao được (D62). */
   deliveryMaxAttempts: number;
+  /** Số ký tự tối đa của một thư giữa hai ghế (D59). */
+  mailMaxChars: number;
+  /** Số thư của một ghế gửi được nằm chờ một ghế nhận; thư kế tiếp bị từ chối tới khi ghế nhận đọc bớt. */
+  mailMaxWaiting: number;
+  /** Số thư một ghế gửi được trong một giờ. */
+  mailPerHour: number;
   /**
    * Thời gian hoạt động của một nhiệm vụ được cộng theo từng vòng xử lý, mỗi lần tối đa chừng này. Một quãng dài hơn
    * giữa hai vòng nghĩa là máy đã ngủ hoặc tropero đã tắt, không phải agent đã làm việc suốt quãng đó.
@@ -180,6 +186,8 @@ export interface CloseReport {
   hostSessionId: string;
   /** Kết quả của các agent đã xong mà ghế chưa nhận: tham chiếu, agent, tên việc, trạng thái. */
   undelivered: Array<{ ref: string; agent: string; title: string; status: string }>;
+  /** Thư các ghế khác gửi mà ghế này chưa đọc, cũ trước. */
+  mail: Array<{ from: string; sentMs: number; body: string }>;
 }
 
 /** Trần token của một cây và mức đã dùng. */
@@ -373,6 +381,9 @@ export const DEFAULT_LIMITS: OrchestratorLimits = {
   compactionMinTokens: 30_000,
   renewNoteWaitMs: 2 * 60_000,
   deliveryMaxAttempts: 5,
+  mailMaxChars: 4_000,
+  mailMaxWaiting: 5,
+  mailPerHour: 20,
   activeStepMaxMs: 5 * 60_000,
 };
 export const DEFAULT_HEALTH_EVERY_MS = 5 * 60_000;

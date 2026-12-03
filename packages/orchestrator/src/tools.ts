@@ -286,6 +286,43 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   },
 ];
 
+const MAIL_TIMING =
+  "a reply, if there is one, arrives later in a [tropero] message. Do not wait for one, and do not send a message only to acknowledge one.";
+
+/** Thư hướng lên (D59): tới cấp trên hiện tại của ghế, nên không có tham số người nhận. */
+export const MESSAGE_SUPERVISOR: ToolDefinition = {
+  name: "message_supervisor",
+  description:
+    "Send a message to the session that supervises you: the Manager of your project, or else the Chief. The answer names who received it. " +
+    "That session can already read what the user asked of you, your agents and their results, so do not report progress. Write what it cannot see there and needs: " +
+    "a decision that affects other sessions, work of yours that may collide with theirs, or your answer to a message from it. " +
+    `It reads the message at the start of its next turn; ${MAIL_TIMING}`,
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["message"],
+    properties: { message: { type: "string", description: "The message, self-contained: its reader has none of this conversation." } },
+  },
+};
+
+/** Thư hướng xuống (D59): chỉ tới cấp dưới trực tiếp. */
+export const MESSAGE_STAFF: ToolDefinition = {
+  name: "message_staff",
+  description:
+    "Send a message to one session you supervise. It arrives as information from another session of the same user, not as an order: " +
+    "that session follows what the user asked of it and weighs what you write against that. So say what you observed, what you suggest and why. " +
+    `It reads the message at the start of its next turn; ${MAIL_TIMING}`,
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["staff", "message"],
+    properties: {
+      staff: { type: "string", description: "Name of a session you supervise, for example lead-2." },
+      message: { type: "string", description: "The message, self-contained: its reader has none of this conversation." },
+    },
+  },
+};
+
 /** Đọc một tham số chuỗi bắt buộc; lỗi nêu đúng tên trường để agent tự sửa. */
 export function requireText(input: Record<string, unknown>, tool: string, field: string): string {
   const value = input[field];

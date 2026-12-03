@@ -265,6 +265,21 @@ export type NoticeKind = "question" | "note" | "escalation" | "answered" | "aler
 /** Câu hỏi: `open` → `answered` hoặc `canceled`. Cảnh báo: `open` → `canceled`, hoặc `posted`. Các loại khác luôn là `posted`. */
 export type NoticeState = "open" | "answered" | "canceled" | "posted";
 
+/** Người gửi một thư là gì với người nhận (D59). `supervisor`: thư đi xuống; `staff`: thư đi lên; `peer`: hai ghế cùng vai. */
+export type MailRelation = "supervisor" | "staff" | "peer";
+
+/** Thư giữa hai ghế. `senderGeneration`: phiên host thứ mấy của ghế gửi đã viết thư này, để kiểm toán (D63). */
+export interface MailRow {
+  id: number;
+  senderId: SessionId;
+  senderGeneration: number;
+  recipientId: SessionId;
+  relation: MailRelation;
+  body: string;
+  messageId: MessageId | null;
+  createdAt: number;
+}
+
 /** Tin từ một agent gửi lên chủ của nó. */
 export interface NoticeRow {
   id: string;
@@ -301,6 +316,7 @@ export interface LedgerCounts {
   requests: number;
   results: number;
   notices: number;
+  mail: number;
   intents: number;
   outbox: number;
   operations: number;
@@ -428,6 +444,21 @@ function toResult(row: Row): ResultRow {
     contextTokens: (row.context_tokens as number | null) ?? null,
     reason: (row.reason as string | null) ?? null,
     claims: row.claims ? (JSON.parse(row.claims as string) as Claims) : null,
+  };
+}
+
+const MAIL_COLUMNS = "id, sender_id, sender_generation, recipient_id, relation, body, message_id, created_at";
+
+function toMail(row: Row): MailRow {
+  return {
+    id: row.id as number,
+    senderId: asSessionId(row.sender_id as string),
+    senderGeneration: row.sender_generation as number,
+    recipientId: asSessionId(row.recipient_id as string),
+    relation: row.relation as MailRelation,
+    body: row.body as string,
+    messageId: (row.message_id as MessageId | null) ?? null,
+    createdAt: row.created_at as number,
   };
 }
 
@@ -794,7 +825,7 @@ export class Ledger {
   }
 
   /**
-   * Đánh hỏng một tin chưa có biên nhận. Người nhận còn mở thì kết quả và ghi chú tin đang mang trở lại "chưa giao" (D62):
+   * Đánh hỏng một tin chưa có biên nhận. Người nhận còn mở thì kết quả, ghi chú và thư tin đang mang trở lại "chưa giao" (D62):
    * chúng thuộc về người nhận, không thuộc về tin. Người nhận đã đóng thì chúng nằm lại với tin hỏng.
    */
   failMessage(id: MessageId, error: string): void {
@@ -803,6 +834,7 @@ export class Ledger {
       if (!this.get("SELECT 1 FROM outbox o JOIN sessions s ON s.id = o.recipient_id WHERE o.id = ? AND s.closed_at IS NULL", id)) return;
       this.run("UPDATE results SET message_id = NULL WHERE message_id = ?", id);
       this.run("UPDATE notices SET message_id = NULL WHERE message_id = ?", id);
+      this.run("UPDATE mail SET message_id = NULL WHERE message_id = ?", id);
     });
   }
 
@@ -1382,6 +1414,60 @@ export class Ledger {
     });
   }
 
+  // --- Thư giữa các ghế (D59) ---
+
+  insertMail(input: { senderId: SessionId; senderGeneration: number; recipientId: SessionId; relation: MailRelation; body: string }): MailRow {
+    const id = Number(
+      this.statement("INSERT INTO mail (sender_id, sender_generation, recipient_id, relation, body, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(
+        input.senderId,
+        input.senderGeneration,
+        input.recipientId,
+        input.relation,
+        input.body,
+        this.clock.now(),
+      ).lastInsertRowid,
+    );
+    return toMail(this.get(`SELECT ${MAIL_COLUMNS} FROM mail WHERE id = ?`, id) as Row);
+  }
+
+  /** Thư chưa xếp vào tin nào của một ghế nhận, cũ trước. */
+  undeliveredMail(recipientId: SessionId): MailRow[] {
+    return this.all(`SELECT ${MAIL_COLUMNS} FROM mail WHERE recipient_id = ? AND message_id IS NULL ORDER BY id`, recipientId).map(toMail);
+  }
+
+  ownersWithUndeliveredMail(): SessionId[] {
+    return this.all("SELECT DISTINCT recipient_id FROM mail WHERE message_id IS NULL").map((row) => asSessionId(row.recipient_id as string));
+  }
+
+  assignMail(ids: number[], messageId: MessageId): void {
+    this.transaction(() => {
+      for (const id of ids) {
+        if (this.run("UPDATE mail SET message_id = ? WHERE id = ? AND message_id IS NULL", messageId, id) !== 1) {
+          throw new TroperoError({ category: "internal_failure", operation: "ledger.assignMail", message: `Mail ${id} is already assigned to a message.` });
+        }
+      }
+    });
+  }
+
+  /** Thư mà ghế nhận chưa đọc: chưa xếp vào tin nào, hoặc tin mang nó chưa có biên nhận. Cũ trước. */
+  unreceivedMail(recipientId: SessionId): MailRow[] {
+    return this.all(
+      `SELECT ${MAIL_COLUMNS.split(", ").map((c) => `m.${c}`).join(", ")} FROM mail m LEFT JOIN outbox o ON o.id = m.message_id ` +
+        "WHERE m.recipient_id = ? AND (m.message_id IS NULL OR o.state IN ('pending', 'sent')) ORDER BY m.id",
+      recipientId,
+    ).map(toMail);
+  }
+
+  /** Số thư một ghế đã gửi từ thời điểm `since`. */
+  countMailSentSince(senderId: SessionId, since: number): number {
+    return (this.get("SELECT COUNT(*) AS n FROM mail WHERE sender_id = ? AND created_at >= ?", senderId, since)?.n as number | undefined) ?? 0;
+  }
+
+  /** `limit` thư gần nhất mà một ghế đã gửi hoặc được gửi, cũ trước. */
+  recentMailOf(seatId: SessionId, limit: number): MailRow[] {
+    return this.all(`SELECT ${MAIL_COLUMNS} FROM mail WHERE sender_id = ? OR recipient_id = ? ORDER BY id DESC LIMIT ?`, seatId, seatId, limit).map(toMail).reverse();
+  }
+
   /** Mọi kết quả của một phiên, cũ trước. */
   resultsOf(sessionId: SessionId): ResultRow[] {
     return this.all(`SELECT ${RESULT_COLUMNS} FROM results WHERE session_id = ? ORDER BY result_index`, sessionId).map(toResult);
@@ -1525,6 +1611,7 @@ export class Ledger {
       requests: count("SELECT COUNT(*) AS n FROM requests"),
       results: count("SELECT COUNT(*) AS n FROM results"),
       notices: count("SELECT COUNT(*) AS n FROM notices"),
+      mail: count("SELECT COUNT(*) AS n FROM mail"),
       intents: count("SELECT COUNT(*) AS n FROM intents"),
       outbox: count("SELECT COUNT(*) AS n FROM outbox"),
       operations: count("SELECT COUNT(*) AS n FROM operations"),

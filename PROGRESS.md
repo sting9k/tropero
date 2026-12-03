@@ -9,7 +9,7 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 ## Đang đứng ở đâu
 
 - **Đang làm:** G8. G7 đã đóng: khối trạng thái kèm số đo nằm ở mục G7 của ROADMAP.
-- **Bước kế tiếp:** G8 hạng mục 4 trở đi theo ROADMAP: (4) thư (D59): bảng `mail`, đi trong lô cập nhật, `message_supervisor`, `message_staff`, hàng rào, thư trong bản bàn giao, tin hỏng nhả cả thư; (5) tool giám sát và khung chống tiêm (D60); (6) peer tắt mặc định (D61); (7) niêm phong (D64); (8) `tropero audit` (D65); (9) prompt Manager, Chief (bản đầu đã có trong `messages.ts`, bổ sung đoạn về thư và tool) và review câu chữ; (10) đo, ca chạy dài, Paseo thật, hai lượt review, khối trạng thái, README (lệnh `manager`, `chief`, `close`), commit, push. Ba hạng mục đầu đã commit, chưa push.
+- **Bước kế tiếp:** G8 hạng mục 5 trở đi theo ROADMAP: (5) tool giám sát và khung chống tiêm (D60); (6) peer tắt mặc định (D61); (7) niêm phong (D64); (8) `tropero audit` (D65); (9) prompt Manager, Chief (bản đầu đã có trong `messages.ts`, bổ sung đoạn về thư và tool) và review câu chữ; (10) đo, ca chạy dài, Paseo thật, hai lượt review, khối trạng thái, README (lệnh `manager`, `chief`, `close`), commit, push. Bốn hạng mục đầu đã commit, chưa push. Việc còn treo của hạng mục 4, làm ở hạng mục 10: đo xem Claude và Pi có nạp lại danh sách tool giữa các lượt không, rồi chốt câu "can write back after: tropero renew" mà lệnh mở ghế giám sát in ra, và vế "(or to the user, if you do not have that tool)" trong lời dặn đi kèm thư.
 - **G6 và G7 đã đóng**: khối trạng thái kèm số đo nằm ở mục tương ứng của ROADMAP.
 - **Daemon Paseo thử** (`.g0/home`, cổng 6790): bật khi chạy các bộ kiểm thật (`scratchpad/real/run.sh` trong phiên làm việc, hoặc lệnh ở mục 5 của ROADMAP); tắt khi không dùng.
 - **Chạy bộ kiểm thật trên đúng một commit**: dùng một `git worktree` riêng trỏ vào commit đó, để cây làm việc chính vẫn sửa được trong lúc bộ kiểm chạy.
@@ -124,7 +124,7 @@ Số hạng mục khớp với mục G8 của ROADMAP.
 | 1 | Hộp thư đi có trần: `limits.deliveryMaxAttempts`, tin hỏng nhả mục, người nhận không giao được (agent: `failed` / `undeliverable`; ghế: lời khuyên `undeliverable`) (D62) | Xong (commit 917e76f; sổ cái bản 11; lần gửi lỗi sau khi rời tiến trình cũng chờ ân hạn gấp đôi) |
 | 2 | Ghế: cột `project` và điền cho ghế cũ; `tropero manager`, `tropero chief`, `tropero close`; `renew` cho mọi ghế; sức khoẻ và luật giữ thư cho mọi ghế; xoá token của người giữ cũ; sổ cái bản 11 (D56, D57, D63) | Xong (commit 1cb4860; sổ cái bản 12; `openSeat` / `renewSeat` / `closeSeat` thay các lời gọi riêng của Lead) |
 | 3 | Sổ đăng ký trong `tropero status`: ghế theo dự án, ai giám sát ai (D58) | Xong (`supervision.ts`: `supervisorOf`, `staffOf`) |
-| 4 | Thư: bảng `mail`, đi trong lô cập nhật, `message_supervisor`, `message_staff`, hàng rào, thư trong bản bàn giao (D59) | Chờ |
+| 4 | Thư: bảng `mail`, đi trong lô cập nhật, `message_supervisor`, `message_staff`, hàng rào, thư trong bản bàn giao (D59) | Xong (sổ cái bản 13; `mail.test.ts`; `tropero close` in thư chưa tới; lệnh mở ghế giám sát in cấp dưới và các phiên mở trước nó; tin giao lại sau lượt bị cắt không còn nhắc `list_agents` với ghế giám sát) |
 | 5 | Tool giám sát: `list_staff`, `inspect_staff`, `read_staff_transcript`, `read_evidence` cho cây của cấp dưới; khung chống tiêm cho mọi transcript (D60) | Chờ |
 | 6 | Peer: `list_peers`, `message_peer`, khoá `peers.enabled` tắt mặc định (D61) | Chờ |
 | 7 | Niêm phong: `retention.days`, `sealed_at`, lời từ chối rõ khi đọc thứ đã niêm (D64) | Chờ |

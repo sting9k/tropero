@@ -118,19 +118,26 @@ describe("tropero daemon", () => {
     }
   });
 
-  it("opens a Manager and a Chief from the command line, refuses a second Manager of the project, and closes them", async () => {
+  it("opens a Manager and a Chief from the command line, says whom each supervises, refuses a second Manager of the project, and closes them with what had not reached them", async () => {
     const s = await sandbox();
     try {
       await s.start();
-      const manager = await s.cli("manager", "--provider", "fake/model", "--cwd", s.home);
-      assert.equal(manager.code, 0, manager.err);
-      assert.equal(manager.out, `manager-1 is ready on fake/model in ${s.home} (it supervises: it reads, and cannot change files or run commands)\nPaseo agent: fake_1\nTalk to it in the Paseo app, or run: paseo attach fake_1`);
-      assert.ok(s.log.includes("manager manager-1 created on fake/model in orchestrate mode (fake_1)"));
-      assert.match((await s.cli("chief", "--provider", "fake/model", "--cwd", s.home)).out, /^chief-1 is ready on fake\/model in \S+ \(it supervises: /);
-
       await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
+      // Lượt mở đầu của Manager kéo dài: thư gửi cho nó trong lúc đó nằm chờ.
+      const manager = await s.cli("manager", "--provider", "fake/model", "--cwd", s.home, "[[sleep:5000]]", "Watch", "this", "project.");
+      assert.equal(manager.code, 0, manager.err);
+      assert.equal(
+        manager.out,
+        `manager-1 is ready on fake/model in ${s.home} (it supervises: it reads, and cannot change files or run commands)\nPaseo agent: fake_2\nTalk to it in the Paseo app, or run: paseo attach fake_2\n` +
+          "It supervises: lead-1\nlead-1 was opened before manager-1: manager-1 can write to it, and it can write back after: tropero renew <name>",
+      );
+      assert.ok(s.log.includes("manager manager-1 created on fake/model in orchestrate mode (fake_2)"));
+      const chief = await s.cli("chief", "--provider", "fake/model", "--cwd", s.home);
+      assert.match(chief.out, /^chief-1 is ready on fake\/model in \S+ \(it supervises: [^\n]+\n[^\n]+\n[^\n]+\nIt supervises: manager-1\nmanager-1 was opened before chief-1: /);
+      assert.match((await s.cli("manager", "--provider", "fake/model", "--cwd", path.dirname(s.home))).out, /\nIt supervises no one yet\.$/, "a seat opened under a supervisor has nothing to add");
+
       const headers = (await s.cli("status")).out.split("\n").flatMap((line) => /^(\S+-1(?: \(\w+\))?) in \S+?(, [^:]+)?: /.exec(line)?.slice(1, 3).join("") ?? []);
-      assert.deepEqual(headers, ["chief-1, supervising manager-1", "manager-1, supervising lead-1, supervised by chief-1", "lead-1 (flexible), supervised by manager-1"]);
+      assert.deepEqual(headers, ["chief-1, supervising manager-1, manager-2", "manager-1, supervising lead-1, supervised by chief-1", "lead-1 (flexible), supervised by manager-1"]);
 
       const second = await s.cli("manager", "--provider", "fake/model", "--cwd", s.home);
       assert.equal(second.code, 1);
@@ -140,10 +147,13 @@ describe("tropero daemon", () => {
       );
       assert.equal((await s.cli("manager", "--provider", "fake/model", "--cwd", s.home, "--mode", "flexible")).err, 'error: A Manager has no "flexible" mode: it supervises and does not carry out work.\nLeave the mode out.');
 
+      const lead = await s.mcpFor("fake_1");
+      assert.match(textOf(await lead.callTool({ name: "message_supervisor", arguments: { message: "The user wants the API\nfrozen until Friday." } })), /^Sent to manager-1, the Manager of your project\. /);
+      await lead.close();
       assert.equal((await s.cli("close")).err, "error: close needs a Lead, a Manager or a Chief, for example: tropero close lead-1");
-      assert.equal((await s.cli("close", "manager-1")).out, "manager-1 is closed, and its session fake_1 is stopped.");
-      assert.ok(s.log.includes("manager manager-1 closed (fake_1 stopped; 0 result(s) had not reached it)"));
-      assert.match((await s.cli("manager", "--provider", "fake/model", "--cwd", s.home)).out, /^manager-2 is ready /);
+      assert.match((await s.cli("close", "manager-1")).out, /^manager-1 is closed, and its session fake_2 is stopped\.\n1 message from other sessions had not reached it:\n {2}lead-1, \ds ago: The user wants the API frozen until Friday\.$/);
+      assert.ok(s.log.includes("manager manager-1 closed (fake_2 stopped; 0 result(s) and 1 message(s) had not reached it)"));
+      assert.match((await s.cli("manager", "--provider", "fake/model", "--cwd", s.home)).out, /^manager-3 is ready /);
     } finally {
       await s.cleanup();
     }

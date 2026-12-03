@@ -461,4 +461,22 @@ export const MIGRATIONS: readonly string[] = [
   CREATE UNIQUE INDEX one_manager_per_project ON sessions(project) WHERE role = 'manager' AND closed_at IS NULL;
   CREATE UNIQUE INDEX one_chief ON sessions(role) WHERE role = 'chief' AND closed_at IS NULL;
   `,
+  // 13: thư giữa các ghế (D59).
+  `
+  -- Một thư là một mục như kết quả và ghi chú: tin trong outbox mang nó tới ghế nhận. relation: người gửi là gì với người nhận.
+  CREATE TABLE mail (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    sender_id         TEXT NOT NULL REFERENCES sessions(id),
+    sender_generation INTEGER NOT NULL,
+    recipient_id      TEXT NOT NULL REFERENCES sessions(id),
+    relation          TEXT NOT NULL CHECK (relation IN ('supervisor', 'staff', 'peer')),
+    body              TEXT NOT NULL,
+    message_id        TEXT REFERENCES outbox(id),
+    created_at        INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX mail_undelivered ON mail(recipient_id) WHERE message_id IS NULL;
+  CREATE INDEX mail_by_message ON mail(message_id) WHERE message_id IS NOT NULL;
+  CREATE INDEX mail_by_recipient ON mail(recipient_id, created_at);
+  CREATE INDEX mail_by_sender ON mail(sender_id, created_at);
+  `,
 ];

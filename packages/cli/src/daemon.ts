@@ -297,7 +297,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             ...(typeof body.title === "string" && body.title !== "" ? { title: body.title } : {}),
           });
           log(`${seat.role} ${seat.handle} created on ${seat.provider} in ${seat.mode} mode (${seat.hostSessionId})`);
-          return send(200, { handle: seat.handle, id: seat.id, role: seat.role, hostSessionId: seat.hostSessionId, provider: seat.provider, cwd: seat.cwd, mode: seat.mode });
+          const { supervisor, staff } = orchestrator.supervision(seat);
+          // Cấp dưới của một ghế không có cấp trên thì trước đó cũng không có ai giám sát: phiên của chúng mở khi chưa có tool nhắn lên (D59).
+          const late = supervisor === null ? staff : [];
+          return send(200, { handle: seat.handle, id: seat.id, role: seat.role, hostSessionId: seat.hostSessionId, provider: seat.provider, cwd: seat.cwd, mode: seat.mode, staff, late });
         }
         if (req.method === "POST" && route === "close") {
           const body = (await readBody(req)) as { session?: unknown };
@@ -305,7 +308,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             throw new TroperoError({ category: "invalid_request", operation: "control.close", message: '"session" is required.' });
           }
           const report = await orchestrator.closeSeat({ session: body.session });
-          log(`${report.role} ${report.handle} closed (${report.hostSessionId} stopped; ${report.undelivered.length} result(s) had not reached it)`);
+          log(`${report.role} ${report.handle} closed (${report.hostSessionId} stopped; ${report.undelivered.length} result(s) and ${report.mail.length} message(s) had not reached it)`);
           return send(200, report);
         }
         if (req.method === "POST" && route === "answer") {
