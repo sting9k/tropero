@@ -9,7 +9,7 @@ Một G chỉ là `Xong` khi: đủ hạng mục và điều kiện hoàn thành
 ## Đang đứng ở đâu
 
 - **Đang làm:** G10. G9 đã đóng: khối trạng thái kèm số đo nằm ở mục G9 của ROADMAP.
-- **Bước kế tiếp:** G10 theo thứ tự ở mục G10 bên dưới. Hai bản nghiên cứu đã có (`research/g10-paseo-and-code.md`, `research/g10-chief.md`); việc đầu là đo trên Paseo thật (`scratchpad/g10/probe.ts`), rồi chốt D98 trở đi và viết lại mục G10 của ROADMAP. Hai phần không phụ thuộc phép đo đã viết trước trong cây làm việc, chưa commit: bảng tool × vai (`packages/orchestrator/src/roles.ts`) và sổ đăng ký duyệt cùng nhịp gọi người (`approvals.ts`, `calls.ts`, sổ cái bản 20); chúng được commit ngay sau khi mục G10 của ROADMAP được viết lại.
+- **Bước kế tiếp:** G10, hạng mục 3 (`ask_user`), rồi theo thứ tự ở mục G10 bên dưới. Thiết kế đã chốt (D98–D108, mục G10 của ROADMAP viết lại sau lượt đo trên Paseo thật); hạng mục 1 và 2 đã commit.
 - **G6, G7, G8 và G9 đã đóng**: khối trạng thái kèm số đo nằm ở mục tương ứng của ROADMAP.
 - **Daemon Paseo thử** (`.g0/home`, cổng 6790): bật khi chạy các bộ kiểm thật (`scratchpad/real/run-at2.sh` trong phiên làm việc, hoặc lệnh ở mục 5 của ROADMAP); tắt khi không dùng. Mỗi lần chỉ chạy một bộ.
 - **Chạy bộ kiểm thật trên đúng một commit**: dùng một `git worktree` riêng trỏ vào commit đó, để cây làm việc chính vẫn sửa được trong lúc bộ kiểm chạy.
@@ -189,14 +189,29 @@ Rà khi đóng G9:
 
 ## G10. Chief
 
-| Việc | Trạng thái |
-| --- | --- |
-| Nghiên cứu: tầng trên cùng nói chuyện với người, một luồng duyệt chung | Chờ |
-| Lease một Chief; `list_environment`, `prepare_repository`, `open_workspace`, `rename_workspace` | Chờ |
-| `start_coordinator`, `resume_manager`, `stop_hierarchy` | Chờ |
-| Bảng tool × vai có kiểm thử | Chờ |
-| Chief là đỉnh thang leo; trần chi phí toàn môi trường | Chờ |
-| Chạy dài giả lập, Paseo thật, review, khối trạng thái, commit, push | Chờ |
+Thiết kế: D98–D108 và mục G10 của ROADMAP (viết lại ngày 2026-12-03 sau hai bản nghiên cứu và lượt đo trên Paseo thật).
+
+| # | Việc | Trạng thái |
+| --- | --- | --- |
+| – | Nghiên cứu (`research/g10-paseo-and-code.md`, `research/g10-chief.md`), đo trên Paseo thật, chốt D98–D108, viết lại mục G10 | Xong |
+| 1 | Bảng tool × vai (D106): `roles.ts`, `toolsOf`/`call`/`callAsUser` đọc bảng, năm ca kiểm, `tool-table.md` | Xong |
+| 2 | Luồng duyệt chung (D103): sổ đăng ký loại, sổ cái bản 20, nhịp nhắc thưa dần | Xong (phần của mục do một phiên xin, gồm hết hạn, tin kết cục, luật xin lại và làm nốt sau khi chết, vào cùng hạng mục 8) |
+| 3 | `ask_user` (D104): bảng `asks`, mục inbox, `tropero answer <ghế>` | Chờ |
+| 4 | Trần ngày của môi trường (D107): `usage_days`, cửa nhận việc, mục inbox, `tropero budget --environment` | Chờ |
+| 5 | Ghế và workspace (D99): workspace của ghế trong sổ cái, `renew` dùng lại, tên ghế trên workspace | Chờ |
+| 6 | `list_environment`; `tropero status --environment` | Chờ |
+| 7 | `start_coordinator` (D100) | Chờ |
+| 8 | `prepare_repository` (D101): `init` và `clone` trong `@tropero/git`, `tropero prepare` | Chờ |
+| 9 | `stop_hierarchy` (D102): `halted`, `tropero halt`/`resume`, huỷ cổng của nhóm ứng viên (nợ của G9) | Chờ |
+| 10 | Thư của ghế bị đóng (D108, trả B22) | Chờ |
+| 11 | Prompt của Chief, đoạn `ask_user` của Manager, mô tả tool mới; review câu chữ độc lập | Chờ |
+| 12 | CLI và README | Chờ |
+| 13 | Đo: bề mặt tool so với trần; trên Paseo thật: thời gian dừng một cây, một Chief thật dựng một dự án | Chờ |
+| – | Chạy dài giả lập, bộ kiểm Paseo thật, review logic độc lập (Fable), khối trạng thái, commit, push | Chờ |
+
+Ghi chú mang sang từ lúc đóng G9:
+
+- Pi 1.7.0 phơi tool MCP cho model theo chế độ `codemode` theo mặc định (tài liệu `docs/mcp.md` của Pi): tool không được khai cho model, model phải tìm bằng `searchTools()` trong một script. Một phiên Pi vì thế có thể nói "không có tool đó" mà không tìm (đã gặp ở bộ `seats` trên Paseo thật). Tài liệu của Pi khuyên `direct` cho "bộ tool nhỏ, dùng thường xuyên", đúng là bộ tool của tropero. Paseo 0.18.2 đăng ký server bằng `pi.registerMcpServer(name, { url, headers })` và không chuyển trường `exposure`. Việc cần đo (hạng mục 13, hoặc G12 nếu tốn công): một mục `tropero` trong `<room>/mcp.json` có `exposure: "direct"` có thắng bản đăng ký của Paseo không (tài liệu: "a file-configured server with the same name takes precedence"), và token theo phiên đưa vào bằng cách nào. Cùng tài liệu nói Pi nhận thông báo đổi danh sách tool của server: phép đo "client không nạp lại danh sách tool" (D66) nên đo lại với một server có gửi thông báo đó.
 
 ## G11. Liên máy và trigger từ ngoài
 
@@ -312,6 +327,17 @@ Các quyết định tôi đã tự chọn mà chủ có thể muốn đảo. Vi
 | 80 | **B23** (chấp nhận): `merge --ff-only` trong checkout của người không phải phép so rồi đổi; người lùi nhánh trong vài mili giây đó thì lần lùi bị phủ | Git không có lệnh so rồi đổi cho một nhánh đang mở | Khi Git có lệnh đó |
 | 81 | Ca thang câu hỏi của bộ kiểm thật chạy lại với lời người được chép cho agent (B21: 12 trong 12 lượt xanh); ca nén context vẫn tắt | Câu dặn của bộ kiểm nay nói rõ nó chỉ dành cho Lead | Tắt lại bằng `intentMaxChars: 0` trong `control.contract.ts` nếu ca đó đỏ vì B21 |
 | 82 | Prompt của Manager có hai dạng: chỉ giám sát (ngoài repo Git) và giao việc (trong repo Git); `tropero status` in bảng việc theo dự án | Manager ngoài Git không có tool giao việc, dặn nó cách giao là chữ thừa ở mọi lượt | Một dạng duy nhất trong `supervisorPrompt` |
+| 83 | **D98** (G10): Chief là bàn điều khiển, không phải trạm chuyển lời; mọi việc Chief làm được thì người cũng làm được bằng một lệnh; không có `open_workspace`, `rename_workspace`, `resume_manager` | Tầng chuyển lời làm lệch ý người; Chief chỉ nên mở đúng ghế và chỉ người tới đó | Thêm lại tool: một dòng trong bảng tool × vai và thân tool |
+| 84 | **D100** (G10): `start_coordinator` chỉ chạy khi người đã nói với Chief, dự án đã được tin, và dưới `limits.maxOpenSeats` (12); Chief không chọn provider hay chế độ | Ghế mới mang lời người nguyên văn; Chief không tự mở rộng quyền | Đổi trần: `tropero config set limits.maxOpenSeats` |
+| 85 | **D101** (G10): `prepare_repository` luôn cần người duyệt; clone chỉ `https`/`ssh`, không submodule, không chạy hook, repo clone về không được tin | Clone là chạy mã lạ trên máy người | Cho submodule: bỏ cờ trong `@tropero/git` |
+| 86 | **D102** (G10): dừng cả cây không xoá gì; ghế `halted` chỉ chạy lại bằng `tropero resume`; Chief dừng qua một mục duyệt, người dừng ngay bằng `tropero halt` | Nút dừng phải chắc hơn mọi thứ khác và không phá gì | Không nên đảo |
+| 87 | **D103** (G10): mục duyệt do model xin hết hạn sau 24 giờ (`limits.approvalExpireHours`); xin lại y hệt sau khi bị từ chối chỉ được khi người nói thêm; mọi thứ chờ người được nhắc thưa dần (ngay, rồi 30 phút, 1, 2, 4, 8, 16 giờ, rồi mỗi 24 giờ; quãng đầu là `limits.humanRepeatSeconds`); trước đây câu hỏi được nhắc đều mỗi 30 phút còn trần token, lời khuyên đổi phiên và mục duyệt chỉ được báo một lần | Lời nhắc lặp y hệt bị bỏ qua; một lời "được" cũ không nên còn hiệu lực mãi | Đổi hạn: `tropero config set limits.approvalExpireHours`. Nhịp đều như cũ: bỏ phép nhân đôi trong `calls.ts` |
+| 88 | **D104** (G10): `ask_user` cho Manager và Chief, tối đa 3 câu mở mỗi ghế; Lead không có | Lead đã có thang câu hỏi; câu hỏi của ghế giám sát cần một chỗ người thấy được | Đổi trần: `limits.askMaxOpen` |
+| 89 | **D105** (G10): Chief không là một bậc của thang câu hỏi và không trả lời thay người | Chief trả lời thay là thêm một chỗ ý người bị đoán | Thêm bậc: một nhánh trong thang của D19 |
+| 90 | **D106** (G10): bảng tool × vai là dữ liệu; `read_evidence` của agent chuyển xuống cuối danh sách (mã băm định nghĩa của agent đổi một lần); Chief gọi `message_supervisor` nay nhận lời từ chối chung | Một nguồn cho mã, ca kiểm và tài liệu | Không nên đảo |
+| 91 | **D107** (G10): trần token mỗi ngày của cả môi trường, mặc định 100 triệu, 0 là tắt; chạm trần thì không nhận việc mới, việc đang chạy chạy tiếp | Nhiều dự án chạy song song không có trần chung | `tropero config set limits.environmentTokensPerDay 0` |
+| 92 | **D108** (G10): người gửi được báo một lần khi ghế nhận thư chưa đọc của nó bị đóng | Thư gửi vào chỗ không còn ai đọc | Bỏ tin báo: một nhánh trong `closeSeat` |
+| 93 | **D99** (G10): mỗi ghế có một workspace Paseo riêng mang tên ghế (`manager-1 · shop`), `tropero renew` dùng lại workspace đó, ghế đóng thì workspace đổi tên thành `manager-1 (closed)` và không bị archive | Người phải tìm được ghế trong app để nói với nó; archive rồi mở lại thư mục làm các phiên cũ sống lại (đã đo) | Bỏ tên: một lời gọi trong `openSeat`. Archive khi đóng: một lời gọi trong `closeSeat` |
 
 ## Nhật ký mốc
 
@@ -329,3 +355,4 @@ Các quyết định tôi đã tự chọn mà chủ có thể muốn đảo. Vi
 | 2026-12-03 | G9, chín hạng mục đầu: gói `git` và `project`, tin cậy theo dự án, phân công trong worktree, hàng chờ duyệt, nộp và tích hợp qua cổng, báo cáo lên Manager, Manager đổi người, worktree cho agent; D69–D90; sổ cái bản 18; 457 ca host giả |
 | 2026-12-03 | G9 hạng mục 10: Best of N theo D91 (nhóm ứng viên trong sổ cái bản 19, một hàng chạy cổng chung với lần nộp, bảng `<candidates>` đi trong lô cập nhật, chọn bằng ghép nhánh); 464 ca host giả |
 | 2026-12-03 | G9 đóng: Manager giao việc trong worktree, nộp và tích hợp qua cổng của người, hàng chờ duyệt, agent cách ly, Best of N; hai lượt review độc lập (câu chữ 25, logic 12), D92–D97, B23; 481 ca host giả, 75 ca Paseo thật trên `04b18c6` (74 xanh; bộ `seats` xanh lại trên `6222242` sau hai lần sửa ca kiểm) |
+| 2026-12-03 | G10 có thiết kế: đo trên Paseo thật (workspace, tên, huỷ lượt, tốc độ dừng), D98–D108, mục G10 của ROADMAP viết lại; hạng mục 1 (bảng tool × vai) và 2 (sổ đăng ký duyệt, nhịp gọi người, sổ cái bản 20) xong trên host giả |
