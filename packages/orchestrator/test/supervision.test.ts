@@ -135,8 +135,8 @@ describe("what a supervisor may look at", () => {
     assert.equal(await refused(w, manager, "inspect_staff", { staff: "lead-1", agent: "nobody" }), 'lead-1 has no agent called "nobody".\nCall inspect_staff with only "staff" to see the agents of lead-1.');
     // Tool giám sát không có ở Lead và ở agent.
     assert.equal(await refused(w, w.lead, "list_staff", {}), 'Tool "list_staff" is not available to this session.\nUse only the tools listed for you.');
-    assert.deepEqual(w.orchestrator.toolsFor(manager.id).map((tool) => tool.name), ["list_staff", "inspect_staff", "read_staff_transcript", "read_evidence", "message_staff", "message_supervisor"]);
-    assert.deepEqual(w.orchestrator.toolsFor(chief.id).map((tool) => tool.name), ["list_staff", "inspect_staff", "read_staff_transcript", "read_evidence", "message_staff"]);
+    assert.deepEqual(w.orchestrator.toolsFor(manager.id).map((tool) => tool.name), ["list_staff", "inspect_staff", "read_staff_transcript", "read_evidence", "message_staff", "message_supervisor", "ask_user"]);
+    assert.deepEqual(w.orchestrator.toolsFor(chief.id).map((tool) => tool.name), ["list_staff", "inspect_staff", "read_staff_transcript", "read_evidence", "message_staff", "ask_user"]);
   });
 
   it("follows the seats: a Lead comes under the Chief when its Manager is closed, and the Chief is told what waits around it", async () => {

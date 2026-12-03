@@ -31,7 +31,7 @@ Commands:
   inbox [--all] [--json]               List what is waiting for you, each with the command to deal with it; --all adds what is still with the agents' owners
   approve <item> [<branch>] [--yes]    Approve an item of the inbox that asks for your approval; one that deletes files wants the branch name repeated, or --yes
   deny <item>                          Deny it: what it asked to delete stays as it is
-  answer <agent> <text...>             Answer an agent's question yourself, in place of its owner
+  answer <session> <text...>           Answer an agent's question in place of its owner, or a question a Manager or the Chief asked you
   budget <session> [--add <tokens>]    Show the token limit of a session's tree, or raise it (for example --add 5M)
   room [--json]                        Show the rooms: the agent configuration tropero's agents run with
   room login <claude|pi> [args...]     Give a room its own login, using the agent's own login command
@@ -594,7 +594,7 @@ async function inbox(args: Parsed, io: CliIo): Promise<number> {
   }
   for (const [index, item] of shown.entries()) {
     // Chỉ câu hỏi và cảnh báo có một quãng chờ đáng nêu; mục của cả cây thì không.
-    const about = [item.subject ? `${item.kind}: ${item.subject}` : item.kind, item.kind === "question" || item.kind === "alert" ? age(item.waitingMs) : "", item.session === item.tree ? "" : `tree ${item.tree}`]
+    const about = [item.subject ? `${item.kind}: ${item.subject}` : item.kind, item.kind === "question" || item.kind === "alert" || item.kind === "ask" ? age(item.waitingMs) : "", item.session === item.tree ? "" : `tree ${item.tree}`]
       .filter(Boolean)
       .join(", ");
     io.out(`${index + 1}. ${item.needsYou ? "" : "(not yours yet) "}${item.what} (${about})`);
@@ -608,14 +608,15 @@ async function inbox(args: Parsed, io: CliIo): Promise<number> {
   return 0;
 }
 
-/** `tropero answer scout-1 Use spaces.`: người dùng trả lời thay chủ của agent. */
+/** `tropero answer scout-1 Use spaces.`: người dùng trả lời thay chủ của agent, hoặc trả lời một ghế đã hỏi mình bằng `ask_user`. */
 async function answer(args: Parsed, io: CliIo): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
   const agent = args.positional[1];
   const text = args.positional.slice(2).join(" ").trim();
-  if (!agent || text === "") throw new Error('answer needs an agent and a text, for example: tropero answer scout-1 "Use spaces."');
-  const done = await controlRequest<{ handle: string; owner: string | null }>(troperoHome(), "POST", "answer", { agent, answer: text });
-  io.out(`Answer sent. ${done.handle} continues its task${done.owner ? `; ${done.owner} is told that you answered` : ""}.`);
+  if (!agent || text === "") throw new Error('answer needs a session and a text, for example: tropero answer scout-1 "Use spaces."');
+  const done = await controlRequest<{ handle: string; owner: string | null; closed?: number }>(troperoHome(), "POST", "answer", { agent, answer: text });
+  if (done.closed) io.out(`Answer sent to ${done.handle}: it reads it at the start of its next turn. ${done.closed === 1 ? "Its question is" : `Its ${done.closed} questions are`} closed.`);
+  else io.out(`Answer sent. ${done.handle} continues its task${done.owner ? `; ${done.owner} is told that you answered` : ""}.`);
   return 0;
 }
 

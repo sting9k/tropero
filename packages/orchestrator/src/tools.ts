@@ -516,6 +516,22 @@ export const MESSAGE_STAFF: ToolDefinition = {
   },
 };
 
+/** Kênh từ một ghế giám sát tới người (D104). */
+export const ASK_USER: ToolDefinition = {
+  name: "ask_user",
+  description:
+    "Ask the user something only they can decide, when they did not start this turn: your reply in such a turn is read only when they next open this session. " +
+    "The question goes to their inbox and they are reminded until they answer; the answer reaches you as a message, in their own words. Until then, leave undone what depends on it.",
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["question"],
+    properties: {
+      question: { type: "string", description: "One self-contained question, read in a terminal without this conversation: what to decide, the options, what waits on it." },
+    },
+  },
+};
+
 /** Tool peer (D61): chỉ có khi `peers.enabled` bật, giữa các ghế cùng vai. */
 export const LIST_PEERS: ToolDefinition = {
   name: "list_peers",
@@ -664,7 +680,7 @@ export function parseCriteria(input: Record<string, unknown>, tool: string): Cri
  * `delegate_work`, và `read_evidence` (ghế giám sát thấy một lời mô tả khác).
  */
 export const FIXED_TOOLS: ReadonlyMap<string, ToolDefinition> = new Map(
-  [...AGENT_TOOLS, ...OWNER_TOOLS, LIST_STAFF, INSPECT_STAFF, READ_STAFF_TRANSCRIPT, MESSAGE_STAFF, INTEGRATE_BRANCH, STOP_LEAD, END_WORK, SUBMIT_WORK, MESSAGE_SUPERVISOR, LIST_PEERS, MESSAGE_PEER]
+  [...AGENT_TOOLS, ...OWNER_TOOLS, LIST_STAFF, INSPECT_STAFF, READ_STAFF_TRANSCRIPT, MESSAGE_STAFF, INTEGRATE_BRANCH, STOP_LEAD, END_WORK, SUBMIT_WORK, MESSAGE_SUPERVISOR, ASK_USER, LIST_PEERS, MESSAGE_PEER]
     .filter((tool) => tool.name !== READ_EVIDENCE.name)
     .map((tool) => [tool.name, tool]),
 );

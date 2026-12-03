@@ -1119,7 +1119,7 @@ describe("questions nobody answers", () => {
     await quiesce(w);
     assert.deepEqual(humans.map((question) => [question.session, question.owner, question.title]), [["scout-1", "lead-1", "Pick a branch"]]);
 
-    await assert.rejects(w.orchestrator.answerAsUser({ agent: "ghost-9", answer: "x" }), /There is no agent named "ghost-9"\./);
+    await assert.rejects(w.orchestrator.answerAsUser({ agent: "ghost-9", answer: "x" }), /There is no session named "ghost-9"\./);
     assert.deepEqual(await w.orchestrator.answerAsUser({ agent: "scout-1", answer: `Main. ${reply("ON-MAIN")}` }), { handle: "scout-1", owner: "lead-1" });
     const again = await w.tool(w.lead, "reply_agent", { agent: "scout-1", answer: "Release." });
     assert.equal(again.isError, true, "a question takes one answer, whoever gives it");

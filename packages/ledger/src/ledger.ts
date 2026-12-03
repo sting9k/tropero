@@ -322,6 +322,15 @@ export interface MailRow {
   expiredAt: number | null;
 }
 
+/** Một câu hỏi đang mở mà một ghế giám sát gửi người (D104). `heard`: số lời của người mà bản ghi lời của ghế đã đếm lúc hỏi. */
+export interface AskRow {
+  id: number;
+  sessionId: SessionId;
+  question: string;
+  heard: number;
+  createdAt: number;
+}
+
 /** Tin từ một agent gửi lên chủ của nó. */
 export interface NoticeRow {
   id: string;
@@ -363,6 +372,7 @@ export interface LedgerCounts {
   assignments: number;
   worktrees: number;
   approvals: number;
+  asks: number;
   outbox: number;
   operations: number;
   tokens: number;
@@ -1907,6 +1917,25 @@ export class Ledger {
     for (const row of this.all("SELECT item FROM human_calls")) if (!keep.has(String(row.item))) this.run("DELETE FROM human_calls WHERE item = ?", String(row.item));
   }
 
+  // --- Câu hỏi của một ghế gửi người (D104) ---
+
+  insertAsk(input: { sessionId: SessionId; question: string; heard: number }): AskRow {
+    const createdAt = this.clock.now();
+    const id = Number(this.statement("INSERT INTO asks (session_id, question, heard, created_at) VALUES (?, ?, ?, ?)").run(input.sessionId, input.question, input.heard, createdAt).lastInsertRowid);
+    return { id, ...input, createdAt };
+  }
+
+  /** Câu hỏi đang mở, cũ trước. `sessionId`: chỉ của một ghế. */
+  openAsks(sessionId?: SessionId): AskRow[] {
+    const rows = sessionId === undefined ? this.all("SELECT id, session_id, question, heard, created_at FROM asks ORDER BY id") : this.all("SELECT id, session_id, question, heard, created_at FROM asks WHERE session_id = ? ORDER BY id", sessionId);
+    return rows.map((row) => ({ id: Number(row.id), sessionId: asSessionId(row.session_id as string), question: row.question as string, heard: Number(row.heard), createdAt: Number(row.created_at) }));
+  }
+
+  /** Đóng các câu hỏi: dòng bị xoá. */
+  closeAsks(ids: readonly number[]): void {
+    for (const id of ids) this.run("DELETE FROM asks WHERE id = ?", id);
+  }
+
   /** Cập nhật thống kê cho bộ lập kế hoạch truy vấn và thu gọn file WAL. Rẻ; gọi định kỳ. */
   maintain(): void {
     this.db.exec("PRAGMA optimize; PRAGMA wal_checkpoint(TRUNCATE);");
@@ -1925,6 +1954,7 @@ export class Ledger {
       assignments: count("SELECT COUNT(*) AS n FROM assignments"),
       worktrees: count("SELECT COUNT(*) AS n FROM worktrees"),
       approvals: count("SELECT COUNT(*) AS n FROM approvals"),
+      asks: count("SELECT COUNT(*) AS n FROM asks"),
       outbox: count("SELECT COUNT(*) AS n FROM outbox"),
       operations: count("SELECT COUNT(*) AS n FROM operations"),
       tokens: count("SELECT COUNT(*) AS n FROM tokens"),

@@ -74,6 +74,7 @@ import {
   truncateMiddle,
   type IntentView,
 } from "./messages.ts";
+import { Asks } from "./asks.ts";
 import { rowOf, toolNames, type Condition } from "./roles.ts";
 import { Supervision, staffOf, supervisorOf } from "./supervision.ts";
 import type { Place } from "./isolation.ts";
@@ -236,6 +237,7 @@ export class Orchestrator implements ToolSurface {
   private readonly supervision: Supervision;
   private readonly work: Work;
   private readonly approvals: Approvals;
+  private readonly asks: Asks;
   private readonly calls: HumanCalls;
   private readonly evidence: Evidence;
   private readonly audit: Audit;
@@ -344,9 +346,11 @@ export class Orchestrator implements ToolSurface {
       hasTools: (provider) => this.hasTools(provider),
       toolsFor: (id) => this.toolsFor(id),
       approvals: () => this.approvals.items(),
+      asks: () => this.asks.items(),
     });
     this.evidence = new Evidence({ ledger: this.ledger, limits: this.limits, modelChoices: this.modelChoices, oversees: (callerId, treeId) => this.supervision.oversees(callerId, treeId) });
     this.intents = new Intents({ host: this.host, ledger: this.ledger, limits: this.limits, transcriptLimit: this.transcriptLimit });
+    this.asks = new Asks({ ledger: this.ledger, clock: this.clock, limits: this.limits, intents: this.intents, callHuman, touch: (id) => this.touch(id) });
     this.audit = new Audit({ ledger: this.ledger, evidence: this.evidence });
     this.supervision = new Supervision({
       host: this.host,
@@ -622,6 +626,7 @@ export class Orchestrator implements ToolSurface {
               }
             : null,
         mail: this.supervision.handoffMail(root),
+        asked: this.asks.openOf(root.id).map((ask) => ({ question: ask.question, ageMs: this.clock.now() - ask.createdAt })),
         note: note.text,
         standing: root.role === "manager" && root.project !== null ? this.work.standing(root.project) : [],
         ...((assignment) => (assignment ? { assignment: this.work.view(assignment), submitted: this.work.submitted(assignment) } : {}))(this.work.assignmentOf(root)),
@@ -699,9 +704,12 @@ export class Orchestrator implements ToolSurface {
     // không chen vào được, nên không gì lọt vào phiên host sắp dừng. Đóng trước cũng để bộ theo dõi không hiểu việc dừng thành mất lượt.
     this.ledger.transaction(() => {
       this.ledger.closeSession(seat.id);
+      this.asks.drop(seat.id);
       onClose?.();
     });
     this.forget(seat.id);
+    // Mục của ghế này rời hàng chờ của người.
+    this.calls.sweep();
     const above = staff[0] ? supervisorOf(staff[0], this.ledger.openSeats()) : null;
     let stopError: string | null = null;
     try {
@@ -1189,18 +1197,22 @@ export class Orchestrator implements ToolSurface {
   /**
    * Người dùng trả lời thẳng một câu hỏi đang mở, thay cho chủ của agent. Dùng được với mọi câu hỏi, ở mọi lúc:
    * đây là lối ra khi chủ bỏ quên, bận, hoặc không còn ai trò chuyện với nó. Chủ được báo lại để không trả lời lần nữa.
+   * Tên là một ghế giám sát đang hỏi người bằng `ask_user` thì lời này trả lời nó; `closed` là số câu được đóng.
    */
-  async answerAsUser(input: { agent: string; answer: string }): Promise<{ handle: string; owner: string | null }> {
+  async answerAsUser(input: { agent: string; answer: string }): Promise<{ handle: string; owner: string | null; closed?: number }> {
     const operation = "orchestrator.answerAsUser";
     const target = this.ledger.findSessionByHandle(input.agent);
+    // Một ghế giám sát đang hỏi người (D104): lời này là câu trả lời cho nó, và đóng mọi câu nó đang để mở.
+    const closed = target && target.closedAt === null && this.asks.openOf(target.id).length > 0 ? await this.asks.answer(target, input.answer.trim()) : 0;
+    if (target && closed > 0) return { handle: input.agent, owner: null, closed };
     const question = target && target.closedAt === null ? this.ledger.openQuestion(target.id) : null;
     if (!target || !question) {
-      const waiting = this.ledger.openQuestions().map((entry) => this.ledger.getSession(entry.sessionId)?.handle ?? entry.sessionId);
+      const waiting = [...new Set([...this.ledger.openQuestions(), ...this.ledger.openAsks()].map((entry) => this.ledger.getSession(entry.sessionId)?.handle ?? entry.sessionId))];
       throw new TroperoError({
         category: target ? "invalid_request" : "target_not_found",
         operation,
-        message: target ? `${input.agent} has no question waiting for an answer.` : `There is no agent named "${input.agent}".`,
-        nextAction: waiting.length > 0 ? `Agents waiting for an answer: ${waiting.join(", ")}.` : "No agent is waiting for an answer.",
+        message: target ? `${input.agent} has no question waiting for an answer.` : `There is no session named "${input.agent}".`,
+        nextAction: waiting.length > 0 ? `Waiting for an answer: ${waiting.join(", ")}.` : "No session is waiting for an answer.",
       });
     }
     const owner = this.ledger.getSession(question.ownerId);
@@ -1958,6 +1970,8 @@ export class Orchestrator implements ToolSurface {
           return { text: this.supervision.send(session, { staff: text("staff") }, text("message")) };
         case "message_peer":
           return { text: this.supervision.send(session, { peer: text("peer") }, text("message")) };
+        case "ask_user":
+          return { text: await this.asks.ask(session, text("question")) };
         case "list_peers":
           return { text: this.supervision.peers(session) };
         case "delegate_work": {
@@ -2053,6 +2067,7 @@ export class Orchestrator implements ToolSurface {
       await this.guarded(() => this.settle(request));
     }
     for (const id of [...this.compacted]) await this.guarded(() => this.reanchor(id));
+    await this.guarded(() => this.asks.sweep(targets));
     for (const root of this.roots.ailing(full, targets)) await this.guarded(() => this.roots.mend(root));
     if (full && this.clock.now() - this.lastHealthAt >= this.healthEveryMs) {
       this.lastHealthAt = this.clock.now();
@@ -2197,7 +2212,10 @@ export class Orchestrator implements ToolSurface {
 
   private onEvent(event: HostEvent): void {
     if (event.type === "connection") {
-      if (event.state === "connected") this.schedule(this.debounceMs, true);
+      if (event.state === "connected") {
+        this.asks.resync();
+        this.schedule(this.debounceMs, true);
+      }
       return;
     }
     const row = this.ledger.findSessionByHost(this.host.info().host, event.type === "session" ? event.session.id : event.sessionId);

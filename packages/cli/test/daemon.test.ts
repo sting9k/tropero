@@ -625,8 +625,8 @@ describe("tropero daemon", () => {
 
       const stranger = await s.cli("answer", "ghost-9", "hello");
       assert.equal(stranger.code, 1);
-      assert.equal(stranger.err, 'error: There is no agent named "ghost-9".\nAgents waiting for an answer: scout-1.');
-      assert.match((await s.cli("answer", "scout-1")).err, /answer needs an agent and a text/);
+      assert.equal(stranger.err, 'error: There is no session named "ghost-9".\nWaiting for an answer: scout-1.');
+      assert.match((await s.cli("answer", "scout-1")).err, /answer needs a session and a text/);
 
       const answered = await s.cli("answer", "scout-1", "[[sleep:500]]", "Use", "spaces.");
       assert.equal(answered.code, 0, answered.err);

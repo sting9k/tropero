@@ -124,6 +124,8 @@ export interface OrchestratorLimits {
   mailMaxWaiting: number;
   /** Số thư một ghế gửi được trong một giờ. */
   mailPerHour: number;
+  /** Số câu một ghế giám sát được để mở với người cùng lúc (D104); câu kế tiếp bị từ chối. */
+  askMaxOpen: number;
   /**
    * Thời gian hoạt động của một nhiệm vụ được cộng theo từng vòng xử lý, mỗi lần tối đa chừng này. Một quãng dài hơn
    * giữa hai vòng nghĩa là máy đã ngủ hoặc tropero đã tắt, không phải agent đã làm việc suốt quãng đó.
@@ -141,8 +143,9 @@ export interface InboxItem {
    * `budget`: cây gần chạm trần token (`subject` là `warned`) hoặc đã chạm và bị dừng (`stopped`).
    * `renew`: context của phiên gốc đã lớn tới mức nên đổi phiên (D50).
    * `approval`: một việc chỉ người quyết được (D73); `subject` là loại việc, ví dụ `remove_worktree`.
+   * `ask`: câu hỏi một Manager hay Chief gửi người bằng `ask_user` (D104).
    */
-  kind: "question" | "alert" | "budget" | "renew" | "approval";
+  kind: "question" | "alert" | "budget" | "renew" | "approval" | "ask";
   /** Tên của mục trong hàng chờ, không đổi chừng nào mục còn đó: nhịp gọi người đếm theo nó (D103). */
   key: string;
   /** Cảnh báo: mã của điều được báo, ví dụ `stalled`. */
@@ -683,6 +686,7 @@ export const DEFAULT_LIMITS: OrchestratorLimits = {
   mailMaxChars: 4_000,
   mailMaxWaiting: 5,
   mailPerHour: 20,
+  askMaxOpen: 3,
   activeStepMaxMs: 5 * 60_000,
 };
 export const DEFAULT_HEALTH_EVERY_MS = 5 * 60_000;

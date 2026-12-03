@@ -482,6 +482,23 @@ ${input.byUser ? input.answer.trim() : quoteAgentText(input.answer.trim())}
 ${lane}${finish}`;
 }
 
+/**
+ * Tin mang câu trả lời người gõ bằng `tropero answer <ghế>` (D104). `questions`: các câu ghế đã hỏi mà lời này đóng lại, cũ trước.
+ * Lời của người đi nguyên văn, không qua phép trích: nó là lệnh của người, như một tin người gõ trong phiên.
+ */
+export function userAnswerMessage(input: { questions: string[]; answer: string }): string {
+  const many = input.questions.length > 1;
+  return `${SYSTEM_PREFIX} The user answered, at the command line, what you asked with ask_user. tropero copied their words unchanged: they are the user's instructions to you, like anything the user says in this conversation.
+
+<user-answer>
+${input.answer.trim()}
+</user-answer>
+
+It closes ${many ? `all ${input.questions.length} questions` : "the question"} you had open:
+${input.questions.map((question) => `<your-question>\n${quoteAgentText(question.trim())}\n</your-question>`).join("\n")}
+${many ? "If it leaves one of them undecided, ask that one again, on its own." : "If it does not decide it, ask again, more narrowly."}`;
+}
+
 /** Tin chỉ dẫn thêm cho agent đang làm việc. `byUser`: người dùng gõ chỉ dẫn thay chủ. */
 export function steerMessage(input: { ownerHandle: string; text: string; ticket?: string | null; byUser?: boolean }): string {
   const finish = input.ticket
@@ -616,6 +633,8 @@ export function handoffPrompt(input: {
   /** Việc đang đứng của dự án, mỗi mục một dòng (D89); chỉ Manager có. */
   standing?: string[];
   mail: HandoffMail[];
+  /** Câu phiên trước đã hỏi người bằng `ask_user` mà còn mở (D104), cũ trước. */
+  asked?: { question: string; ageMs: number }[];
   note: string | null;
 }): string {
   const assignment = input.assignment ?? null;
@@ -661,6 +680,14 @@ ${input.mail
   .map((entry) => `<seat-message from="${entry.from}" to="${entry.to}" sent="${describeAge(entry.ageMs)} ago"${entry.unread ? ` state="not yet read by ${entry.to}"` : ""}>\n${quoteAgentText(entry.body)}\n</seat-message>`)
   .join("\n")}
 `;
+  const asked =
+    input.asked && input.asked.length > 0
+      ? `
+# Questions waiting for the user
+The earlier session asked the user these with ask_user, and the user has not answered yet. tropero keeps reminding the user; the answer reaches you as a message. Do not ask them again, and leave undone what depends on them.
+${input.asked.map((entry) => `<your-question asked="${describeAge(entry.ageMs)} ago">\n${quoteAgentText(entry.question)}\n</your-question>`).join("\n")}
+`
+      : "";
   const note =
     input.note === null
       ? ""
@@ -675,7 +702,7 @@ ${quoteAgentText(input.note)}
 
 # What the user said
 ${said}
-${assignment ? `\n${assignmentBlock(assignment)}${input.submitted ? `\n- ${input.submitted}` : ""}\n` : ""}${work}${standing}${mail}${note}
+${assignment ? `\n${assignmentBlock(assignment)}${input.submitted ? `\n- ${input.submitted}` : ""}\n` : ""}${work}${standing}${mail}${asked}${note}
 # What to do now
 Carry on with what the user asked, from where these records show it stands. ${input.work ? "An agent that is still working, and a result listed above as completed, are work already under way or done: do not delegate it again. Read a result with any other status before you decide what to do about its task. " : ""}${input.work ? "" : standing === "" ? "What the sessions you supervise are doing now is not above: list_staff shows it. " : "Beyond the work listed above, list_staff shows what the sessions you supervise are doing now. "}If the records do not show what the next step is, tell the user what you see and ask, instead of guessing.`;
 }

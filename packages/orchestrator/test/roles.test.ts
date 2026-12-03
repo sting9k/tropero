@@ -65,9 +65,10 @@ describe("the tool and role table", () => {
     // Manager giao việc cho Lead; nó không có agent của riêng mình và không nộp việc.
     manager: ["delegate_agent", "reply_agent", "steer_agent", "stop_agent", "submit_work", "report_result"],
     // Lead không giao việc của dự án, không tích hợp, không giám sát ai.
-    lead: ["delegate_work", "integrate_branch", "stop_lead", "end_work", "message_staff", "read_staff_transcript", "report_result"],
+    // Câu hỏi của Lead đi lên Manager; chỉ ghế giám sát hỏi thẳng người (D104).
+    lead: ["delegate_work", "integrate_branch", "stop_lead", "end_work", "message_staff", "read_staff_transcript", "report_result", "ask_user"],
     // Agent chỉ nói với chủ của nó.
-    agent: ["delegate_work", "integrate_branch", "submit_work", "message_staff", "message_supervisor", "message_peer", "list_peers", "list_staff"],
+    agent: ["delegate_work", "integrate_branch", "submit_work", "message_staff", "message_supervisor", "message_peer", "list_peers", "list_staff", "ask_user"],
   };
 
   it("never offers a role a tool that belongs to another role's job", async () => {
@@ -101,7 +102,7 @@ describe("the tool and role table", () => {
   });
 
   // Lời của chính một phiên (báo cáo, câu hỏi, thư, lần nộp): người không nói thay nó được từ dòng lệnh.
-  const OWN_WORDS = ["report_result", "await_owner", "notify_owner", "attach_handoff", "message_staff", "submit_work", "message_supervisor", "message_peer"];
+  const OWN_WORDS = ["report_result", "await_owner", "notify_owner", "attach_handoff", "message_staff", "submit_work", "message_supervisor", "message_peer", "ask_user"];
 
   it("does not let the user call, in a session's place, a tool that carries the session's own words", async () => {
     const { s, seats } = shared;

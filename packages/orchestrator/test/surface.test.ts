@@ -14,8 +14,9 @@ const CAPS = { lead: 2_800, delegating: 3_600, leaf: 1_200 };
 /**
  * Ghế trong một tổ chức có tầng giám sát (G8). Lead có cấp trên mang thêm đúng một tool, `message_supervisor`; ghế giám sát chỉ có
  * tool đọc và tool thư. `peers`: khi người bật `peers.enabled`, Lead và Manager mang thêm `list_peers` và `message_peer`.
+ * G10 (D104): Manager và Chief có thêm `ask_user`, khoảng 160 token; trần của hai ghế đó được nâng một lần, tới số đo được.
  */
-const SEAT_CAPS = { supervisedLead: 3_050, manager: 1_250, chief: 1_000, peers: 350 };
+const SEAT_CAPS = { supervisedLead: 3_050, manager: 1_420, chief: 1_150, peers: 350 };
 
 /**
  * Tầng giao việc của Manager (G9), đo trong một repo Git. Manager có thêm bốn tool (D77: trần của nó được nâng một lần, tới số đo
@@ -23,7 +24,7 @@ const SEAT_CAPS = { supervisedLead: 3_050, manager: 1_250, chief: 1_000, peers: 
  * `message_supervisor`. `isolation` và `candidates`: phần `delegate_agent` dài thêm cho một phiên đứng trong repo Git, và cho một
  * Lead khi người cho phép nhiều ứng viên (D79, D93).
  */
-const WORK_CAPS = { manager: 2_300, managedLead: 3_600, supervisor: 270, isolation: 150, candidates: 140 };
+const WORK_CAPS = { manager: 2_420, managedLead: 3_600, supervisor: 270, isolation: 150, candidates: 140 };
 
 const size = (tools: ToolDefinition[]) => Math.ceil(JSON.stringify(tools).length / 4);
 const delegateTool = (tools: ToolDefinition[]) => size(tools.filter((tool) => tool.name === "delegate_agent"));

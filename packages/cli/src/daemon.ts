@@ -37,7 +37,7 @@ export interface DaemonOptions {
   rooms?: Rooms | false;
   /**
    * Lệnh shell chạy mỗi khi một mục vào hàng chờ của người (hoặc vẫn nằm đó sau một quãng nữa), ví dụ để bắn thông báo ra màn hình.
-   * Chi tiết nằm trong biến môi trường: `TROPERO_EVENT` (`question`, `alert`, `budget`, `renew`, `approval`), `TROPERO_SUBJECT`, `TROPERO_SESSION`, `TROPERO_TREE`,
+   * Chi tiết nằm trong biến môi trường: `TROPERO_EVENT` (`question`, `alert`, `budget`, `renew`, `approval`, `ask`), `TROPERO_SUBJECT`, `TROPERO_SESSION`, `TROPERO_TREE`,
    * `TROPERO_OWNER`, `TROPERO_TITLE`, `TROPERO_WHAT`, `TROPERO_TEXT`, `TROPERO_NEXT`, `TROPERO_WAITING_SECONDS`.
    */
   notifyCommand?: string | null;
@@ -342,7 +342,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             throw new TroperoError({ category: "invalid_request", operation: "control.answer", message: '"agent" and a non-empty "answer" are required.' });
           }
           const answered = await orchestrator.answerAsUser({ agent: body.agent, answer: body.answer });
-          log(`the user answered the question of ${answered.handle}`);
+          log(`the user answered ${answered.closed ? `what ${answered.handle} asked them` : `the question of ${answered.handle}`}`);
           return send(200, answered);
         }
         if (req.method === "POST" && route === "call") {

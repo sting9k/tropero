@@ -87,11 +87,13 @@ npm run tropero -- answer scout-1 "Compare against main."
 
 The agent continues its task, and its owner is told that you answered.
 
-`tropero inbox` is the one list of what waits for you: questions and alerts that reached you, trees close to or at their token limit, and Leads whose session should be renewed. Each entry says what is to be decided, what tropero already did, and the command to type next. `tropero inbox --all` adds the questions and alerts that are still with the agents' owners.
+`tropero inbox` is the one list of what waits for you: questions and alerts that reached you, questions a Manager or the Chief asked you, trees close to or at their token limit, and Leads whose session should be renewed. Each entry says what is to be decided, what tropero already did, and the command to type next. `tropero inbox --all` adds the questions and alerts that are still with the agents' owners.
+
+A Manager or the Chief that needs you to decide something, in a turn you did not start, asks with its `ask_user` tool instead of writing it where you may not look. The question becomes an entry in that list. Answer it with `tropero answer manager-1 "<your answer>"`, or say your answer to that session in the Paseo app: either way the entry closes, together with every other question that session had open, and your words go, unchanged, with any work the session gives afterwards. A session may have `limits.askMaxOpen` (3) questions open at a time.
 
 Whatever enters that list is brought to you at once, by a `needs you:` line in the daemon log and by the notify command, and again while it stays there: after 30 minutes, then after twice as long each time (1, 2, 4, 8, 16 hours), and from then on once a day. Each entry keeps its own count, a restart of the daemon does not repeat calls already made, and an entry that leaves the list is not mentioned again. `limits.humanRepeatSeconds` sets the first wait.
 
-To be notified, give `serve` a shell command. It runs at each of those calls, with the details in `TROPERO_EVENT` (`question`, `alert`, `budget`, `renew` or `approval`), `TROPERO_SUBJECT` (what kind of alert, budget or renew entry it is), `TROPERO_SESSION`, `TROPERO_TREE`, `TROPERO_OWNER`, `TROPERO_TITLE`, `TROPERO_WHAT`, `TROPERO_TEXT`, `TROPERO_NEXT` and `TROPERO_WAITING_SECONDS`:
+To be notified, give `serve` a shell command. It runs at each of those calls, with the details in `TROPERO_EVENT` (`question`, `alert`, `budget`, `renew`, `approval` or `ask`), `TROPERO_SUBJECT` (what kind of alert, budget or renew entry it is), `TROPERO_SESSION`, `TROPERO_TREE`, `TROPERO_OWNER`, `TROPERO_TITLE`, `TROPERO_WHAT`, `TROPERO_TEXT`, `TROPERO_NEXT` and `TROPERO_WAITING_SECONDS`:
 
 ```bash
 npm run tropero -- serve --notify "osascript -e 'display notification (system attribute \"TROPERO_TEXT\") with title (system attribute \"TROPERO_WHAT\")'"

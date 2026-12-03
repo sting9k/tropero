@@ -725,4 +725,17 @@ export const MIGRATIONS: readonly string[] = [
   CREATE UNIQUE INDEX approvals_open ON approvals(kind, subject) WHERE state = 'open';
   CREATE INDEX approvals_expiring ON approvals(expires_at) WHERE state = 'open' AND expires_at IS NOT NULL;
   `,
+  // 21: câu hỏi một ghế giám sát gửi người (D104).
+  `
+  -- Một dòng là một câu hỏi đang mở. Đóng thì dòng bị xoá: câu trả lời là lời của người, nằm trong bản ghi lời của ghế.
+  CREATE TABLE asks (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    question   TEXT NOT NULL,
+    -- Số lời của người mà bản ghi lời của ghế đã đếm lúc hỏi: một lời người nói thẳng với ghế sau đó đóng câu hỏi.
+    heard      INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX asks_session ON asks(session_id);
+  `,
 ];

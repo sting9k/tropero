@@ -79,6 +79,7 @@ const LIMITS: LimitRow[] = [
   ["mailMaxChars", "mailMaxChars", "integer", "Most characters in one message from a Lead, Manager or Chief to another", null, 1],
   ["mailMaxWaiting", "mailMaxWaiting", "integer", "Messages from one session that may wait unread for another; the next one is refused", null, 1],
   ["mailPerHour", "mailPerHour", "integer", "Messages one session may send to other sessions in an hour", null, 1],
+  ["askMaxOpen", "askMaxOpen", "integer", "Questions one Manager or Chief may have waiting for you at once; the next one is refused", null, 1],
   // Dưới một phút thì bước cộng dồn có thể ngắn hơn chu kỳ quét, và trần thời gian sẽ đếm thiếu.
   ["activeStepMaxSeconds", "activeStepMaxMs", "seconds", "Longest gap between two checks of an agent that counts as work; a longer one (the machine asleep) counts as this much", null, 60],
 ];

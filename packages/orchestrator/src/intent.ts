@@ -92,11 +92,26 @@ export class Intents {
     const said = transcript
       .filter((entry) => entry.role === "user" && !entry.viaAgent && entry.text.trim() !== "" && !entry.text.startsWith(SYSTEM_PREFIX) && !TROPERO_MARK.test(entry.text))
       .map((entry) => entry.text.trim());
-    const before = latest ? parseIntent(latest) : { messages: [], dropped: 0 };
+    const before: ReturnType<typeof parseIntent> = latest ? parseIntent(latest) : { messages: [], dropped: 0 };
     const sealed = before.sealed ?? 0;
     // Chỉ tin nhắn của phiên host hiện tại so được với transcript: lời gõ ở dòng lệnh không nằm trong đó, tin đã niêm thì thuộc về transcript của phiên host trước.
     const chat = before.messages.slice(sealed).filter((entry) => typeof entry === "string");
-    const all: Said[] = [...before.messages, ...said.slice(newFrom(chat, said)), ...(typed ? [typed] : [])];
+    return this.store(caller.id, before, [...said.slice(newFrom(chat, said)), ...(typed ? [typed] : [])]);
+  }
+
+  /**
+   * Nối một lời người gõ ở dòng lệnh vào bản đã ghi, không đọc transcript: không có `await`, nên gọi được trong một giao dịch.
+   * Gọi `capture` trước đó để lời người nói trong phiên đứng trước lời này.
+   */
+  append(rootId: SessionId, typed: Said): IntentRow {
+    const latest = this.ledger.latestIntent(rootId);
+    return this.store(rootId, latest ? parseIntent(latest) : { messages: [], dropped: 0 }, [typed]) as IntentRow;
+  }
+
+  /** Ghi bản mới: bản trước cộng các lời vừa thêm, giữ tin mới trước tới `intentStoreChars`. `null`: chưa có lời nào. */
+  private store(rootId: SessionId, before: ReturnType<typeof parseIntent>, added: Said[]): IntentRow | null {
+    const sealed = before.sealed ?? 0;
+    const all: Said[] = [...before.messages, ...added];
     if (all.length === 0) return null;
     let size = 0;
     let from = all.length;
@@ -106,7 +121,21 @@ export class Intents {
     const kept = from === all.length ? [withText(last, truncateMiddle(saidText(last), this.limits.intentStoreChars))] : all.slice(from);
     const cut = all.length - kept.length;
     const stillSealed = Math.min(kept.length, Math.max(0, sealed - cut));
-    return this.ledger.recordIntent(caller.id, JSON.stringify({ messages: kept, dropped: before.dropped + cut, ...(stillSealed > 0 ? { sealed: stillSealed } : {}) }));
+    return this.ledger.recordIntent(rootId, JSON.stringify({ messages: kept, dropped: before.dropped + cut, ...(stillSealed > 0 ? { sealed: stillSealed } : {}) }));
+  }
+
+  /** Số lời của người mà một bản ghi đã đếm, kể cả các lời đã rơi khỏi đầu nó. `null` (chưa có bản ghi): 0. */
+  heard(row: IntentRow | null): number {
+    if (!row) return 0;
+    const { messages, dropped } = parseIntent(row);
+    return dropped + messages.length;
+  }
+
+  /** Sau vị trí `heard`, người có nói thẳng với phiên gốc lời nào không. Lời nó nhận qua một ghế khác (D70, D100) không tính. */
+  spokeAfter(latest: IntentRow | null, heard: number): boolean {
+    if (!latest) return false;
+    const { messages, dropped } = parseIntent(latest);
+    return messages.some((entry, index) => dropped + index >= heard && (typeof entry === "string" || entry.to === undefined));
   }
 
   /**
@@ -159,7 +188,7 @@ export class Intents {
     const base = this.ledger.intentAsOf(latest.sessionId, since);
     const complete = base === null || base.expiredAt === null;
     // Vị trí của một tin trong cả chuỗi lời: `dropped` đếm các tin đã rơi khỏi đầu bản ghi.
-    const heard = base && complete ? parseIntent(base).dropped + parseIntent(base).messages.length : 0;
+    const heard = complete ? this.heard(base) : 0;
     const fresh = now.messages.filter((entry, index) => now.dropped + index >= heard && (typeof entry === "string" || entry.to === undefined));
     if (fresh.length === 0) return null;
     const text = renderIntent(fresh);
