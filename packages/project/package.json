@@ -1,0 +1,9 @@
+{
+  "name": "@tropero/project",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "What the user declares for a project (gates, how work is integrated, how a worktree is prepared), and the runner that executes a declared command.",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": { "@tropero/git": "*" }
+}

@@ -1,0 +1,185 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, describe, it } from "node:test";
+import { DECLARATION_FILE, NO_DECLARATION, declarationAt, parseDeclaration, runCommand, runGate, type Gate } from "@tropero/project";
+
+const roots: string[] = [];
+after(() => roots.forEach((root) => rmSync(root, { recursive: true, force: true })));
+
+function temp(): string {
+  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "tropero-project-")));
+  roots.push(root);
+  return root;
+}
+
+const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+const FULL = {
+  gates: [
+    { name: "test", run: "npm test" },
+    { name: "lint", run: "npm run lint", required: false, timeoutSeconds: 120, retries: 1 },
+  ],
+  integration: { mode: "merge", approval: "human" },
+  worktree: { setup: "npm ci", setupTimeoutSeconds: 900, rebuildable: ["node_modules/", "packages/web/dist/"] },
+};
+
+describe("what the user declares for a project", () => {
+  it("is read with its defaults filled in, and each gate carries a mark of its own definition", () => {
+    const read = parseDeclaration(JSON.stringify(FULL));
+    assert.ok(read.ok);
+    const [test, lint] = read.declaration.gates as [Gate, Gate];
+    assert.deepEqual({ ...test, hash: "" }, { name: "test", run: "npm test", required: true, timeoutSeconds: 600, retries: 0, hash: "" });
+    assert.deepEqual({ ...lint, hash: "" }, { name: "lint", run: "npm run lint", required: false, timeoutSeconds: 120, retries: 1, hash: "" });
+    assert.deepEqual([read.declaration.integration, read.declaration.worktree], [FULL.integration, FULL.worktree]);
+
+    // Đổi lệnh là đổi dấu: bằng chứng của định nghĩa cũ không còn dùng được cho định nghĩa mới.
+    const changed = parseDeclaration(JSON.stringify({ gates: [{ name: "test", run: "npm test -- --bail" }] }));
+    assert.ok(changed.ok);
+    assert.notEqual(changed.declaration.gates[0]?.hash, test.hash);
+    const same = parseDeclaration(JSON.stringify({ gates: [{ name: "test", run: "npm test", required: true }] }));
+    assert.ok(same.ok);
+    assert.equal(same.declaration.gates[0]?.hash, test.hash);
+
+    const empty = parseDeclaration("{}");
+    assert.ok(empty.ok);
+    assert.deepEqual(empty.declaration, NO_DECLARATION);
+  });
+
+  it("is refused as a whole, naming each key, when anything in it is not understood", () => {
+    const read = parseDeclaration(
+      JSON.stringify({
+        gate: [],
+        gates: [{ name: "Test!", run: "" }, { name: "a", run: "x", retries: 9, timeoutSeconds: 0, always: true }, { name: "a", run: "y" }],
+        integration: { mode: "squash", approval: "nobody" },
+        worktree: { setup: 5, rebuildable: ["*", "node_modules/"] },
+      }),
+    );
+    assert.ok(!read.ok);
+    assert.deepEqual(read.problems, [
+      "gate is not a known key (known: gates, integration, worktree)",
+      "gates[0].run must be a non-empty string",
+      'gates[0].name must be lower-case letters, digits, "-" or "_", at most 32 characters',
+      "gates[1].always is not a known key (known: name, run, required, timeoutSeconds, retries)",
+      "gates[1].timeoutSeconds must be a whole number from 1 to 3600",
+      "gates[1].retries must be a whole number from 0 to 2",
+      "gates[2].name repeats the name of an earlier gate",
+      'worktree.rebuildable[0] must be a directory name such as "node_modules/" or a path from the repository root, without wildcards',
+      "integration.mode must be one of: ff, merge",
+      "integration.approval must be one of: manager, human",
+      "worktree.setup must be a non-empty string",
+    ]);
+    const broken = parseDeclaration("{ gates: ");
+    assert.ok(!broken.ok);
+    assert.match(broken.problems[0] as string, /^it is not valid JSON: /);
+  });
+
+  it("is the one committed on the commit asked about: an edit in a working directory, or a commit on another branch, does not change it", async () => {
+    const repo = path.join(temp(), "repo");
+    mkdirSync(path.join(repo, ".tropero"), { recursive: true });
+    sh(repo, "init", "-q", "-b", "main");
+    sh(repo, "config", "user.name", "Test");
+    sh(repo, "config", "user.email", "test@example.invalid");
+    writeFileSync(path.join(repo, DECLARATION_FILE), JSON.stringify({ gates: [{ name: "test", run: "npm test" }] }));
+    sh(repo, "add", "-A");
+    sh(repo, "commit", "-q", "-m", "declare the gates");
+    const target = sh(repo, "rev-parse", "HEAD");
+
+    // Một agent bỏ cổng trên nhánh của nó, rồi còn sửa tiếp trong thư mục làm việc.
+    sh(repo, "checkout", "-q", "-b", "work");
+    writeFileSync(path.join(repo, DECLARATION_FILE), JSON.stringify({ gates: [] }));
+    sh(repo, "commit", "-q", "-am", "drop the gates");
+    const branch = sh(repo, "rev-parse", "HEAD");
+    writeFileSync(path.join(repo, DECLARATION_FILE), "not even JSON");
+
+    const [onTarget, onBranch] = [await declarationAt(repo, target), await declarationAt(repo, branch)];
+    assert.ok(onTarget.ok && onBranch.ok);
+    assert.deepEqual([onTarget.declaration.gates.map((gate) => gate.name), onTarget.declared, onBranch.declaration.gates], [["test"], true, []]);
+
+    sh(repo, "rm", "-q", "-f", DECLARATION_FILE);
+    sh(repo, "commit", "-q", "-m", "no declaration");
+    const none = await declarationAt(repo, sh(repo, "rev-parse", "HEAD"));
+    assert.ok(none.ok);
+    assert.deepEqual([none.declared, none.declaration], [false, NO_DECLARATION]);
+  });
+});
+
+describe("a declared command", () => {
+  const run = (cwd: string, command: string, extra: Partial<Parameters<typeof runCommand>[0]> = {}) =>
+    runCommand({ command, cwd, timeoutMs: 20_000, logPath: path.join(cwd, "logs", "run.log"), ...extra });
+
+  it("passes or fails by its exit code alone, and its whole output is kept in the log", async () => {
+    const cwd = temp();
+    const ok = await run(cwd, "echo to stdout; echo to stderr >&2; echo FAILED: only words");
+    assert.deepEqual([ok.verdict, ok.exitCode, ok.truncated], ["pass", 0, false]);
+    assert.equal(readFileSync(path.join(cwd, "logs", "run.log"), "utf8").split("\n").sort().join("|"), "|FAILED: only words|to stderr|to stdout");
+    assert.match(ok.excerpt, /to stdout/);
+
+    const failed = await run(cwd, "echo all tests passed; exit 3");
+    assert.deepEqual([failed.verdict, failed.exitCode, failed.excerpt], ["fail", 3, "all tests passed"]);
+  });
+
+  it("shows the start and the end of a long output and says what was left out; the log stops at its size limit", async () => {
+    const cwd = temp();
+    const long = await run(cwd, "echo FIRST-LINE; i=0; while [ $i -lt 3000 ]; do echo line-$i-padding-padding; i=$((i+1)); done; echo LAST-LINE", { maxLogBytes: 1_000 });
+    assert.match(long.excerpt, /^FIRST-LINE\n/);
+    assert.match(long.excerpt, /\n\[… \d+ characters left out; the full output is in the log file …\]\n/);
+    assert.match(long.excerpt, /LAST-LINE$/);
+    assert.ok(long.excerpt.length < 8_200);
+    assert.deepEqual([long.truncated, statSync(path.join(cwd, "logs", "run.log")).size, long.outputBytes > 50_000], [true, 1_000, true]);
+  });
+
+  it("is stopped with everything it started when it runs past its time limit", async () => {
+    const cwd = temp();
+    const started = Date.now();
+    const outcome = await run(cwd, "sleep 30 & echo $! > child.pid; wait", { timeoutMs: 300, graceMs: [50, 50] });
+    assert.equal(outcome.verdict, "timed_out");
+    assert.ok(Date.now() - started < 10_000);
+    const child = Number(readFileSync(path.join(cwd, "child.pid"), "utf8"));
+    assert.throws(() => process.kill(child, 0), "the process it left in the background is gone too");
+  });
+
+  it("does not see variables of tropero's own process that carry credentials or steer Git", async () => {
+    const cwd = temp();
+    const set = { GH_TOKEN: "t", MY_API_KEY: "k", DB_PASSWORD: "p", GIT_DIR: "/elsewhere", PLAIN_SETTING: "kept" };
+    Object.assign(process.env, set);
+    try {
+      const outcome = await run(cwd, "env");
+      const names = outcome.excerpt.split("\n").map((line) => line.split("=")[0]);
+      assert.deepEqual(Object.keys(set).filter((name) => names.includes(name)), ["PLAIN_SETTING"]);
+      assert.ok(outcome.excerpt.split("\n").includes("CI=true"));
+    } finally {
+      for (const name of Object.keys(set)) delete process.env[name];
+    }
+  });
+
+  it("that cannot be started is an error, not a failure of the work it was to judge", async () => {
+    const cwd = temp();
+    const outcome = await runCommand({ command: "true", cwd: path.join(cwd, "no-such-directory"), timeoutMs: 5_000, logPath: path.join(cwd, "run.log") });
+    assert.equal(outcome.verdict, "error");
+    assert.match(outcome.excerpt, /^The command could not be started: /);
+  });
+});
+
+describe("a gate", () => {
+  const gate = (over: Partial<Gate>): Gate => ({ name: "test", run: "true", required: true, timeoutSeconds: 20, retries: 0, hash: "h", ...over });
+
+  it("that fails and then passes when run again on the same commit is recorded as flaky, with every attempt and its log", async () => {
+    const cwd = temp();
+    const flaky = await runGate(gate({ run: "if [ -f seen ]; then echo second run; else touch seen; echo first run; exit 1; fi", retries: 2 }), { cwd, logDir: path.join(cwd, "logs"), label: "abc123" });
+    assert.deepEqual([flaky.verdict, flaky.attempts.map((attempt) => [attempt.attempt, attempt.verdict, attempt.excerpt])], ["flaky", [[1, "fail", "first run"], [2, "pass", "second run"]]]);
+    assert.deepEqual(flaky.attempts.map((attempt) => existsSync(attempt.logPath)), [true, true]);
+    assert.equal(path.basename(flaky.attempts[1]?.logPath ?? ""), "abc123-test-2.log");
+  });
+
+  it("is run again only as often as the user allowed, and stays failed when it never passes", async () => {
+    const cwd = temp();
+    const once = await runGate(gate({ run: "echo x >> runs; exit 1" }), { cwd, logDir: path.join(cwd, "logs"), label: "c" });
+    assert.deepEqual([once.verdict, once.attempts.length], ["fail", 1]);
+    const thrice = await runGate(gate({ run: "echo x >> runs; exit 1", retries: 2 }), { cwd, logDir: path.join(cwd, "logs"), label: "c" });
+    assert.deepEqual([thrice.verdict, thrice.attempts.length, readFileSync(path.join(cwd, "runs"), "utf8")], ["fail", 3, "x\nx\nx\nx\n"]);
+    assert.equal((await runGate(gate({ run: "echo $TROPERO_GATE; exit 0" }), { cwd, logDir: path.join(cwd, "logs"), label: "c" })).attempts[0]?.excerpt, "test");
+  });
+});
