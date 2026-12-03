@@ -326,6 +326,11 @@ async function close(args: Parsed, io: CliIo): Promise<number> {
       : `${report.handle} is closed, but the agent host did not stop its session ${report.hostSessionId} (${report.stopError}). Stop it in the Paseo app: tropero no longer follows it.`,
   );
   if (report.work) io.out(workEnded(report.work));
+  if (report.standing.length > 0) {
+    io.out("Work given in this project is not finished, and stays with the project:");
+    for (const line of report.standing) io.out(`  ${line}`);
+    io.out(`Reports about it wait for the next Manager of the project: open one with "tropero manager". To end one piece of work yourself: tropero close <lead>.`);
+  }
   if (report.staff.length > 0) {
     io.out(report.staffNow ? `${report.staff.join(", ")} now ${report.staff.length === 1 ? "answers" : "answer"} to ${report.staffNow}.` : `No session supervises ${report.staff.join(", ")} now.`);
   }

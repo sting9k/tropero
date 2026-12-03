@@ -54,6 +54,7 @@ import {
   formatUpdates,
   handoffNoteRequest,
   handoffPrompt,
+  workStandingMessage,
   inputCore,
   interruptBrief,
   leadPrompt,
@@ -125,6 +126,8 @@ const STOP_RECOVERY_WINDOW_MS = 10 * 60_000;
 /** D64: phần thân của việc đã xong được giữ chừng này khi không ai đặt `expireAfterMs`. */
 const DEFAULT_EXPIRE_AFTER_MS = 90 * 24 * 60 * 60_000;
 /** Các tool agent dùng để nói về nhiệm vụ đang làm của chính nó. */
+/** `kind` của tin trao việc đang đứng của một dự án cho Manager vừa mở (D89). */
+const WORK_STANDING_KIND = "work_standing";
 const WORKER_TOOLS = new Set(["report_result", "await_owner", "notify_owner", "attach_handoff"]);
 /** Tool thư giữa các ghế (D59). Như tool của agent, đó là lời của chính phiên gọi: người không gọi thay được. */
 const MAIL_TOOLS = new Set([MESSAGE_SUPERVISOR.name, MESSAGE_STAFF.name, MESSAGE_PEER.name]);
@@ -424,8 +427,25 @@ export class Orchestrator implements ToolSurface {
     const setup = this.seatSetup(input.role, input.provider, input.cwd, project, input.mode ?? DEFAULT_MODE[input.role], operation);
     this.requireVacant(input.role, project, operation);
     const handle = `${input.role}-${this.ledger.nextSequence(`handle:${input.role}`)}`;
+    // Manager mở trên một dự án còn việc do Manager trước giao: nó nhận việc đó bằng một tin, ghi cùng giao dịch với phiên (D89).
+    const takeOver = (row: SessionRow) => {
+      const lines = this.work.standing(project);
+      if (lines.length > 0) this.ledger.enqueueMessage({ recipientId: row.id, kind: WORK_STANDING_KIND, body: workStandingMessage({ handle, lines }), behavior: "queue", refId: null });
+    };
     try {
-      return await this.launchSeat({ role: input.role, provider: input.provider, cwd: input.cwd, project, handle, setup, ...(input.title !== undefined ? { title: input.title } : {}), ...(input.prompt !== undefined ? { prompt: input.prompt } : {}) });
+      const seat = await this.launchSeat({
+        role: input.role,
+        provider: input.provider,
+        cwd: input.cwd,
+        project,
+        handle,
+        setup,
+        ...(input.title !== undefined ? { title: input.title } : {}),
+        ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
+        ...(input.role === "manager" ? { onCommit: takeOver } : {}),
+      });
+      if (input.role === "manager") this.touch(seat.id);
+      return seat;
     } catch (error) {
       // Hai lệnh mở cùng một ghế chạy sát nhau: chỉ mục duy nhất của sổ cái chặn lệnh sau, và lý do được nói lại bằng lời của ghế.
       this.requireVacant(input.role, project, operation);
@@ -575,6 +595,7 @@ export class Orchestrator implements ToolSurface {
             : null,
         mail: this.supervision.handoffMail(root),
         note: note.text,
+        standing: root.role === "manager" && root.project !== null ? this.work.standing(root.project) : [],
         assignment: ((assignment) => (assignment ? this.work.view(assignment) : null))(this.work.assignmentOf(root)),
       });
       // Agent đang được tạo dưới phiên host cũ phải có mặt trên host trước khi phiên đó bị dừng, để được cắt ra kịp (D54).
@@ -672,6 +693,7 @@ export class Orchestrator implements ToolSurface {
       mail,
       staff: staff.map((other) => other.handle ?? other.id),
       staffNow: above ? (above.handle ?? above.id) : null,
+      standing: seat.role === "manager" && seat.project !== null ? this.work.standing(seat.project) : [],
     };
   }
 
@@ -2542,7 +2564,7 @@ export class Orchestrator implements ToolSurface {
     }
 
     // Đọc Git và transcript của các Lead trước khi dựng tin: từ dòng kế tới lúc ghi tin không còn lần chờ nào.
-    const reportViews = await this.work.reportViews(reports);
+    const reportViews = await this.work.reportViews(reports, ownerId);
     const asked = new Set(notices.filter((notice) => notice.kind === "question").map((notice) => notice.sessionId));
     const open = this.views.openAgents(ownerId);
     const body = formatUpdates(

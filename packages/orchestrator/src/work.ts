@@ -690,8 +690,8 @@ export class Work {
   }
 
   /** Các báo cáo của một lô như Manager đọc chúng: thân do tropero dựng từ sổ cái, Git và transcript lúc gửi (D76, D88). */
-  reportViews(reports: WorkReportRow[]): Promise<WorkReportView[]> {
-    return this.reports.views(reports);
+  reportViews(reports: WorkReportRow[], reader: SessionId): Promise<WorkReportView[]> {
+    return this.reports.views(reports, reader);
   }
 
   /** Thân của một báo cáo về worktree không dựng được hoặc về một lần nộp. */
@@ -718,5 +718,14 @@ export class Work {
   /** Việc đã giao trong một dự án mà Lead chưa mở. */
   unopened(project: string): string[] {
     return this.reports.unopened(project);
+  }
+
+  /** Việc đang đứng của một dự án (D89): từng phân công chưa kết thúc, và từng mục của dự án đang chờ người duyệt. Mỗi mục một dòng. */
+  standing(project: string): string[] {
+    const waiting = this.store
+      .openApprovals()
+      .filter((approval) => approval.project === project)
+      .map((approval) => `- Waiting for the user, as item ${approval.id} of "tropero inbox": ${this.item(approval).what}.`);
+    return [...this.reports.standing(project), ...waiting];
   }
 }

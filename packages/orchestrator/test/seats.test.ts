@@ -186,6 +186,7 @@ describe("closing a lead", () => {
       mail: [],
       staff: [],
       staffNow: null,
+      standing: [],
     });
     assert.ok(await gone(w, w.lead));
     await quiesce(w);

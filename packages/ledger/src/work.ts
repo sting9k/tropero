@@ -712,13 +712,15 @@ export class WorkStore {
   }
 
   /**
-   * Con trỏ báo cáo của một phân công (D76): lúc dựng tin gần nhất mang báo cáo của nó mà Manager đã đọc. Suy ra từ biên nhận
-   * chứ không lưu, nên tin hỏng thì con trỏ đứng yên. `null`: Manager chưa đọc báo cáo nào về phân công này.
+   * Con trỏ báo cáo của một phân công với một ghế Manager (D76, D89): lúc dựng tin gần nhất mang báo cáo của nó mà ghế đó đã đọc.
+   * Suy ra từ biên nhận chứ không lưu, nên tin hỏng thì con trỏ đứng yên. `null`: ghế đó chưa đọc báo cáo nào về phân công này,
+   * kể cả khi Manager trước của dự án đã đọc.
    */
-  reportCursor(assignmentId: number): number | null {
+  reportCursor(assignmentId: number, readerId: SessionId): number | null {
     const row = this.sql.get(
-      "SELECT MAX(o.created_at) AS at FROM work_reports r JOIN outbox o ON o.id = r.message_id WHERE r.assignment_id = ? AND o.state = 'confirmed'",
+      "SELECT MAX(o.created_at) AS at FROM work_reports r JOIN outbox o ON o.id = r.message_id WHERE r.assignment_id = ? AND o.recipient_id = ? AND o.state = 'confirmed'",
       assignmentId,
+      readerId,
     );
     return count(row?.at);
   }

@@ -205,6 +205,18 @@ describe("tropero daemon", () => {
       assert.match(inbox, /\n {3}- [^\n]*notes\.txt[^\n]*\n/);
       assert.match(inbox, /\n {3}Next: {3}tropero approve 1 tropero\/lead-1-retry-the-login\n {6}or: {2}tropero deny 1\n/);
 
+      // Đóng Manager lúc việc còn đứng: lệnh nói rõ việc nào ở lại với dự án, và người vẫn quyết được mục đang chờ.
+      assert.equal(
+        (await s.cli("close", "manager-1")).out,
+        [
+          "manager-1 is closed, and its session fake_1 is stopped.",
+          "Work given in this project is not finished, and stays with the project:",
+          '  - lead-1 is closed and its work "Retry the login" has ended; tropero has not removed its worktree yet (branch tropero/lead-1-retry-the-login).',
+          '  - Waiting for the user, as item 1 of "tropero inbox": Removing the worktree of lead-1 would delete files that exist nowhere else.',
+          'Reports about it wait for the next Manager of the project: open one with "tropero manager". To end one piece of work yourself: tropero close <lead>.',
+        ].join("\n"),
+      );
+
       assert.equal((await s.cli("approve")).err, 'error: approve needs the number of an item, as "tropero inbox" prints it in its commands, for example: tropero approve 3');
       assert.equal((await s.cli("approve", "1")).err, "error: Approving item 1 deletes files that exist nowhere else. Repeat the branch name to confirm.\ntropero approve 1 tropero/lead-1-retry-the-login");
       assert.equal(existsSync(path.join(worktree, "notes.txt")), true);

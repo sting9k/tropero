@@ -284,6 +284,18 @@ export function operatorMessage(input: { tool: string; given: string[]; answer: 
 }
 
 /**
+ * Tin gửi một Manager vừa mở trên một dự án còn việc do Manager trước giao (D89). `lines`: việc đang đứng, mỗi mục một dòng.
+ * Lời của người không nằm ở đây: Manager mới đọc nó cạnh từng việc, bằng `inspect_staff`.
+ */
+export function workStandingMessage(input: { handle: string; lines: string[] }): string {
+  return [
+    `${SYSTEM_PREFIX} Automated system notice. You are \`${input.handle}\`, the new Manager of this project. The Manager before you gave work that is not finished. It is yours now: its Leads answer to you, reports about it come to you, and you decide what is integrated. Where it stands, from tropero's own records:`,
+    ...input.lines,
+    "You have heard nothing the user said about this work. Before you decide anything about a Lead's work, read it with inspect_staff: it shows the user's own words that went with the work, the work as it was written, and every submission.",
+  ].join("\n");
+}
+
+/**
  * Tin báo một Lead rằng ghế giám sát vừa dừng việc của nó (D77). Tin đi với `interrupt`: lượt đang chạy của Lead đã bị huỷ khi nó đọc.
  * `by`: ai dừng, viết sẵn thành chủ ngữ, ví dụ `` `manager-1`, the Manager of this project, ``. `stopped`: agent đã dừng và tham chiếu tới phần việc dở của từng agent; `running`: agent không dừng được.
  */
@@ -561,6 +573,8 @@ export function handoffPrompt(input: {
   work: { agents: string; results: HandoffResult[] } | null;
   /** Phân công mà Lead này đang mang (D69); `null` với mọi ghế khác. */
   assignment?: AssignmentView | null;
+  /** Việc đang đứng của dự án, mỗi mục một dòng (D89); chỉ Manager có. */
+  standing?: string[];
   mail: HandoffMail[];
   note: string | null;
 }): string {
@@ -589,6 +603,14 @@ ${input.work.results.map((result) => `- ${result.ref}: ${result.handle} (${resul
 }
 `
     : "";
+  const standing =
+    input.standing && input.standing.length > 0
+      ? `
+# Work given in this project that is not finished
+From tropero's records, as it stands now. It is yours to supervise and to decide. inspect_staff shows each Lead in full: the user's words that went with its work, the work as it was written, and every submission.
+${input.standing.join("\n")}
+`
+      : "";
   const mail =
     input.mail.length === 0
       ? ""
@@ -613,7 +635,7 @@ ${quoteAgentText(input.note)}
 
 # What the user said
 ${said}
-${assignment ? `\n${assignmentBlock(assignment)}\n` : ""}${work}${mail}${note}
+${assignment ? `\n${assignmentBlock(assignment)}\n` : ""}${work}${standing}${mail}${note}
 # What to do now
 Carry on with what the user asked, from where these records show it stands. ${input.work ? "An agent that is still working, and a result listed above as completed, are work already under way or done: do not delegate it again. Read a result with any other status before you decide what to do about its task. " : ""}${input.work ? "" : "What the sessions you supervise are doing now is not above: list_staff shows it. "}If the records do not show what the next step is, tell the user what you see and ask, instead of guessing.`;
 }

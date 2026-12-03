@@ -201,6 +201,8 @@ export interface CloseReport {
   /** Các ghế mà ghế này giám sát lúc nghỉ, và ghế chúng thuộc về từ giờ; `null`: không ai giám sát chúng nữa. */
   staff: string[];
   staffNow: string | null;
+  /** Ghế là một Manager: việc đang đứng của dự án lúc nó nghỉ, mỗi mục một dòng (D89). Việc ở lại với dự án. */
+  standing: string[];
   /** Ghế là Lead của một phân công (D69): phân công kết thúc cùng nó, và đây là việc gỡ worktree đã đi tới đâu. */
   work?: WorkEnd;
 }

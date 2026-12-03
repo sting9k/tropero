@@ -179,23 +179,24 @@ describe("a report on delegated work", () => {
     const report = work.insertReport({ assignmentId: one.id, event: "submitted", detail: { head: "abc" } });
     work.insertReport({ assignmentId: elsewhere.id, event: "not_started" });
     assert.deepEqual([work.undeliveredReports(PROJECT).map((row) => [row.id, row.event, row.detail]), work.projectsWithUndeliveredReports().sort()], [[[report.id, "submitted", { head: "abc" }]], ["/other/.git", PROJECT].sort()]);
-    assert.deepEqual([work.reportWaiting(one.id, "submitted"), work.reportWaiting(one.id, "not_started"), work.reportCursor(one.id)], [true, false, null]);
+    assert.deepEqual([work.reportWaiting(one.id, "submitted"), work.reportWaiting(one.id, "not_started"), work.reportCursor(one.id, manager.id)], [true, false, null]);
 
     time.now += 1_000;
     const first = carry([report.id]);
     assert.throws(() => work.assignReports([report.id], first.id), /already assigned/);
-    assert.deepEqual([work.undeliveredReports(PROJECT), work.reportWaiting(one.id, "submitted"), work.reportCursor(one.id)], [[], true, null]);
+    assert.deepEqual([work.undeliveredReports(PROJECT), work.reportWaiting(one.id, "submitted"), work.reportCursor(one.id, manager.id)], [[], true, null]);
 
     // Tin hỏng vì ghế Manager đã đóng: báo cáo không mất theo ghế, nó chờ Manager kế tiếp của dự án, và con trỏ đứng yên.
     ledger.closeSession(manager.id);
     ledger.failMessage(first.id, "recipient is closed");
-    assert.deepEqual([work.undeliveredReports(PROJECT).map((row) => row.id), work.reportCursor(one.id)], [[report.id], null]);
+    assert.deepEqual([work.undeliveredReports(PROJECT).map((row) => row.id), work.reportCursor(one.id, manager.id)], [[report.id], null]);
 
     time.now += 1_000;
     const next = session({ role: "manager", handle: "manager-2" });
     const second = carry([report.id], next);
     ledger.confirmDelivery(second.id, "transcript");
-    assert.deepEqual([work.undeliveredReports(PROJECT), work.reportWaiting(one.id, "submitted"), work.reportCursor(one.id)], [[], false, 3_000]);
+    // Con trỏ là của ghế đã đọc: Manager kế tiếp sau nó chưa đọc gì về việc này.
+    assert.deepEqual([work.undeliveredReports(PROJECT), work.reportWaiting(one.id, "submitted"), work.reportCursor(one.id, next.id), work.reportCursor(one.id, manager.id)], [[], false, 3_000, null]);
     assert.deepEqual(ledger.check(), []);
   });
 });

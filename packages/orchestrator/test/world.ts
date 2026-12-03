@@ -300,7 +300,8 @@ export async function shop(options: { declare?: unknown; tuning?: Tuning; said?:
     return lead;
   };
   const branches = () => sh(dir, "for-each-ref", "--format=%(refname)", "refs/heads/tropero", "refs/tropero").split("\n").filter(Boolean);
-  const managerInbox = async () => (await w.inboxOf(manager)).join("\n\n");
+  /** Các tin phiên host hiện tại của Manager đã nhận: sau một lần đổi phiên, chỉ còn tin của phiên mới. */
+  const managerInbox = async () => (await w.inboxOf(w.ledger.getSession(manager.id) as SessionRow)).join("\n\n");
   const stateOf = (handle: string) => w.ledger.work.assignmentNamed(handle)?.state;
   return { w, manager, dir, home, promptOf, refused, give, branches, managerInbox, stateOf };
 }

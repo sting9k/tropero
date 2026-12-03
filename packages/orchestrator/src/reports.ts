@@ -128,7 +128,7 @@ export class WorkReports {
    * Các báo cáo của một lô như Manager đọc chúng. Mỗi phân công có mặt trong lô nhận một khối dữ kiện "từ báo cáo trước",
    * đặt ở báo cáo cuối của nó: ba báo cáo về một Lead không kể ba lần cùng một điều.
    */
-  async views(reports: WorkReportRow[]): Promise<WorkReportView[]> {
+  async views(reports: WorkReportRow[], reader: SessionId): Promise<WorkReportView[]> {
     const carrier = new Map<number, number>();
     for (const report of reports) carrier.set(report.assignmentId, report.id);
     const views: WorkReportView[] = [];
@@ -137,7 +137,7 @@ export class WorkReports {
       const lead = assignment.leadId === null ? null : this.ledger.getSession(assignment.leadId);
       const body = (lead && this.own(report, assignment, lead)) ?? this.deps.bodyOf(report, assignment);
       // Phân công chưa từng có Lead (worktree không dựng được) thì chưa có gì xảy ra để kể.
-      const since = lead && carrier.get(assignment.id) === report.id ? await this.since(assignment, lead) : null;
+      const since = lead && carrier.get(assignment.id) === report.id ? await this.since(assignment, lead, reader) : null;
       views.push({ lead: assignment.handle, title: assignment.title, event: report.event, ageMs: this.clock.now() - report.createdAt, body: since ? `${body}\n\n${since}` : body });
     }
     return views;
@@ -178,17 +178,17 @@ export class WorkReports {
     }
   }
 
-  /** Con trỏ báo cáo của một phân công, hoặc lúc việc được giao khi Manager chưa đọc báo cáo nào về nó. */
-  private cursor(assignment: AssignmentRow): { at: number; label: string } {
-    const read = this.store.reportCursor(assignment.id);
+  /** Con trỏ báo cáo của một phân công với ghế đọc nó, hoặc lúc việc được giao khi ghế đó chưa đọc báo cáo nào về nó. */
+  private cursor(assignment: AssignmentRow, reader: SessionId): { at: number; label: string } {
+    const read = this.store.reportCursor(assignment.id, reader);
     const ago = describeAge(this.clock.now() - (read ?? assignment.createdAt));
     return read === null ? { at: assignment.createdAt, label: `this work was given, ${ago} ago` } : { at: read, label: `the last report about this work that reached you, ${ago} ago` };
   }
 
   /** Khối dữ kiện về một phân công kể từ con trỏ của nó (D76): mỗi dòng đọc từ sổ cái, transcript hoặc Git lúc dựng tin. */
-  private async since(assignment: AssignmentRow, lead: SessionRow): Promise<string> {
+  private async since(assignment: AssignmentRow, lead: SessionRow, reader: SessionId): Promise<string> {
     const handle = assignment.handle;
-    const { at, label } = this.cursor(assignment);
+    const { at, label } = this.cursor(assignment, reader);
     const lines = [`What tropero has on record since ${label}:`, ...(await this.words(lead, at)), ...this.delegated(lead, at), await this.branch(assignment)];
     lines.push(`- Tokens: ${handle} and its agents have used ${spent(this.deps.budgets.view(this.ledger.getTree(lead.treeId)))}.`);
     return lines.join("\n");
@@ -255,6 +255,19 @@ export class WorkReports {
       .standingAssignments(project)
       .filter((assignment) => assignment.state === "preparing")
       .map((assignment) => `- ${assignment.handle} is not open yet: tropero is setting up the worktree for "${quoteAgentText(assignment.title)}", given ${describeAge(this.clock.now() - assignment.createdAt)} ago.`);
+  }
+
+  /** Mọi phân công chưa kết thúc của một dự án, mỗi cái một dòng: thứ một Manager mới của dự án phải biết (D89). */
+  standing(project: string): string[] {
+    const ending = this.store
+      .standingAssignments(project)
+      .filter((assignment) => assignment.state === "ending")
+      .map((assignment) => `- ${assignment.handle} is closed and its work "${quoteAgentText(assignment.title)}" has ended; tropero has not removed its worktree yet (branch ${(this.store.getWorktree(assignment.worktreeId) as WorktreeRow).branch}).`);
+    const open = this.store
+      .standingAssignments(project)
+      .filter((assignment) => assignment.state === "open")
+      .map((assignment) => `- ${assignment.handle}: ${this.line(assignment)}.`);
+    return [...open, ...this.unopened(project), ...ending];
   }
 
   /** Mục về phân công trong `inspect_staff`: việc như Manager đã viết, nơi nó nằm, và các lần nộp. */
