@@ -1,0 +1,8 @@
+{
+  "name": "@tropero/git",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Git as tropero runs it: one hardened runner, worktrees with a removal proof, integration candidates, paths changed by a branch.",
+  "exports": { ".": "./src/index.ts" }
+}
