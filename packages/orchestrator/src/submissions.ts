@@ -5,7 +5,7 @@ import type { ApprovalRow, AssignmentRow, Claims, CriterionClaim, GateRunRow, Le
 import { DECLARATION_DIR, type Declared } from "@tropero/project";
 import { SETUP_GATE, gateSteps, type GateLine } from "./gates.ts";
 import { laneOutside } from "./lanes.ts";
-import { criterionId, describeAge, gateVerdict, listPaths, plural, quoteAgentText, renderClaims, submissionIntegrated, submissionReturned, truncateMiddle, type GateFailure, type ReturnView } from "./messages.ts";
+import { criterionId, describeAge, gateVerdict, listPaths, plural, quoteAgentText, quotePath, renderClaims, submissionIntegrated, submissionReturned, truncateMiddle, type GateFailure, type ReturnView } from "./messages.ts";
 import type { Decision, InboxItem, Landing, OrchestratorLimits, Submitted } from "./types.ts";
 
 /** Loại mục chờ duyệt: một lần tích hợp cần người (D73, D75). */
@@ -25,6 +25,8 @@ const RETRY_MS = 60_000;
 const RECHECK_MS = 10 * 60_000;
 /** Số lần một lần nộp được xử lý trong một lượt chạy hàng đợi trước khi phải nghỉ: một vòng lặp do lỗi không chiếm tiến trình. */
 const STEPS_PER_RUN = 3;
+/** Xét một lần nộp hỏng chừng này lần liền (Git, đĩa) thì không còn là chập chờn: Manager được báo. */
+const STUMBLES_TOLD = 3;
 const LISTED_FILES = 40;
 /** Số tên file của một lần nộp được kể cho người quyết. */
 const LISTED_CHANGED = 20;
@@ -116,6 +118,8 @@ export class Submissions {
   private readonly checks = new Map<string, { id: number; abort: AbortController }>();
   /** Lần nộp chưa làm tiếp được: lúc sớm nhất được xét lại. Vô cực: chờ người quyết. */
   private readonly holds = new Map<number, number>();
+  /** Số lần liền việc xét một lần nộp hỏng giữa chừng. */
+  private readonly stumbles = new Map<number, number>();
 
   constructor(deps: SubmissionDeps) {
     this.deps = deps;
@@ -149,6 +153,7 @@ export class Submissions {
       const state = this.store.getSubmission(id)?.state;
       if (state !== "queued" && state !== "integrating") this.holds.delete(id);
     }
+    for (const id of this.stumbles.keys()) if (this.store.getSubmission(id)?.state !== "queued") this.stumbles.delete(id);
     for (const project of this.store.projectsWithPendingSubmissions()) this.kick(project);
   }
 
@@ -296,10 +301,16 @@ export class Submissions {
     this.deps.closing.addEventListener("abort", stop, { once: true });
     try {
       await this.examine(submission, assignment, worktree, running.abort.signal);
+      this.stumbles.delete(id);
     } catch (error) {
       // Git hỏng hay đĩa đầy: lần nộp quay lại hàng đợi, và được xét lại sau.
       this.holds.set(id, this.clock.now() + RETRY_MS);
-      if (!this.deps.closing.aborted) this.deps.onError(error);
+      if (this.deps.closing.aborted) return;
+      this.deps.onError(error);
+      const stumbles = (this.stumbles.get(id) ?? 0) + 1;
+      this.stumbles.set(id, stumbles);
+      // Hỏng mãi cùng một chỗ thì chỉ người sửa được: Manager được báo một lần cho mỗi lý do, và lần nộp vẫn được xét lại.
+      if (stumbles >= STUMBLES_TOLD) this.park(this.store.getSubmission(id) as SubmissionRow, `tropero could not run its checks (${truncateMiddle(messageOf(error), 300)})`);
     } finally {
       this.deps.closing.removeEventListener("abort", stop);
       this.checks.delete(assignment.project);
@@ -621,7 +632,7 @@ export class Submissions {
     const lane = assignment.brief.writes;
     return [
       `- The commit that would become the head of ${target}: ${submission.candidate}, ${checked.merged ? `a merge commit tropero built from ${worktree.branch} at ${short(submission.head)} and ${target} at ${short(submission.targetAt)}` : `the head of ${worktree.branch} itself (${target} is at ${short(submission.targetAt)} and has not moved since the branch last took it in)`}.`,
-      `- Changed since ${short(checked.base)}: ${plural(checked.files, "file", "files")} (+${checked.insertions} −${checked.deletions})${checked.changed?.length ? `: ${listPaths(checked.changed, checked.files)}` : ""}. ${lane === null ? "No lane was set for this work" : `All of it is inside its lane (${lane.join(", ")})`}.`,
+      `- Changed since ${short(checked.base)}: ${plural(checked.files, "file", "files")} (+${checked.insertions} −${checked.deletions})${checked.changed?.length ? `: ${listPaths(checked.changed, checked.files)}` : ""}. ${lane === null ? "No lane was set for this work" : `All of it is inside its lane (${lane.map(quotePath).join(", ")})`}.`,
       `- Gates, run on that commit:`,
       ...this.gateLines(submission, checked, yours).map((line) => (line.startsWith("- ") ? `  ${line}` : `  - ${line}`)),
     ];
@@ -633,16 +644,17 @@ export class Submissions {
       `${submission.decidedBy} decided to integrate the work of ${assignment.handle} ("${assignment.title}") into ${target}, and ${checked.human}.`,
       "What tropero measured:",
       ...this.measured(submission, assignment, worktree, checked, true),
-      ...(checked.declared.length > 0 ? ["Files under .tropero/ that it changes:", ...checked.declared.slice(0, LISTED_FILES).map((file) => `- ${file}`)] : []),
+      ...(checked.declared.length > 0 ? ["Files under .tropero/ that it changes:", ...checked.declared.slice(0, LISTED_FILES).map((file) => `- ${quotePath(file)}`)] : []),
       `See the whole change with: git --git-dir=${assignment.project} diff ${submission.targetAt} ${submission.candidate}`,
-      `Approve: tropero moves ${target} to that commit. Deny: nothing is integrated, and ${assignment.handle} is told that you declined.`,
+      // Điều người duyệt là commit của Lead, như quyết định của Manager (D75, D94): nhánh đích đổi thì chính commit đó được xét lại.
+      `Approve: tropero integrates ${worktree.branch} at ${short(submission.head)} into ${target}; as ${target} stands now, that moves it to the commit above. If ${target} moves first, tropero checks the same commit of ${worktree.branch} again on the new ${target} and integrates it once the checks pass, without asking you again. Deny: nothing is integrated, and ${assignment.handle} is told that you declined.`,
     ].join("\n");
   }
 
   private describeDirty(submission: SubmissionRow, assignment: AssignmentRow, advance: { path: string; changes: string[] }): string {
     const worktree = this.store.getWorktree(assignment.worktreeId) as WorktreeRow;
     const target = shortRef(worktree.target as string);
-    const shown = advance.changes.slice(0, LISTED_FILES).map((file) => `- ${file}`);
+    const shown = advance.changes.slice(0, LISTED_FILES).map((file) => `- ${quotePath(file)}`);
     if (advance.changes.length > shown.length) shown.push(`- … and ${advance.changes.length - shown.length} more`);
     return [
       `The work of ${assignment.handle} ("${assignment.title}") passed tropero's checks and ${submission.decidedBy} decided to integrate it into ${target}. But ${target} is checked out at ${advance.path}${shown.length > 0 ? " with changes that are not committed:" : ", and Git would not fast-forward that checkout (the branch may be open in more than one directory)."}`,
@@ -691,13 +703,16 @@ export class Submissions {
     const worktree = this.store.getWorktree(assignment.worktreeId) as WorktreeRow;
     const what = `the integration of ${worktree.branch} into ${shortRef(worktree.target as string)}`;
     const work = { handle: assignment.handle, branch: worktree.branch };
-    if (!this.store.decideApproval(approval.id, approve ? "approved" : "denied", "user")) throw gone();
-    if (!approve) {
-      this.sendBack(submission, "integrating", "declined", {});
-      return { kind: "integrate", id: approval.id, approved: false, what, work, landing: { state: "returned", reason: "declined" } };
-    }
+    // Quyết định và hiệu lực của nó vào sổ cái cùng lúc: chết ngay sau đây thì người không bị hỏi lại.
     const checked = submission.detail as Checked;
-    this.store.noteSubmission(submission.id, { ...checked, approved: checked.approved || checked.hold === "user", hold: null });
+    const decided = this.ledger.transaction(() => {
+      if (!this.store.decideApproval(approval.id, approve ? "approved" : "denied", "user")) return false;
+      if (approve) this.store.noteSubmission(submission.id, { ...checked, approved: checked.approved || checked.hold === "user", hold: null });
+      else this.sendBack(submission, "integrating", "declined", {});
+      return true;
+    });
+    if (!decided) throw gone();
+    if (!approve) return { kind: "integrate", id: approval.id, approved: false, what, work, landing: { state: "returned", reason: "declined" } };
     this.holds.delete(submission.id);
     return { kind: "integrate", id: approval.id, approved: true, what, work, landing: await this.inLine(assignment.project, () => this.land(submission.id, true)) };
   }

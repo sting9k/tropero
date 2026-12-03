@@ -19,10 +19,11 @@ const SEAT_CAPS = { supervisedLead: 3_050, manager: 1_250, chief: 1_000, peers: 
 
 /**
  * Tầng giao việc của Manager (G9), đo trong một repo Git. Manager có thêm bốn tool (D77: trần của nó được nâng một lần, tới số đo
- * được); Lead mang phân công có thêm `submit_work`. `isolation` và `candidates`: phần `delegate_agent` dài thêm cho một phiên đứng
- * trong repo Git, và cho một Lead khi người cho phép nhiều ứng viên (D79, D93).
+ * được); Lead mang phân công có thêm `submit_work`. `supervisor`: phần một Manager mang thêm khi có Chief phía trên, tức
+ * `message_supervisor`. `isolation` và `candidates`: phần `delegate_agent` dài thêm cho một phiên đứng trong repo Git, và cho một
+ * Lead khi người cho phép nhiều ứng viên (D79, D93).
  */
-const WORK_CAPS = { manager: 2_300, managedLead: 3_600, isolation: 150, candidates: 140 };
+const WORK_CAPS = { manager: 2_300, managedLead: 3_600, supervisor: 270, isolation: 150, candidates: 140 };
 
 const size = (tools: ToolDefinition[]) => Math.ceil(JSON.stringify(tools).length / 4);
 const delegateTool = (tools: ToolDefinition[]) => size(tools.filter((tool) => tool.name === "delegate_agent"));
@@ -51,14 +52,19 @@ async function seats(peers: boolean) {
   return { supervisedLead: w.orchestrator.toolsFor(w.lead.id), manager: w.orchestrator.toolsFor(manager.id), chief: w.orchestrator.toolsFor(chief.id) };
 }
 
-/** Một Manager trong một repo Git, Lead nó giao việc, một Lead thường cùng repo với một agent còn giao tiếp được, và một Lead ngoài mọi repo. */
+/**
+ * Một Manager trong một repo Git, Lead nó giao việc, một Lead thường cùng repo với một agent còn giao tiếp được, và một Lead ngoài
+ * mọi repo; `supervisedManager` là chính Manager đó sau khi có Chief phía trên.
+ */
 async function workSeats(candidates: number) {
   const s = await shop({ tuning: { rosterFor: () => BUNDLED, modelChoices: CHOICES, candidates } });
   const managed = await s.give();
   const plain = await s.w.orchestrator.openSeat({ role: "lead", provider: "fake/model", cwd: s.dir });
   const delegating = await s.w.delegate("generalist", "Middle", "[[sleep:5000]] wait", {}, plain);
   const tools = (session: { id: Parameters<typeof s.w.orchestrator.toolsFor>[0] }) => s.w.orchestrator.toolsFor(session.id);
-  return { manager: tools(s.manager), managedLead: tools(managed), plainLead: tools(plain), delegating: tools(delegating), outside: tools(s.w.lead) };
+  const seen = { manager: tools(s.manager), managedLead: tools(managed), plainLead: tools(plain), delegating: tools(delegating), outside: tools(s.w.lead) };
+  await s.w.orchestrator.openSeat({ role: "chief", provider: "fake/model", cwd: s.dir });
+  return { ...seen, supervisedManager: tools(s.manager) };
 }
 
 /** Mọi tên mà một agent có thể gõ theo lược đồ: tên tool, tên tham số, giá trị enum. */
@@ -100,13 +106,15 @@ describe("the tool surface", () => {
     }
   });
 
-  it("stays under its cap for a Manager that gives work and for the Lead that carries it; a worktree of its own and several candidates each add a bounded amount to delegate_agent, and candidates are offered to a Lead only", async () => {
+  it("stays under its cap for a Manager that gives work and for the Lead that carries it; a Chief above the Manager, a worktree of its own and several candidates each add a bounded amount to delegate_agent, and candidates are offered to a Lead only", async () => {
     const off = await workSeats(1);
     const on = await workSeats(3);
     for (const role of ["manager", "managedLead"] as const) {
       const used = size(off[role]);
       assert.ok(used <= WORK_CAPS[role], `${role}: ${used} of ${WORK_CAPS[role]}; shorten a description or drop a tool before adding one`);
     }
+    const supervisor = size(off.supervisedManager) - size(off.manager);
+    assert.ok(supervisor > 0 && supervisor <= WORK_CAPS.supervisor, `a Chief above adds ${supervisor} to the Manager, cap ${WORK_CAPS.supervisor}`);
     const isolation = delegateTool(off.plainLead) - delegateTool(off.outside);
     assert.ok(isolation > 0 && isolation <= WORK_CAPS.isolation, `isolation adds ${isolation} to delegate_agent, cap ${WORK_CAPS.isolation}`);
     const several = delegateTool(on.plainLead) - delegateTool(off.plainLead);

@@ -164,9 +164,9 @@ describe("control on a real Paseo daemon", { skip, timeout: askWaitMs + 1_500_00
 
 describe("an unanswered question on a real Paseo daemon", { skip, timeout: 900_000 }, () => {
   // Quãng nhắc và leo thang rút xuống vài chục giây: ca này đo cách agent thật phản ứng, không đo 30 phút chờ.
-  // Lời của người không được chép cho agent ở ca này (B21): lời dặn Lead "thấy tin [tropero] thì chỉ trả lời NOTED" tới agent theo D24,
-  // và agent Claude Haiku đã làm theo nó với chính câu trả lời của người ở 3 trong 6 lượt chạy. Ca này đo thang câu hỏi, không đo D24.
-  const h = createHarness("ladder", { TROPERO_QUESTION_REMIND_SECONDS: "20", TROPERO_QUESTION_ESCALATE_SECONDS: "50" }, { config: { limits: { intentMaxChars: 0 } } });
+  // Lời của người được chép cho agent ở ca này như mọi ca khác (D24). Lời dặn Lead thụ động từng làm agent Claude Haiku trả lời
+  // NOTED cho chính câu trả lời của người (B21, 3 trong 6 lượt); từ khi lời dặn đó nói rõ nó dành cho phiên nào, 12 trong 12 lượt đạt.
+  const h = createHarness("ladder", { TROPERO_QUESTION_REMIND_SECONDS: "20", TROPERO_QUESTION_ESCALATE_SECONDS: "50" });
   before(() => h.start());
   after(() => h.stop());
 

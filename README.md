@@ -180,6 +180,7 @@ A gate is a command of yours that a branch must pass. Declare them in `.tropero/
 ```
 
 - Each gate is one shell command, run at the root of the commit under test, in a worktree tropero keeps for that purpose. Exit code 0 passes. `required` (default `true`): a failure sends the branch back; a gate that is not required is only reported. `timeoutSeconds` defaults to 600 and goes up to 3600. `retries` (0 to 2) runs a failed gate again on the same commit; one that then passes is recorded as flaky.
+- A gate is judged by its exit code, at the moment the command exits. Whatever it started and left running is stopped then, and also when the time limit passes, when the work is called off, and when tropero itself is killed. A command that cannot be given a log file is recorded as an error, not as a failure of the branch.
 - tropero reads the file from the target branch, never from the branch under test. An agent that edits the file on its own branch does not change the gates that judge that branch, and a branch that changes anything under `.tropero/` is integrated only after you approve it.
 - The commands run only in a project you have trusted with `tropero trust`, which covers the repository and all of its worktrees. In a project you have not trusted, no command of the file runs, and every report says so.
 - `integration.mode`: with `ff`, the default, the target branch only fast-forwards; when it has moved since the Lead started, the branch goes back to the Lead to be rebased. With `merge`, tropero builds the merge commit and runs the gates on it.
@@ -204,7 +205,11 @@ npm run tropero -- approve 3 tropero/lead-2-retry-the-login
 npm run tropero -- deny 3
 ```
 
-Approving an item that deletes files needs the branch name typed again. If you deny it, the directory and the branch stay and tropero leaves them alone. The same queue holds the integrations that need you: the project asks for `human` approval, the branch changes `.tropero/`, or the target branch is checked out somewhere with changes that are not committed. No tool of any agent can decide an item.
+Approving an item that deletes files needs the branch name typed again. If you deny it, the directory and the branch stay and tropero leaves them alone. No tool of any agent can decide an item.
+
+An item never changes after it is written. When what a removal would delete has changed, the item is withdrawn and a new one, with a new number, lists what is there now; you are told again. tropero looks once more at the moment you approve: if the list is no longer the one you read, or an agent has been continued in that worktree, nothing is deleted and the answer says why.
+
+The same queue holds the integrations that need you: the project asks for `human` approval, the branch changes `.tropero/`, or the target branch is checked out somewhere with changes that are not committed. Such an item names the Lead's commit, and that commit is what you approve. If the target branch moves before tropero has integrated it, tropero runs the gates on the same commit again, on the new target branch, and integrates it once they pass, without asking you a second time. A new commit of the Lead is a new submission and a new item.
 
 ### Messages between sessions
 
@@ -221,6 +226,7 @@ A message from one of your sessions to another is delivered inside the next `[tr
 | --- | --- |
 | The record of a task: who gave it to whom, its title, acceptance criteria, constraints and write lane, its status, what was claimed for each criterion, tokens and times | for good |
 | The text of finished work: the task as written, the report, questions, notes and answers; messages between sessions that have been read; earlier records of your words | `retention.days` (90; `0` keeps it for good) |
+| The full output of each gate run and of each `worktree.setup` run, as files under `logs/` in tropero's directory | `retention.days`, the same |
 | The text of `[tropero]` messages as they were sent | 7 days |
 
 Text is never dropped while something still needs it: an open task, a result that has not been delivered, a result that newer work attached or handed up, an unread message, the latest record of what you said to an open session. Reading something whose text is gone says so, with the day it expired, and still shows what is kept.

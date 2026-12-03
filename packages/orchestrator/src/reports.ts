@@ -7,7 +7,7 @@ import type { Evidence } from "./evidence.ts";
 import { spent } from "./format.ts";
 import type { Intents } from "./intent.ts";
 import { describeLane } from "./lanes.ts";
-import { criterionId, describeAge, plural, quoteAgentText, truncateMiddle, type WorkReportView } from "./messages.ts";
+import { criterionId, describeAge, plural, quoteAgentText, quotePath, truncateMiddle, type WorkReportView } from "./messages.ts";
 import { HEALTH } from "./supervision.ts";
 import type { OrchestratorLimits } from "./types.ts";
 
@@ -237,7 +237,7 @@ export class WorkReports {
       const tree = loose === null ? "its worktree is gone from disk" : loose === 0 ? "nothing in its worktree is uncommitted" : `${plural(loose, "file in its worktree is", "files in its worktree are")} not committed`;
       return `- Branch ${worktree.branch} is at ${short(head)}, ${plural(ahead, "commit", "commits")} ahead of ${shortRef(target)}; ${tree}.`;
     } catch (error) {
-      return `- tropero could not read branch ${worktree.branch} just now (${truncateMiddle(messageOf(error), 200)}).`;
+      return `- tropero could not read branch ${worktree.branch} just now (${quotePath(truncateMiddle(messageOf(error), 200))}).`;
     }
   }
 

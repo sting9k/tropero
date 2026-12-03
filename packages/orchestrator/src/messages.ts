@@ -387,7 +387,7 @@ export interface ReturnView {
 }
 
 const short = (commit: string) => commit.slice(0, 10);
-const fileList = (files: string[], max = 30) => [...files.slice(0, max).map((file) => `- ${oneLine(quoteAgentText(file))}`), ...(files.length > max ? [`- … and ${files.length - max} more`] : [])].join("\n");
+const fileList = (files: string[], max = 30) => [...files.slice(0, max).map((file) => `- ${quotePath(file)}`), ...(files.length > max ? [`- … and ${files.length - max} more`] : [])].join("\n");
 
 /** Ví dụ `it ended with exit code 1`. */
 export function gateVerdict(gate: Pick<GateFailure, "verdict" | "exitCode" | "timeoutSeconds">): string {
@@ -777,7 +777,7 @@ export interface ResultView {
 }
 
 /** Một danh sách đường dẫn đã cắt bớt, ví dụ `src/a.ts, src/b.ts, and 3 more`. Tên file do agent đặt: xuống dòng và thẻ trong đó bị vô hiệu. */
-export const listPaths = (shown: string[], total: number) => `${shown.map((file) => quoteAgentText(file.replaceAll(/\s+/g, " "))).join(", ")}${total > shown.length ? `, and ${total - shown.length} more` : ""}`;
+export const listPaths = (shown: string[], total: number) => `${shown.map(quotePath).join(", ")}${total > shown.length ? `, and ${total - shown.length} more` : ""}`;
 
 /**
  * Số đo tropero đọc trên nhánh của một agent cách ly (D78, D90), dạng đọc được; kết thúc bằng một dòng trống, rỗng khi không có.
@@ -786,7 +786,7 @@ export const listPaths = (shown: string[], total: number) => `${shown.map((file)
  */
 export function renderBranch(work: ResultView["work"], forOwner: boolean): string {
   if (!work) return "";
-  if (work.head === null) return `tropero could not read the agent's branch ${work.branch}: ${work.error ?? "unknown error"}.\n\n`;
+  if (work.head === null) return `tropero could not read the agent's branch ${work.branch}: ${work.error ? quotePath(work.error) : "unknown error"}.\n\n`;
   const listed = listPaths;
   const own =
     work.commits === 0
@@ -800,7 +800,7 @@ export function renderBranch(work: ResultView["work"], forOwner: boolean): strin
   if (work.uncommittedCount > 0) {
     lines.push(`uncommitted: its worktree ${work.path} holds ${plural(work.uncommittedCount, "thing that is", "things that are")} not on the branch: ${listed(work.uncommitted, work.uncommittedCount)}.`);
   }
-  if (work.error) lines.push(`tropero could not read the rest: ${work.error}.`);
+  if (work.error) lines.push(`tropero could not read the rest: ${quotePath(work.error)}.`);
   if (forOwner && work.commits > 0) lines.push(`None of it is in your directory. To take it, check it, then merge it there: git merge ${work.branch}`);
   return `${lines.join("\n")}\n\n`;
 }
@@ -849,6 +849,12 @@ export const expiredOn = (at: number) => `expired on ${new Date(at).toISOString(
 
 const attribute = (value: string) => quoteAgentText(value.replaceAll('"', "'").replaceAll("\n", " ")).replaceAll(">", "&gt;");
 const oneLine = (value: string) => value.replaceAll(/\s+/g, " ").trim();
+
+/**
+ * Một đường dẫn, hay một dòng Git in ra có đường dẫn, trước khi vào một tin hay một mục chờ người: tên file do agent đặt, nên
+ * nó nằm trên một dòng và không giả được thẻ hay tiền tố của tropero.
+ */
+export const quotePath = (file: string) => oneLine(quoteAgentText(file));
 
 /** Ví dụ `plural(1, "time", "times")` → `1 time`. */
 export const plural = (count: number, one: string, many: string) => (count === 1 ? `1 ${one}` : `${count} ${many}`);

@@ -149,10 +149,14 @@ describe("the checkout where the user's commands run on a candidate commit", () 
     assert.equal(existsSync(path.join(dir, "node_modules/dep/index.js")), true);
     assert.equal(sh(repo, "rev-parse", "main"), next, "no branch moved");
 
+    // Người cũng có một worktree mà thư mục đang vắng (ổ đĩa rời): tropero dọn mục của mình, không đụng tới mục đó.
+    sh(repo, "worktree", "add", "-q", "-b", "mine", at("mine"));
+    rmSync(at("mine"), { recursive: true, force: true });
     rmSync(dir, { recursive: true, force: true });
     await checkoutDetached(repo, { path: dir, commit: base, reason: "test" });
     assert.equal(sh(dir, "rev-parse", "HEAD"), base);
     assert.equal(existsSync(path.join(dir, "new.txt")), false);
+    assert.match(sh(repo, "worktree", "list"), /\[mine\]/);
   });
 
   it("refuses a directory that has a branch open, or that is not a worktree of the repository, and leaves it as it is", async () => {
@@ -226,27 +230,36 @@ describe("removing a worktree", () => {
     assert.equal(await resolveCommit(repo, "refs/heads/tropero/w"), head);
   });
 
-  it("keeps commits that are not in the target branch under a ref of their own, which is never overwritten", async () => {
+  it("keeps commits that are not in the target branch under a ref of their own; the ref follows a branch that went on from it, and is never moved off commits it holds", async () => {
     const { repo, dir, spec, question } = await worktree();
     const head = commit(dir, "not integrated", { "feature.txt": "f\n" });
     const findings = await inspectRemoval(repo, question);
     assert.deepEqual([findings.unmerged, blockers(findings), nothingLost(findings)], [true, [], false]);
 
-    await removeWorktree(repo, { ...spec, head, keepRef: "refs/tropero/kept/w", deleteBranch: true, force: false });
+    assert.equal(await removeWorktree(repo, { ...spec, head, keepRef: "refs/tropero/kept/w", deleteBranch: true, force: false }), "refs/tropero/kept/w");
     assert.equal(existsSync(dir), false);
     assert.equal(await resolveCommit(repo, "refs/tropero/kept/w"), head);
     assert.equal(await fileAt(repo, "refs/tropero/kept/w", "feature.txt"), "f\n");
-    // Một worktree khác xin giữ dưới cùng tên: ref đã có không bị ghi đè.
-    await assert.rejects(removeWorktree(repo, { path: dir, branch: "other", head: sh(repo, "rev-parse", "main"), keepRef: "refs/tropero/kept/w", deleteBranch: false, force: false }));
-    assert.equal(await resolveCommit(repo, "refs/tropero/kept/w"), head);
+
+    // Một lần gỡ dở đã để lại ref, rồi nhánh đi tiếp từ đó (agent được cho làm tiếp): ref tiến theo.
+    sh(repo, "worktree", "add", "-q", "-b", "tropero/again", dir, head);
+    const further = commit(dir, "went on", { "more.txt": "m\n" });
+    assert.equal(await removeWorktree(repo, { path: dir, branch: "tropero/again", head: further, keepRef: "refs/tropero/kept/w", deleteBranch: true, force: false }), "refs/tropero/kept/w");
+    assert.equal(await resolveCommit(repo, "refs/tropero/kept/w"), further);
+
+    // Xin giữ dưới cùng tên một commit không chứa thứ ref đang giữ: ref đứng yên, commit mới nằm ở một ref cạnh nó.
+    const main = sh(repo, "rev-parse", "main");
+    assert.equal(await removeWorktree(repo, { path: dir, branch: "other", head: main, keepRef: "refs/tropero/kept/w", deleteBranch: false, force: false }), `refs/tropero/kept/w-${main.slice(0, 12)}`);
+    assert.deepEqual([await resolveCommit(repo, "refs/tropero/kept/w"), await resolveCommit(repo, `refs/tropero/kept/w-${main.slice(0, 12)}`)], [further, main]);
   });
 
   it("leaves the branch when it moved after the inspection", async () => {
     const { repo, dir, spec } = await worktree();
     const seen = sh(dir, "rev-parse", "HEAD");
     const later = commit(dir, "after the inspection", { "late.txt": "l\n" });
-    await removeWorktree(repo, { ...spec, head: seen, keepRef: null, deleteBranch: false, force: false });
-    assert.equal(await resolveCommit(repo, "refs/heads/tropero/w"), later);
+    // Gỡ được thư mục, nhưng lệnh xoá nhánh so với đầu nhánh lúc xét: nhánh đã đổi thì lệnh hỏng và nhánh ở lại.
+    await assert.rejects(removeWorktree(repo, { ...spec, head: seen, keepRef: null, deleteBranch: true, force: false }));
+    assert.deepEqual([existsSync(dir), await resolveCommit(repo, "refs/heads/tropero/w")], [false, later]);
   });
 
   it("with the user's approval removes it with what was listed, after keeping the commits", async () => {
@@ -258,13 +271,16 @@ describe("removing a worktree", () => {
   });
 
   it("whose directory was already deleted outside tropero is cleaned up, and its branch is still judged", async () => {
-    const { repo, dir, spec, question } = await worktree();
+    const { repo, dir, spec, question, at } = await worktree();
     const head = commit(dir, "work", { "feature.txt": "f\n" });
+    sh(repo, "worktree", "add", "-q", "-b", "mine", at("mine"));
+    rmSync(at("mine"), { recursive: true, force: true });
     rmSync(dir, { recursive: true, force: true });
     const findings = await inspectRemoval(repo, question);
     assert.deepEqual([findings.present, findings.head, findings.unmerged], [false, head, true]);
     await removeWorktree(repo, { ...spec, head, keepRef: "refs/tropero/kept/w", deleteBranch: true, force: false });
-    assert.deepEqual((await listWorktrees(repo)).map((worktree) => worktree.path), [repo]);
+    // Người cũng có một worktree mà thư mục đang vắng (ổ đĩa rời): mục của nó còn nguyên.
+    assert.deepEqual((await listWorktrees(repo)).map((worktree) => worktree.path), [repo, at("mine")]);
     assert.equal(await resolveCommit(repo, "refs/tropero/kept/w"), head);
   });
 

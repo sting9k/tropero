@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
@@ -13,6 +13,15 @@ function temp(): string {
   const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "tropero-project-")));
   roots.push(root);
   return root;
+}
+
+/** Chờ một điều thành đúng, nhiều nhất năm giây. */
+async function waitFor(holds: () => boolean): Promise<void> {
+  const until = Date.now() + 5_000;
+  while (!holds()) {
+    assert.ok(Date.now() < until, "it did not happen within five seconds");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
 }
 
 const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -143,7 +152,7 @@ describe("a declared command", () => {
 
   it("does not see variables of tropero's own process that carry credentials or steer Git", async () => {
     const cwd = temp();
-    const set = { GH_TOKEN: "t", MY_API_KEY: "k", DB_PASSWORD: "p", GIT_DIR: "/elsewhere", PLAIN_SETTING: "kept" };
+    const set = { GH_TOKEN: "t", MY_API_KEY: "k", DB_PASSWORD: "p", GIT_DIR: "/elsewhere", AWS_SECRET_ACCESS_KEY: "s", SSH_AUTH_SOCK: "/agent.sock", PLAIN_SETTING: "kept" };
     Object.assign(process.env, set);
     try {
       const outcome = await run(cwd, "env");
@@ -152,6 +161,67 @@ describe("a declared command", () => {
       assert.ok(outcome.excerpt.split("\n").includes("CI=true"));
     } finally {
       for (const name of Object.keys(set)) delete process.env[name];
+    }
+  });
+
+  it("is judged when it exits: what it left running in its group is stopped, and something that left the group and still holds its output does not keep it waiting", async () => {
+    const cwd = temp();
+    const left = await run(cwd, "sleep 30 & echo $!; exit 0");
+    assert.deepEqual([left.verdict, left.exitCode], ["pass", 0]);
+    assert.ok(left.durationMs < 5_000, `judged after ${left.durationMs} ms`);
+    assert.throws(() => process.kill(Number(left.excerpt), 0), "the process it left in the background is gone");
+
+    // Thứ mọi công cụ tự chạy nền đều làm: một tiến trình con ở nhóm riêng, còn giữ stdout của lệnh.
+    const leaver = `node -e "require('child_process').spawn('sleep',['8'],{detached:true,stdio:'inherit'}).unref()"; echo started; exit 0`;
+    const gone = await run(cwd, leaver);
+    assert.deepEqual([gone.verdict, gone.exitCode, gone.excerpt], ["pass", 0, "started"]);
+    assert.ok(gone.durationMs < 5_000, `judged after ${gone.durationMs} ms`);
+  });
+
+  it("is not started when it was called off before it began", async () => {
+    const cwd = temp();
+    const off = new AbortController();
+    off.abort();
+    const outcome = await run(cwd, "touch ran.txt", { signal: off.signal });
+    assert.equal(outcome.verdict, "timed_out");
+    assert.equal(existsSync(path.join(cwd, "ran.txt")), false);
+  });
+
+  it("is stopped with everything it started when the process that ran it is killed", async () => {
+    const cwd = temp();
+    const code = `import { runCommand } from ${JSON.stringify(path.resolve(import.meta.dirname, "../src/run.ts"))}; await runCommand({ command: "echo $$ > gate.pid; sleep 30", cwd: ${JSON.stringify(cwd)}, timeoutMs: 60_000, logPath: ${JSON.stringify(path.join(cwd, "run.log"))} });`;
+    const runner = spawn(process.execPath, ["--input-type=module", "-e", code], { stdio: "ignore" });
+    try {
+      await waitFor(() => existsSync(path.join(cwd, "gate.pid")) && readFileSync(path.join(cwd, "gate.pid"), "utf8").trim() !== "");
+      const group = Number(readFileSync(path.join(cwd, "gate.pid"), "utf8"));
+      process.kill(-group, 0);
+      runner.kill("SIGKILL");
+      // Số âm: hỏi cả nhóm tiến trình của lệnh, gồm cả `sleep` mà nó đã mở.
+      await waitFor(() => {
+        try {
+          process.kill(-group, 0);
+          return false;
+        } catch {
+          return true;
+        }
+      });
+    } finally {
+      runner.kill("SIGKILL");
+    }
+  });
+
+  it("whose output cannot be kept is an error, and the process that ran it lives on", async () => {
+    const cwd = temp();
+    const closed = path.join(cwd, "closed");
+    mkdirSync(closed);
+    chmodSync(closed, 0o555);
+    try {
+      const outcome = await run(cwd, "touch ran.txt", { logPath: path.join(closed, "run.log") });
+      assert.equal(outcome.verdict, "error");
+      assert.match(outcome.excerpt, /^The log file .*closed\/run\.log could not be opened: /);
+      assert.equal(existsSync(path.join(cwd, "ran.txt")), false);
+    } finally {
+      chmodSync(closed, 0o755);
     }
   });
 

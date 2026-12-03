@@ -30,7 +30,8 @@ export interface IsolationDeps {
   root(project: string): Promise<string>;
   /** Tên worktree chưa ai dùng trong dự án. */
   freeName(project: string, root: string, wanted: string): Promise<string>;
-  declared(project: string, commit: string): Promise<Declared>;
+  /** Khai báo của người cho một worktree, đọc ở đầu nhánh đích của người chứ không ở nhánh của chủ agent (D74); `null`: nhánh đó không còn. */
+  declaredFor(worktree: WorktreeRow): Promise<Declared | null>;
   /** Gỡ một worktree vừa tạo mà không dùng tới, theo đường gỡ thường. */
   discard(worktree: WorktreeRow): Promise<void>;
 }
@@ -94,9 +95,9 @@ export class Isolation {
       await addWorktree(project, { path: worktree.path, branch: worktree.branch, base, reason: `tropero: worktree of ${handle}` });
       const cwd = withPrefix(worktree.path, facts.prefix);
       if (!existsSync(cwd)) throw new Error(`your directory ${facts.prefix} is not in the commit ${base.slice(0, 10)} your checkout is at: commit it first`);
-      const declared = await this.deps.declared(project, base);
+      const declared = await this.deps.declaredFor(worktree);
       const mine = await treeState(facts.toplevel);
-      return { worktree, cwd, setup: declared.ok ? declared.declaration.worktree.setup : null, ownerDirty: mine.modified.length + mine.conflicted.length + mine.untracked.length };
+      return { worktree, cwd, setup: declared?.ok ? declared.declaration.worktree.setup : null, ownerDirty: mine.modified.length + mine.conflicted.length + mine.untracked.length };
     } catch (error) {
       await this.drop(worktree);
       throw isTroperoError(error) ? error : refuse(`tropero could not create a worktree for the agent: ${messageOf(error)}.`, without);

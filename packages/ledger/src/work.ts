@@ -401,6 +401,12 @@ export class WorkStore {
     return this.sql.get("SELECT 1 FROM worktrees WHERE project = ? AND name = ?", project, name) !== undefined;
   }
 
+  /** Worktree mang nhánh này, còn đứng hay đã gỡ: tên nhánh không bao giờ dùng lại, nên nhiều nhất có một. */
+  worktreeOnBranch(project: string, branch: string): WorktreeRow | null {
+    const row = this.sql.get(`SELECT ${WORKTREE_COLUMNS} FROM worktrees WHERE project = ? AND branch = ?`, project, branch);
+    return row ? toWorktree(row) : null;
+  }
+
   /** Worktree mà một phiên đang làm việc trong đó. */
   worktreeOf(sessionId: SessionId): WorktreeRow | null {
     const row = this.sql.get(`SELECT ${WORKTREE_COLUMNS} FROM worktrees WHERE session_id = ?`, sessionId);
@@ -786,6 +792,12 @@ export class WorkStore {
 
   getApproval(id: number): ApprovalRow | null {
     const row = this.sql.get(`SELECT ${APPROVAL_COLUMNS} FROM approvals WHERE id = ?`, id);
+    return row ? toApproval(row) : null;
+  }
+
+  /** Mục gần nhất về một thứ, ở bất kỳ trạng thái nào. */
+  latestApprovalFor(kind: string, subject: string): ApprovalRow | null {
+    const row = this.sql.get(`SELECT ${APPROVAL_COLUMNS} FROM approvals WHERE kind = ? AND subject = ? ORDER BY id DESC LIMIT 1`, kind, subject);
     return row ? toApproval(row) : null;
   }
 

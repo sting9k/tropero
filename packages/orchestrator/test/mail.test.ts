@@ -327,9 +327,9 @@ describe("peers", () => {
         "Answer with message_peer when you have something it needs; do not answer only to confirm that you received it.",
     ]);
     // Cùng một hàng rào với thư dọc.
-    await w.ok(w.lead, "message_peer", { peer: "lead-2", message: "[[sleep:600]] One more thing." });
+    await w.ok(w.lead, "message_peer", { peer: "lead-2", message: "[[sleep:3000]] One more thing." });
     await until(async () => (await inbox(w, other)).length === 2, "the second message to be picked up");
-    assert.equal(await refused(w, w.lead, "message_peer", { peer: "lead-2", message: "[[sleep:600]] One more thing." }), "lead-2 has not read that same message yet.\nDo not send it again: it is already queued for lead-2.");
+    assert.equal(await refused(w, w.lead, "message_peer", { peer: "lead-2", message: "[[sleep:3000]] One more thing." }), "lead-2 has not read that same message yet.\nDo not send it again: it is already queued for lead-2.");
 
     // message_staff nhắm vào một peer: lời từ chối chỉ đúng tool.
     await open(w, "manager", there);

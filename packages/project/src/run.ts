@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
-import { createWriteStream } from "node:fs";
+import { once } from "node:events";
+import { createWriteStream, type WriteStream } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
+import type { Writable } from "node:stream";
 import type { Gate } from "./declaration.ts";
 
 /** Kết luận của một lần chạy lệnh, chỉ từ mã thoát và đồng hồ. `error`: lệnh không khởi động được. */
@@ -45,7 +47,7 @@ const TAIL_CHARS = 6_000;
  * Tên biến mang thông tin đăng nhập: lệnh của người chạy cả mã do agent viết (test), nên không nhận những biến mà tiến trình
  * của tropero tình cờ có. `GIT_*` đổi repo và danh tính mà Git nhìn thấy.
  */
-const WITHHELD = /^GIT_|(TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|API_?KEY|ASKPASS)$/i;
+const WITHHELD = /^GIT_|^SSH_(AUTH_SOCK|AGENT_PID)$|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|ACCESS_KEY|PRIVATE_KEY|ASKPASS/i;
 
 /** Môi trường của một lệnh được khai: của tiến trình, trừ các biến bị giữ lại, thêm `CI=true` vì không ai ngồi trước nó. */
 export function commandEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
@@ -61,15 +63,34 @@ function excerptOf(head: string, tail: string, total: number): string {
 }
 
 /**
- * Chạy một lệnh được khai, trong nhóm tiến trình riêng, có hạn giờ (D74). Hết giờ thì cả nhóm bị dừng; tiến trình con tự tách
- * khỏi nhóm thì sống sót, và đó là một giới hạn đã ghi. Không bao giờ ném lỗi: lệnh không chạy được là kết luận `error`.
+ * Lớp bọc của mọi lệnh được khai. Một tiến trình canh ngồi trong cùng nhóm, đọc fd 3 mà chỉ tropero giữ đầu kia: tropero chết
+ * (kể cả bị `SIGKILL`) thì fd đóng, và cả nhóm bị dừng ngay, nên tiến trình kế tiếp không dựng lại một thư mục mà lệnh cũ còn
+ * đang ghi vào. Lệnh của người không thấy fd 3.
+ */
+const WRAPPER = '(cat <&3; kill -KILL 0) >/dev/null 2>&1 & exec 3<&-; exec /bin/sh -c "$1"';
+/** Lệnh đã thoát mà đầu ra còn mở (một tiến trình con đã rời nhóm còn giữ nó): chờ phần đang tới chừng này rồi thôi. */
+const DRAIN_MS = 1_000;
+
+/**
+ * Chạy một lệnh được khai, trong nhóm tiến trình riêng, có hạn giờ (D74). Kết luận có ngay khi lệnh thoát: thứ nó để lại trong
+ * nhóm bị dừng, còn tiến trình con tự tách khỏi nhóm thì sống sót, và đó là một giới hạn đã ghi. Không bao giờ ném lỗi: lệnh
+ * không chạy được, hay đầu ra của nó không ghi lại được, là kết luận `error`.
  */
 export async function runCommand(spec: CommandSpec): Promise<CommandOutcome> {
-  await mkdir(path.dirname(spec.logPath), { recursive: true });
-  const log = createWriteStream(spec.logPath, { flags: "w" });
   const maxLogBytes = spec.maxLogBytes ?? 10 * 1024 * 1024;
   const [interruptMs, terminateMs] = spec.graceMs ?? [7_500, 2_500];
   const started = Date.now();
+  const unstarted = (verdict: RunVerdict, excerpt: string): CommandOutcome => ({ verdict, exitCode: null, signal: null, durationMs: Date.now() - started, outputBytes: 0, truncated: false, excerpt });
+  if (spec.signal?.aborted) return unstarted("timed_out", "");
+  let logFailed: string | null = null;
+  let log: WriteStream;
+  try {
+    await mkdir(path.dirname(spec.logPath), { recursive: true });
+    log = createWriteStream(spec.logPath, { flags: "w" });
+    await once(log, "open");
+  } catch (error) {
+    return unstarted("error", `The log file ${spec.logPath} could not be opened: ${(error as Error).message}`);
+  }
   let head = "";
   let tail = "";
   let chars = 0;
@@ -78,7 +99,7 @@ export async function runCommand(spec: CommandSpec): Promise<CommandOutcome> {
   let timedOut = false;
 
   const take = (chunk: Buffer) => {
-    if (bytes < maxLogBytes) log.write(chunk.subarray(0, maxLogBytes - bytes));
+    if (bytes < maxLogBytes && logFailed === null) log.write(chunk.subarray(0, maxLogBytes - bytes));
     if (bytes + chunk.length > maxLogBytes) truncated = true;
     bytes += chunk.length;
     const text = chunk.toString("utf8");
@@ -88,7 +109,10 @@ export async function runCommand(spec: CommandSpec): Promise<CommandOutcome> {
   };
 
   const outcome = await new Promise<Pick<CommandOutcome, "exitCode" | "signal"> & { failed: string | null }>((resolve) => {
-    const child = spawn("/bin/sh", ["-c", spec.command], { cwd: spec.cwd, env: commandEnv(spec.env), detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("/bin/sh", ["-c", WRAPPER, "sh", spec.command], { cwd: spec.cwd, env: commandEnv(spec.env), detached: true, stdio: ["ignore", "pipe", "pipe", "pipe"] });
+    const watch = child.stdio[3] as Writable | null | undefined;
+    // Không gì được ghi vào đây; lỗi của một đầu ống đã đóng không phải việc của ai.
+    watch?.on("error", () => undefined);
     const timers: NodeJS.Timeout[] = [];
     // Số âm: gửi cho cả nhóm tiến trình mà `detached` vừa lập.
     const kill = (signal: NodeJS.Signals) => {
@@ -113,19 +137,35 @@ export async function runCommand(spec: CommandSpec): Promise<CommandOutcome> {
       kill("SIGKILL");
     };
     spec.signal?.addEventListener("abort", abort, { once: true });
+    // Đĩa đầy hay file log bị gỡ giữa chừng: lệnh không còn được ghi lại, nên không chạy tiếp.
+    log.on("error", (error) => {
+      logFailed ??= error.message;
+      kill("SIGKILL");
+    });
     child.stdout?.on("data", take);
     child.stderr?.on("data", take);
+    let settled = false;
     const done = (exitCode: number | null, signal: string | null, failed: string | null) => {
+      if (settled) return;
+      settled = true;
       timers.forEach(clearTimeout);
       spec.signal?.removeEventListener("abort", abort);
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      watch?.destroy();
       resolve({ exitCode, signal, failed });
     };
     child.on("error", (error) => done(null, null, error.message));
-    child.on("close", (exitCode, signal) => done(exitCode, signal, null));
+    child.on("exit", (exitCode, signal) => {
+      kill("SIGKILL");
+      child.once("close", () => done(exitCode, signal, null));
+      timers.push(setTimeout(() => done(exitCode, signal, null), DRAIN_MS));
+    });
   });
-  await new Promise<void>((resolve) => log.end(resolve));
+  if (!log.destroyed) await new Promise<void>((resolve) => log.end(resolve));
 
-  const verdict: RunVerdict = outcome.failed !== null ? "error" : timedOut ? "timed_out" : outcome.exitCode === 0 ? "pass" : "fail";
+  const failed = outcome.failed !== null ? `The command could not be started: ${outcome.failed}` : logFailed !== null ? `The output of the command could not be written to ${spec.logPath}: ${logFailed}` : null;
+  const verdict: RunVerdict = failed !== null ? "error" : timedOut ? "timed_out" : outcome.exitCode === 0 ? "pass" : "fail";
   return {
     verdict,
     exitCode: outcome.exitCode,
@@ -133,7 +173,7 @@ export async function runCommand(spec: CommandSpec): Promise<CommandOutcome> {
     durationMs: Date.now() - started,
     outputBytes: bytes,
     truncated,
-    excerpt: outcome.failed !== null ? `The command could not be started: ${outcome.failed}` : excerptOf(head, tail, chars),
+    excerpt: failed ?? excerptOf(head, tail, chars),
   };
 }
 

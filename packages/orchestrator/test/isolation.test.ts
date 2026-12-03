@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import type { HostSession } from "@tropero/host";
 import type { SessionRow } from "@tropero/ledger";
-import { DONE, MINUTE, TOOLS, busy, commit, project, quiesce, reply, repo, sh, until, world, type Tuning } from "./world.ts";
+import { DONE, KEPT, MINUTE, TOOLS, WORK, busy, commit, project, quiesce, reply, repo, sh, shop, until, world, type Tuning } from "./world.ts";
 
 const ISOLATED = { isolation: "worktree" };
 const TURN_MS = 2_000;
@@ -105,6 +105,7 @@ describe("an agent given a worktree of its own", () => {
     await s.w.boot();
     await s.w.orchestrator.pump();
     await until(() => s.branches().length === 0, "the leftover worktree to be removed");
+    await s.w.orchestrator.settled();
     assert.deepEqual([sh(s.dir, "worktree", "list").split("\n").length, s.w.ledger.work.standingWorktrees()], [1, []]);
     await quiesce(s.w);
   });
@@ -241,5 +242,59 @@ describe("the worktree of an agent that has finished", () => {
     await s.w.orchestrator.decide({ id: 1, approve: true, confirm: "tropero/implementer-2" });
     assert.deepEqual([existsSync(dirty.cwd), s.w.orchestrator.inbox(), s.w.ledger.work.standingWorktrees()], [false, [], []]);
     await quiesce(s.w);
+  });
+
+  it("is not removed under an agent that was continued in it: the question to the user is withdrawn, and an approval typed for it deletes nothing", async () => {
+    const s = await bench();
+    const agent = await s.isolated("Log");
+    writeFileSync(path.join(agent.cwd, "notes.txt"), "what I found\n");
+    await s.w.report(agent, "I could not finish.", "not_done");
+    const ref = /ref="(result:implementer-1#\d+)"/.exec(await s.resultOf("implementer-1"))?.[1] as string;
+    await until(() => s.w.ledger.getSession(agent.id)?.closedAt !== null, "the agent to be closed");
+    await s.sweep();
+    assert.deepEqual(s.w.orchestrator.inbox().map((item) => item.next[0]), ["tropero approve 1 tropero/implementer-1"]);
+
+    // Chủ cho agent làm tiếp trong đúng thư mục đó, và agent viết thêm.
+    await s.w.ok(s.lead, "resume_agent", { ref, task: busy("OK", 3 * TURN_MS), acceptance: [DONE] });
+    writeFileSync(path.join(agent.cwd, "new-work.ts"), "export const fresh = 1;\n");
+    assert.deepEqual(s.w.orchestrator.inbox(), []);
+    await assert.rejects(s.w.orchestrator.decide({ id: 1, approve: true, confirm: "tropero/implementer-1" }), /Item 1 was already canceled\./);
+    assert.deepEqual([s.w.ledger.getSession(agent.id)?.closedAt, existsSync(path.join(agent.cwd, "new-work.ts"))], [null, true]);
+  });
+
+  it("of a Lead that carries work is judged by what the user declared and by where its commits went, also once that Lead's own branch is gone", async () => {
+    const s = await shop({ declare: { worktree: { rebuildable: ["node_modules/"] } } });
+    const lead = await s.give();
+    // Lead sửa khai báo trên nhánh của nó: danh sách "dựng lại được" của người không đọc ở đó.
+    commit(lead.cwd, ".tropero/project.json", JSON.stringify({ worktree: { rebuildable: ["node_modules/", "secrets/"] } }));
+    const agent = await s.w.delegate("implementer", "Retry", busy("OK", TURN_MS), ISOLATED, lead);
+    const made = commit(agent.cwd, "src/retry.ts", "export const retries = 3;\n");
+    mkdirSync(path.join(agent.cwd, "node_modules", "left-pad"), { recursive: true });
+    writeFileSync(path.join(agent.cwd, "node_modules", "left-pad", "index.js"), "");
+    await s.w.report(agent, "Done.");
+    await until(() => s.w.ledger.getSession(agent.id)?.closedAt !== null, "the agent to be closed", 3 * TURN_MS);
+    sh(lead.cwd, "merge", "-q", "--ff-only", "tropero/implementer-1");
+
+    // Việc kết thúc trước khi vòng quét kịp gỡ worktree của agent: nhánh của Lead đi trước, commit của nó nằm ở ref lưu.
+    await s.w.ok(s.manager, "end_work", { staff: "lead-2" });
+    await s.w.orchestrator.pump();
+    await s.w.orchestrator.settled();
+    assert.deepEqual([existsSync(agent.cwd), s.w.orchestrator.inbox(), s.branches()], [false, [], [KEPT]]);
+    assert.equal(sh(s.dir, "merge-base", "--is-ancestor", made, KEPT), "");
+    await quiesce(s.w);
+
+    // Còn thứ người không khai là dựng lại được thì vẫn hỏi, dù Lead đã tự thêm nó vào khai báo trên nhánh của mình.
+    const second = await s.give({ ...WORK, title: "Second piece" }, "lead-3");
+    commit(second.cwd, ".tropero/project.json", JSON.stringify({ worktree: { rebuildable: ["node_modules/", "secrets/"] } }));
+    commit(second.cwd, ".gitignore", "node_modules/\nsecrets/\n");
+    const other = await s.w.delegate("implementer", "Log", busy("OK", TURN_MS), ISOLATED, second);
+    mkdirSync(path.join(other.cwd, "secrets"));
+    writeFileSync(path.join(other.cwd, "secrets", "key.pem"), "k\n");
+    await s.w.report(other, "Done.");
+    await until(() => s.w.ledger.getSession(other.id)?.closedAt !== null, "the second agent to be closed", 3 * TURN_MS);
+    s.w.advance(2 * MINUTE);
+    await s.w.orchestrator.pump();
+    await s.w.orchestrator.settled();
+    assert.deepEqual([existsSync(other.cwd), s.w.orchestrator.inbox().map((item) => item.text.split("\n")[1])], [true, ["- ignored by Git, and not listed as rebuildable: secrets/"]]);
   });
 });

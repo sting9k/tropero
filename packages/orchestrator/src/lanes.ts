@@ -19,6 +19,8 @@ export function normalizeLane(entries: string[], operation: string): string[] {
         nextAction: 'Give files or directories relative to the working directory, for example ["src/auth", "test/auth"].',
       });
     if (/[*?]/.test(entry)) throw refuse("patterns are not supported, only files and directories");
+    // Làn được chép vào lời giao của cả cây và vào mục chờ người: nó không được mang thứ đọc như một dòng hay một thẻ của tropero.
+    if (/[\u0000-\u001f\u007f`<>]/.test(entry) || /\[tropero\]/i.test(entry)) throw refuse("it holds a line break, a control character, a backtick, < or >, or the mark of a tropero message, and no such path can be a lane");
     if (path.isAbsolute(entry)) throw refuse("it is an absolute path");
     const clean = path.posix.normalize(entry.replaceAll("\\", "/")).replace(/\/+$/, "");
     if (clean === ".." || clean.startsWith("../")) throw refuse("it points outside the working directory");

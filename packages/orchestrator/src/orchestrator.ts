@@ -1719,6 +1719,7 @@ export class Orchestrator implements ToolSurface {
       if (!this.ledger.reopenSession(target.id)) {
         throw new TroperoError({ category: "agent_busy", operation, message: `${handle} is already working again.`, nextAction: "Use steer_agent or interrupt_agent to change what it is doing." });
       }
+      if (place) this.work.reoccupied(place);
       const request = this.ledger.insertRequest({
         kind: "task",
         ownerId: caller.id,
@@ -2057,7 +2058,7 @@ export class Orchestrator implements ToolSurface {
     for (const ownerId of owners) await this.guarded(() => this.dispatch(ownerId));
     // Dọn sau cùng: tin gửi cho chủ đã đóng thất bại ngay trong bước giao ở trên.
     await this.guarded(() => this.cleanup());
-    if (full) await this.guarded(async () => this.housekeep());
+    if (full) await this.guarded(() => this.housekeep());
 
     const elapsed = Date.now() - started;
     this.counters.pumps++;
@@ -2143,7 +2144,7 @@ export class Orchestrator implements ToolSurface {
   }
 
   /** Giữ các bảng trong bộ nhớ và sổ cái ở kích thước của việc đang chạy, không phải của mọi việc đã từng chạy. */
-  private housekeep(): void {
+  private async housekeep(): Promise<void> {
     for (const id of this.hints.keys()) if (!this.ledger.openRequestOf(id)) this.hints.delete(id);
     for (const id of this.lastStatus.keys()) if (this.ledger.getSession(id)?.closedAt !== null) this.lastStatus.delete(id);
     // Hai bảng này chỉ có nghĩa với agent đang làm việc; bảng lặp còn dùng cho phiên gốc nên giữ tới khi phiên đóng.
@@ -2161,6 +2162,7 @@ export class Orchestrator implements ToolSurface {
       this.counters.expired += expired.tasks + expired.mail + expired.intents + expired.assignments;
       // Còn tồn đọng (lần đầu bật trên một sổ cái cũ): làm tiếp sau một phút, không chờ hết giờ.
       if (expired.more) this.lastPrunedAt = now - 59 * 60_000;
+      await this.work.pruneLogs(expireAfterMs);
     }
     this.ledger.maintain();
   }

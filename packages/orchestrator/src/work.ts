@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
+import { readdir, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { TroperoError, isTroperoError, type Clock, type RequestId, type SessionId, type ToolDefinition } from "@tropero/core";
 import { addWorktree, blockers, canonicalPath, currentBranch, inspectRemoval, removeWorktree, repoFacts, resolveCommit, withPrefix, type RemovalFindings } from "@tropero/git";
@@ -12,7 +13,7 @@ import { Contests } from "./contests.ts";
 import { GateLine } from "./gates.ts";
 import { Isolation } from "./isolation.ts";
 import { normalizeLane } from "./lanes.ts";
-import { assignmentBrief, plural, quoteAgentText, truncateMiddle, workStopMessage, type AssignmentView, type WorkReportView } from "./messages.ts";
+import { assignmentBrief, plural, quoteAgentText, quotePath, truncateMiddle, workStopMessage, type AssignmentView, type WorkReportView } from "./messages.ts";
 import { WorkReports } from "./reports.ts";
 import { INTEGRATE, Submissions } from "./submissions.ts";
 import { END_WORK, INTEGRATE_BRANCH, STOP_LEAD, SUBMIT_WORK, delegateWorkTool } from "./tools.ts";
@@ -117,6 +118,8 @@ export class Work {
   private readonly closing = new AbortController();
   /** Worktree đang được xét hoặc gỡ: lệnh của người, tool của Manager và vòng quét không cùng chạy Git trên một thư mục. */
   private readonly settling = new Map<number, Promise<Retirement>>();
+  /** Việc gỡ mà vòng quét đã mở và chưa xong, theo worktree. */
+  private readonly sweeping = new Map<number, Promise<void>>();
   private readonly gates: GateLine;
   private readonly submissions: Submissions;
   private readonly reports: WorkReports;
@@ -166,7 +169,7 @@ export class Work {
       dir: deps.options?.dir ?? null,
       root: (project) => this.root(project),
       freeName: (project, root, wanted) => this.freeName(project, root, wanted),
-      declared: (project, commit) => this.declared(project, commit),
+      declaredFor: (worktree) => this.declaredFor(worktree),
       discard: async (worktree) => void (await this.settle(worktree, null)),
     });
     this.contests = new Contests({
@@ -220,13 +223,13 @@ export class Work {
 
   /** Còn việc đang chạy ở nền: một phân công đang được chuẩn bị, một lần nộp đang được xét hay đưa vào nhánh đích, hoặc một nhóm ứng viên đang được xét. */
   get busy(): boolean {
-    return this.preparing.size > 0 || this.submissions.busy || this.contests.busy;
+    return this.preparing.size > 0 || this.sweeping.size > 0 || this.submissions.busy || this.contests.busy;
   }
 
   /** Chờ mọi việc đang chạy ở nền xong hoặc hỏng hẳn. */
   async settled(): Promise<void> {
     while (this.busy) {
-      await Promise.all(this.preparing.values());
+      await Promise.all([...this.preparing.values(), ...this.sweeping.values()]);
       await this.submissions.settled();
       await this.contests.settled();
     }
@@ -414,15 +417,48 @@ export class Work {
     await this.isolation.measure();
     for (const worktree of this.store.standingWorktrees()) {
       const retry = this.retries.get(worktree.id);
-      if (retry && now < retry.at) continue;
+      if ((retry && now < retry.at) || this.sweeping.has(worktree.id)) continue;
       const assignment = this.store.assignmentOfWorktree(worktree.id);
-      if (!assignment) await this.retireAgentWorktree(worktree);
-      else if ((assignment.state === "ending" || assignment.state === "failed") && !this.preparing.has(assignment.id)) await this.settle(worktree, null);
+      // Gỡ một thư mục lớn có thể mất hàng phút: việc đó chạy ở nền, để vòng xử lý không đứng chờ Git mà giữ tin của mọi phiên.
+      if (!assignment) this.inBackground(worktree.id, this.retireAgentWorktree(worktree));
+      else if ((assignment.state === "ending" || assignment.state === "failed") && !this.preparing.has(assignment.id)) this.inBackground(worktree.id, this.settle(worktree, null));
     }
     for (const id of this.retries.keys()) if (!["preparing", "ready"].includes(this.store.getWorktree(id)?.state ?? "")) this.retries.delete(id);
     this.submissions.advance();
     this.contests.advance(this.clock.now());
     await this.reports.watch();
+  }
+
+  /** Một việc gỡ do vòng quét mở, chạy ở nền; `settled` chờ nó, và vòng quét không mở việc thứ hai trên cùng worktree. */
+  private inBackground(id: number, run: Promise<unknown>): void {
+    const tracked = run
+      .catch((error: unknown) => {
+        this.retries.set(id, { at: this.clock.now() + RETRY_MS, why: messageOf(error) });
+        if (!this.closing.signal.aborted) this.deps.onError(error);
+      })
+      .then(() => undefined)
+      .finally(() => this.sweeping.delete(id));
+    this.sweeping.set(id, tracked);
+  }
+
+  /**
+   * Log của lệnh dựng và của cổng sống lâu bằng phần thân của việc chúng xét (D64): file cũ hơn thế bị xoá, để thư mục log có
+   * trần. Trả số file đã xoá.
+   */
+  async pruneLogs(olderThanMs: number): Promise<number> {
+    const dir = this.deps.options?.dir;
+    if (!dir) return 0;
+    const files = await readdir(path.join(dir, "logs"), { recursive: true, withFileTypes: true }).catch(() => []);
+    let removed = 0;
+    for (const entry of files) {
+      if (!entry.isFile() || !entry.name.endsWith(".log")) continue;
+      const file = path.join(entry.parentPath, entry.name);
+      // File vừa bị thứ khác xoá thì không còn gì để làm.
+      const written = await stat(file).then((found) => found.mtimeMs, () => null);
+      if (written === null || this.clock.now() - written <= olderThanMs) continue;
+      await unlink(file).then(() => (removed += 1), () => undefined);
+    }
+    return removed;
   }
 
   /**
@@ -598,10 +634,7 @@ export class Work {
     };
     // Điều thứ nhất của phép chứng minh: không phiên nào còn mở trong thư mục.
     const busy = () => {
-      const sessions = this.ledger
-        .listOpenSessions()
-        .filter((session) => session.cwd === worktree.path || session.cwd.startsWith(`${worktree.path}${path.sep}`))
-        .map((session) => session.handle ?? session.id);
+      const sessions = this.occupants(worktree);
       return sessions.length === 0 ? null : later({ state: "busy", sessions }, `sessions are still open in it: ${sessions.join(", ")}`);
     };
     const occupied = busy();
@@ -618,31 +651,89 @@ export class Work {
         if (waiting) this.store.decideApproval(waiting.id, "canceled", "tropero", "nothing was left to lose");
         return await this.remove(worktree, findings, false);
       }
-      const approval = this.store.askApproval({ kind: REMOVE_WORKTREE, project: worktree.project, subject: subjectOf(worktree), askedBy: askedBy ?? waiting?.askedBy ?? null, body: this.describeLoss(worktree, findings, losing), confirm: worktree.branch });
+      const body = this.describeLoss(worktree, findings, losing);
+      // Người đã duyệt đúng danh sách này rồi tropero chết trước khi gỡ: quyết định đó còn hiệu lực, không hỏi lại.
+      const last = waiting ?? this.store.latestApprovalFor(REMOVE_WORKTREE, subjectOf(worktree));
+      if (last?.state === "approved" && last.body === body) return await this.remove(worktree, findings, true);
+      const approval = this.ask(worktree, body, askedBy ?? waiting?.askedBy ?? null);
       this.retries.set(worktree.id, { at: this.clock.now() + RECHECK_MS, why: "waiting for the user" });
-      if (approval.toldAt === null) {
-        this.store.noteApprovalTold(approval.id);
-        this.deps.onNeedsHuman(this.item(approval));
-      }
       return { state: "approval", approval: approval.id, losing };
     } catch (error) {
       return later({ state: "failed", reason: messageOf(error) }, messageOf(error));
     }
   }
 
+  /** Các phiên còn mở trong thư mục của một worktree. */
+  private occupants(worktree: WorktreeRow): string[] {
+    return this.ledger
+      .listOpenSessions()
+      .filter((session) => session.cwd === worktree.path || session.cwd.startsWith(`${worktree.path}${path.sep}`))
+      .map((session) => session.handle ?? session.id);
+  }
+
+  /**
+   * Hỏi người về việc gỡ một worktree. Một mục nói về đúng một danh sách: thứ sẽ mất đã đổi thì mục cũ bị rút và một mục mới,
+   * mang số mới, được đặt và báo, nên lệnh duyệt gõ theo danh sách cũ không còn trúng gì.
+   */
+  private ask(worktree: WorktreeRow, body: string, askedBy: SessionId | null): ApprovalRow {
+    const approval = this.ledger.transaction(() => {
+      const waiting = this.store.openApprovalFor(REMOVE_WORKTREE, subjectOf(worktree));
+      if (waiting && waiting.body !== body) this.store.decideApproval(waiting.id, "canceled", "tropero", "what would be lost has changed");
+      return this.store.askApproval({ kind: REMOVE_WORKTREE, project: worktree.project, subject: subjectOf(worktree), askedBy, body, confirm: worktree.branch });
+    });
+    if (approval.toldAt === null) {
+      this.store.noteApprovalTold(approval.id);
+      this.deps.onNeedsHuman(this.item(approval));
+    }
+    return approval;
+  }
+
+  /** Agent của một worktree vừa được cho làm tiếp: thư mục lại có người ở, nên không còn gì để hỏi người. Chạy trong giao dịch mở lại phiên. */
+  reoccupied(worktree: WorktreeRow): void {
+    const waiting = this.store.openApprovalFor(REMOVE_WORKTREE, subjectOf(worktree));
+    if (waiting) this.store.decideApproval(waiting.id, "canceled", "tropero", "its agent was continued in it");
+    this.retries.delete(worktree.id);
+  }
+
+  /**
+   * Hai chỗ mà việc gỡ một worktree dựa vào (D72, D74). `declaredAt`: commit để đọc khai báo của người, là đầu nhánh đích của
+   * người. Worktree của một agent mọc từ nhánh của chủ nó, và nhánh đó có thể lại là nhánh của một worktree khác, do model viết:
+   * đi ngược tới nhánh không phải của tropero. `mergedInto`: nơi gần nhất còn đó mà việc trên nhánh phải đã nằm trong; nhánh của
+   * chủ đã bị gỡ thì là ref lưu của nó, không có thì là nơi chính nhánh đó đổ về.
+   */
+  private async grounds(worktree: WorktreeRow): Promise<{ declaredAt: string | null; mergedInto: string | null }> {
+    let mergedInto: string | null = null;
+    for (let at = worktree; ; ) {
+      // Chủ không đứng trên nhánh nào: commit riêng của worktree là thứ nằm sau commit nó mọc ra.
+      if (at.target === null) return { declaredAt: at.base, mergedInto: mergedInto ?? at.base };
+      const tip = await resolveCommit(at.project, at.target);
+      const above = this.store.worktreeOnBranch(at.project, shortRef(at.target));
+      mergedInto ??= tip ?? (above?.keptRef ? await resolveCommit(at.project, above.keptRef) : null);
+      if (!above) return { declaredAt: tip, mergedInto };
+      at = above;
+    }
+  }
+
+  /** Khai báo của người cho một worktree, đọc ở đầu nhánh đích của người; `null`: nhánh đó không còn. */
+  async declaredFor(worktree: WorktreeRow): Promise<Declared | null> {
+    const { declaredAt } = await this.grounds(worktree);
+    return declaredAt === null ? null : this.declared(worktree.project, declaredAt);
+  }
+
   private async inspect(worktree: WorktreeRow): Promise<RemovalFindings> {
-    // Danh sách "dựng lại được" đọc ở nhánh đích lúc này, như mọi thứ người khai (D74).
-    // Worktree của agent mà chủ không đứng trên nhánh nào: commit riêng của nó là thứ nằm sau commit nó mọc ra.
-    const tip = worktree.target === null ? worktree.base : await resolveCommit(worktree.project, worktree.target);
-    const declared = tip === null ? null : await this.declared(worktree.project, tip);
-    return inspectRemoval(worktree.project, { path: worktree.path, branch: worktree.branch, target: tip, rebuildable: declared?.ok ? declared.declaration.worktree.rebuildable : [] });
+    // Danh sách "dựng lại được" đọc ở nhánh đích của người lúc này, như mọi thứ người khai (D74).
+    const { declaredAt, mergedInto } = await this.grounds(worktree);
+    const declared = declaredAt === null ? null : await this.declared(worktree.project, declaredAt);
+    return inspectRemoval(worktree.project, { path: worktree.path, branch: worktree.branch, target: mergedInto, rebuildable: declared?.ok ? declared.declaration.worktree.rebuildable : [] });
   }
 
   /** Gỡ thư mục và nhánh; commit chưa nằm trong nhánh đích được giữ dưới một ref trước đã. `force`: người đã duyệt việc bỏ file. */
   private async remove(worktree: WorktreeRow, findings: RemovalFindings, force: boolean): Promise<Retirement> {
-    const keptRef = findings.head !== null && findings.unmerged ? `refs/tropero/kept/${worktree.name}` : null;
+    const keep = `refs/tropero/kept/${worktree.name}`;
     // HEAD lạc khỏi nhánh của worktree: thứ được giữ là commit đang mở, còn nhánh thì để nguyên vì đầu của nó chưa được xét.
-    await removeWorktree(worktree.project, { path: worktree.path, branch: worktree.branch, head: findings.head, keepRef: keptRef, deleteBranch: findings.strayHead === null, force });
+    const kept = await removeWorktree(worktree.project, { path: worktree.path, branch: worktree.branch, head: findings.head, keepRef: findings.head !== null && findings.unmerged ? keep : null, deleteBranch: findings.strayHead === null, force });
+    // Nhánh đã mất: một lần gỡ trước đã đi tới đó rồi chết trước khi ghi sổ cái. Ref lưu nó để lại, nếu có, vẫn là nơi commit nằm.
+    const keptRef = kept ?? (findings.head === null && (await resolveCommit(worktree.project, keep)) !== null ? keep : null);
     this.ledger.transaction(() => {
       this.store.retireWorktree(worktree.id, "removed", { keptRef });
       const assignment = this.store.assignmentOfWorktree(worktree.id);
@@ -656,7 +747,7 @@ export class Work {
   private describeLoss(worktree: WorktreeRow, findings: RemovalFindings, losing: string[]): string {
     const assignment = this.store.assignmentOfWorktree(worktree.id);
     const whose = assignment ? `tropero ended the work of ${assignment.handle} ("${assignment.title}")` : `The agent ${worktree.name} has finished, and tropero`;
-    const shown = losing.slice(0, LOSING_LINES).map((line) => `- ${line}`);
+    const shown = losing.slice(0, LOSING_LINES).map((line) => `- ${quotePath(line)}`);
     if (losing.length > shown.length) shown.push(`- … and ${losing.length - shown.length} more`);
     const commits =
       findings.head !== null && findings.unmerged
@@ -721,7 +812,7 @@ export class Work {
     }
     const subject = this.worktreeOf(found);
     // Vòng quét đang xét đúng worktree này: chờ nó xong, vì nó có thể vừa gỡ được mà không cần ai duyệt.
-    if (subject) await this.settling.get(subject.id)?.catch(() => undefined);
+    while (subject && this.settling.has(subject.id)) await this.settling.get(subject.id)?.catch(() => undefined);
     const approval = this.store.getApproval(input.id) as ApprovalRow;
     const settled = () => refuse("invalid_request", `Item ${input.id} was already ${this.store.getApproval(input.id)?.state ?? "decided"}.`, 'Run "tropero inbox" to see what is still waiting.');
     if (approval.state !== "open") throw settled();
@@ -731,8 +822,8 @@ export class Work {
       throw refuse("invalid_request", `Approving item ${input.id} deletes files that exist nowhere else. Repeat the branch name to confirm.`, `tropero approve ${input.id} ${approval.confirm}`);
     }
     const what = `the worktree at ${worktree.path}`;
-    if (!this.store.decideApproval(approval.id, input.approve ? "approved" : "denied", "user")) throw settled();
     if (!input.approve) {
+      if (!this.store.decideApproval(approval.id, "denied", "user")) throw settled();
       this.ledger.transaction(() => {
         this.store.retireWorktree(worktree.id, "kept", { note: "the user chose to keep it" });
         const assignment = this.store.assignmentOfWorktree(worktree.id);
@@ -741,13 +832,53 @@ export class Work {
       this.retries.delete(worktree.id);
       return { kind: "remove_worktree", id: approval.id, approved: false, what, outcome: { state: "kept" } };
     }
+    return { kind: "remove_worktree", id: approval.id, approved: true, what, outcome: await this.alone(worktree.id, () => this.removeApproved(approval, worktree, what)) };
+  }
+
+  /**
+   * Gỡ một worktree mà người vừa duyệt. Mọi thứ được xét lại ngay trước khi gỡ: thư mục lại có phiên mở thì mục bị rút; thứ sẽ
+   * mất khác với thứ mục đã liệt kê thì mục bị thay bằng một mục mới và không gì bị xoá.
+   */
+  private async removeApproved(approval: ApprovalRow, worktree: WorktreeRow, what: string): Promise<Retirement> {
+    const operation = "orchestrator.decide";
+    const refuse = (message: string, nextAction: string) => new TroperoError({ category: "invalid_request", operation, message, nextAction });
+    const failed = (error: unknown, nextAction: string) => new TroperoError({ category: "internal_failure", operation, message: `Git could not remove ${what}: ${messageOf(error)}`, nextAction, cause: error });
+    const withdrawn = () => {
+      const sessions = this.occupants(worktree);
+      if (sessions.length === 0) return null;
+      this.reoccupied(worktree);
+      return refuse(
+        `Item ${approval.id} is withdrawn: ${sessions.join(", ")} ${sessions.length === 1 ? "is" : "are"} working in that worktree again. Nothing was deleted.`,
+        "tropero asks again if the worktree still holds files that exist nowhere else when that work has ended.",
+      );
+    };
+    const occupied = withdrawn();
+    if (occupied) throw occupied;
+    let findings: RemovalFindings;
     try {
-      // Xét lại ngay trước khi gỡ: thứ được giữ dưới ref là đầu nhánh lúc này, không phải lúc mục được tạo.
-      return { kind: "remove_worktree", id: approval.id, approved: true, what, outcome: await this.alone(worktree.id, async () => this.remove(worktree, await this.inspect(worktree), true)) };
+      findings = await this.inspect(worktree);
     } catch (error) {
+      throw failed(error, `Nothing was deleted, and item ${approval.id} is still waiting.`);
+    }
+    const reoccupied = withdrawn();
+    if (reoccupied) throw reoccupied;
+    const losing = blockers(findings);
+    if (losing.length > 0) {
+      const body = this.describeLoss(worktree, findings, losing);
+      if (body !== approval.body) {
+        const now = this.ask(worktree, body, approval.askedBy);
+        throw refuse(`What removing ${what} would delete has changed since item ${approval.id} was written, so that item is withdrawn. Nothing was deleted.`, `Item ${now.id} of "tropero inbox" lists what is there now.`);
+      }
+    }
+    if (!this.store.decideApproval(approval.id, "approved", "user")) throw refuse(`Item ${approval.id} was already ${this.store.getApproval(approval.id)?.state ?? "decided"}.`, 'Run "tropero inbox" to see what is still waiting.');
+    try {
+      return await this.remove(worktree, findings, true);
+    } catch (error) {
+      // Thư mục đã đi mà Git hỏng ở bước sau (xoá nhánh): quyết định của người đã có hiệu lực, vòng quét làm nốt phần còn lại.
+      if (!existsSync(worktree.path)) throw failed(error, "The directory and the files in it were deleted. tropero finishes the rest on its own; nothing more is needed from you.");
       // Quyết định chưa có hiệu lực nào: mục trở lại hàng chờ, kèm lý do.
       this.store.reopenApproval(approval.id, messageOf(error));
-      throw new TroperoError({ category: "internal_failure", operation, message: `Git could not remove ${what}: ${messageOf(error)}`, nextAction: `Nothing was deleted, and item ${approval.id} is waiting again.`, cause: error });
+      throw failed(error, `Nothing was deleted, and item ${approval.id} is waiting again.`);
     }
   }
 
@@ -809,7 +940,7 @@ export class Work {
         path: worktree.path,
         ageMs: now - assignment.createdAt,
         submission: latest ? { head: latest.head, state: latest.state, reason: latest.reason } : null,
-        standing: this.submissions.standing(assignment, false),
+        standing: `${this.submissions.standing(assignment, false)}${assignment.state === "ending" && this.retries.has(worktree.id) ? `; its worktree is still there: ${quotePath(truncateMiddle(this.retries.get(worktree.id)?.why ?? "", 200))}` : ""}`,
       });
       if (latest && (latest.state === "queued" || latest.state === "checking")) entry.queued.push({ id: latest.id, lead: assignment.handle });
     }

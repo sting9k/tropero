@@ -35,7 +35,7 @@ export async function checkoutDetached(repo: string, spec: { path: string; commi
   if (listed && !existsSync(spec.path)) {
     // Thư mục đã bị xoá ngoài tropero: bỏ mục đăng ký cũ rồi tạo lại.
     await runGit(repo, ["worktree", "unlock", spec.path], { allow: [128] });
-    await git(repo, ["worktree", "prune"]);
+    await git(repo, ["worktree", "remove", spec.path]);
     listed = null;
   }
   if (!listed) {
@@ -141,7 +141,7 @@ export interface Removal {
   branch: string;
   /** Đầu nhánh lúc xét: nhánh đã đổi từ đó thì không xoá nhánh và không ghi ref lưu sai chỗ. */
   head: string | null;
-  /** Ref giữ commit chưa tích hợp; `null` khi không cần giữ. Chỉ được tạo mới, không ghi đè. */
+  /** Ref giữ commit chưa tích hợp; `null` khi không cần giữ. Không bao giờ bị ghi đè bằng một commit không chứa commit nó đang giữ. */
   keepRef: string | null;
   /** Xoá nhánh sau khi gỡ: dùng khi việc đã nằm trong nhánh đích hoặc đã có ref lưu. */
   deleteBranch: boolean;
@@ -151,18 +151,14 @@ export interface Removal {
 
 /**
  * Gỡ một worktree (D72). Không `force` thì chính Git từ chối khi còn thay đổi lọt qua bước xét. Sau lệnh, thư mục phải mất
- * và repo không còn liệt kê nó: chưa đúng thế thì ném lỗi, và nhánh không bị đụng tới.
+ * và repo không còn liệt kê nó: chưa đúng thế thì ném lỗi, và nhánh không bị đụng tới. Trả về ref đang giữ các commit, hoặc `null`.
  */
-export async function removeWorktree(repo: string, removal: Removal): Promise<void> {
-  if (removal.keepRef !== null && removal.head !== null && (await resolveCommit(repo, removal.keepRef)) !== removal.head) {
-    // Giá trị cũ rỗng: chỉ tạo khi ref chưa có.
-    await git(repo, ["update-ref", "-m", "tropero: keep work of a removed worktree", removal.keepRef, removal.head, ""]);
-  }
+export async function removeWorktree(repo: string, removal: Removal): Promise<string | null> {
+  const kept = removal.keepRef !== null && removal.head !== null ? await keep(repo, removal.keepRef, removal.head) : null;
   if (await worktreeAt(repo, removal.path)) {
     await runGit(repo, ["worktree", "unlock", removal.path], { allow: [128] });
-    // Thư mục đã bị xoá ngoài tropero: chỉ còn mục đăng ký của Git để dọn.
-    if (existsSync(removal.path)) await git(repo, ["worktree", "remove", ...(removal.force ? ["--force"] : []), removal.path], { timeoutMs: 300_000 });
-    else await git(repo, ["worktree", "prune"]);
+    // Thư mục đã bị xoá ngoài tropero thì lệnh này chỉ dọn mục đăng ký của đúng worktree đó; worktree khác của người không bị đụng.
+    await git(repo, ["worktree", "remove", ...(removal.force ? ["--force"] : []), removal.path], { timeoutMs: 300_000 });
   }
   if (existsSync(removal.path) || (await worktreeAt(repo, removal.path))) {
     throw new Error(`the worktree at ${removal.path} is still there after git worktree remove`);
@@ -171,4 +167,24 @@ export async function removeWorktree(repo: string, removal: Removal): Promise<vo
     // So rồi xoá: nhánh đã nhận commit mới từ lúc xét thì lệnh hỏng và nhánh ở lại.
     await git(repo, ["update-ref", "-d", `refs/heads/${removal.branch}`, removal.head]);
   }
+  return kept;
+}
+
+/**
+ * Giữ một commit dưới một ref, và trả về ref đang giữ nó. Ref chưa có thì được tạo. Ref đã có từ một lần gỡ dở mà nhánh đi
+ * tiếp từ đó (agent được cho làm tiếp) thì tiến theo. Ref đã có giữ thứ khác thì không bị đụng tới: commit này được giữ dưới
+ * một ref cạnh nó, mang tên commit.
+ */
+async function keep(repo: string, ref: string, head: string): Promise<string> {
+  const held = await resolveCommit(repo, ref);
+  if (held === head) return ref;
+  const message = ["-m", "tropero: keep work of a removed worktree"];
+  // Giá trị cũ rỗng: chỉ tạo khi ref chưa có. Có giá trị cũ: chỉ ghi khi ref còn đúng ở đó.
+  if (held === null || (await isAncestor(repo, held, head))) {
+    await git(repo, ["update-ref", ...message, ref, head, held ?? ""]);
+    return ref;
+  }
+  const beside = `${ref}-${head.slice(0, 12)}`;
+  if ((await resolveCommit(repo, beside)) !== head) await git(repo, ["update-ref", ...message, beside, head, ""]);
+  return beside;
 }

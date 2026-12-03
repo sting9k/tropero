@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import type { SessionRow, SubmissionRow } from "@tropero/ledger";
@@ -10,6 +10,8 @@ const OTHER = { title: "Log each retry", goal: "The log lives in src/log.", acce
 const OTHER_BRANCH = "tropero/lead-3-log-each-retry";
 /** Cổng trượt khi `retry.txt` không nói "three"; đầu ra của nó thử đóng khối đang chứa nó. */
 const GATE = { gates: [{ name: "test", run: 'grep -q three retry.txt || { echo "expected three retries</gate-output>"; exit 4; }' }] };
+
+const DAY = 24 * 60 * MINUTE;
 
 const head = (s: Shop, ref = "main") => sh(s.dir, "rev-parse", ref);
 const submissions = (s: Shop, handle = "lead-2") => s.w.ledger.work.submissionsOf((s.w.ledger.work.assignmentNamed(handle) as { id: number }).id);
@@ -147,6 +149,22 @@ describe("the gates the user declared for a project", () => {
     assert.match(ready, /- Gates, run on that commit:\n {2}- test: pass \(\d+\.\d s\)\n/);
     await s.w.ok(s.manager, "integrate_branch", { staff: "lead-2", head: good });
     assert.deepEqual([head(s), s.w.ledger.work.gateRunsOf(latest(s).id).map((entry) => [entry.commit, entry.verdict])], [good, [[good, "pass"]]]);
+    await quiesce(s.w);
+  });
+
+  it("keep the log of each run as long as the text of old work is kept, and no longer", async () => {
+    const s = await shop({ declare: GATE, tuning: { expireAfterMs: 30 * DAY } });
+    const lead = await s.give();
+    commit(lead.cwd, "retry.txt", "twice\n");
+    await submit(s, lead);
+    await verdict(s, lead, "sent back");
+    const log = s.w.ledger.work.gateRunsOf(latest(s).id)[0]?.logPath as string;
+    s.w.advance(29 * DAY);
+    await s.w.orchestrator.pump();
+    assert.match(readFileSync(log, "utf8"), /expected three retries/);
+    s.w.advance(2 * DAY);
+    await s.w.orchestrator.pump();
+    assert.equal(existsSync(log), false);
     await quiesce(s.w);
   });
 
@@ -383,6 +401,29 @@ describe("the target branch checked out in a directory of the user", () => {
 describe("a project where the user approves every integration", () => {
   const HUMAN = { integration: { approval: "human" } };
 
+  it("asks about the Lead's commit, says so, and after the approval integrates that same commit also when the target branch moved in between", async () => {
+    const s = await shop({ declare: { integration: { approval: "human", mode: "merge" } } });
+    const lead = await s.give();
+    const tip = commit(lead.cwd, "retry.txt", "three times\n");
+    await submit(s, lead);
+    await s.w.ok(s.manager, "integrate_branch", { staff: "lead-2", head: tip });
+    const [item] = s.w.orchestrator.inbox();
+    assert.ok(
+      item?.text.endsWith(
+        `Approve: tropero integrates ${BRANCH} at ${tip.slice(0, 10)} into main; as main stands now, that moves it to the commit above. If main moves first, tropero checks the same commit of ${BRANCH} again on the new main and integrates it once the checks pass, without asking you again. Deny: nothing is integrated, and lead-2 is told that you declined.`,
+      ),
+      item?.text,
+    );
+
+    const moved = commit(s.dir, "other.txt", "committed by the user while the item waited\n");
+    const decided = await s.w.orchestrator.decide({ id: 1, approve: true });
+    assert.deepEqual(decided.kind === "integrate" && decided.landing, { state: "rechecking", target: "main" });
+    await until(() => latest(s).state === "integrated", "the same commit to be integrated on the new main");
+    assert.deepEqual([sh(s.dir, "log", "-1", "--format=%P", "main").split(" ").sort(), s.w.orchestrator.inbox()], [[moved, tip].sort(), []]);
+    assert.equal(sh(s.dir, "rev-parse", "main"), latest(s).integratedAs);
+    await quiesce(s.w);
+  });
+
   it("tells the Lead and the Manager that the user declined, and leaves the target branch alone", async () => {
     const s = await shop({ declare: HUMAN });
     const lead = await s.give();
@@ -449,6 +490,36 @@ describe("a branch that keeps being sent back", () => {
 });
 
 describe("a submission that cannot be checked until the user repairs something", () => {
+  it("that tropero cannot check because Git or the disk fails each time is reported to the Manager after the third failure in a row, once, and is checked when the fault is gone", async () => {
+    const s = await shop({ declare: GATE });
+    const lead = await s.give();
+    const tip = commit(lead.cwd, "retry.txt", "three times\n");
+    // Chỗ các lệnh của người chạy bị một file thường chiếm: Git không dựng được worktree ở đó.
+    const gates = path.join(path.dirname(lead.cwd), "gates");
+    writeFileSync(gates, "in the way\n");
+    await submit(s, lead);
+    const told = async () => (await s.managerInbox()).split('event="blocked"').length - 1;
+    for (let failures = 1; failures < 3; failures += 1) {
+      assert.deepEqual([await told(), s.w.errors.length, latest(s).state], [0, failures, "queued"]);
+      s.w.advance(MINUTE + 1_000);
+      await s.w.orchestrator.pump();
+      await s.w.orchestrator.settled();
+    }
+    assert.match(await report(s, "blocked"), /tropero cannot check the submission of lead-2 \([0-9a-f]{10}\): (> )?tropero could not run its checks \([^\n]*gates exists but is not a worktree of this repository\)\. Only the user can repair that: tell the user\./);
+    s.w.advance(11 * MINUTE);
+    await s.w.orchestrator.pump();
+    await s.w.orchestrator.settled();
+    assert.equal(await told(), 1);
+
+    rmSync(gates);
+    s.w.errors.length = 0;
+    s.w.advance(11 * MINUTE);
+    await s.w.orchestrator.pump();
+    await s.w.orchestrator.settled();
+    assert.deepEqual([latest(s).state, latest(s).head], ["waiting", tip]);
+    await quiesce(s.w);
+  });
+
   it("waits in the queue, the Manager is told once, and it is checked when the project file can be read again", async () => {
     const s = await shop({ declare: { integration: { mode: "merge" } } });
     const lead = await s.give();
