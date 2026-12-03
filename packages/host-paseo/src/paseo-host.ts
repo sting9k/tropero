@@ -1,3 +1,4 @@
+import path from "node:path";
 import { createPaseoClient, type PaseoAgent, type PaseoAgentHandle, type PaseoClient } from "@getpaseo/client";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -340,10 +341,14 @@ export class PaseoHost implements HostAdapter {
       ...(spec.prompt !== undefined ? { prompt: spec.prompt } : {}),
     };
     // Đo trên 0.18.2: agent có cha được Paseo đặt vào thư mục và workspace của cha, `cwd` xin kèm bị bỏ qua không báo gì.
-    // Mở workspace của đúng thư mục rồi tạo agent trong đó thì nó chạy ở đó và vẫn giữ cha; thư mục trùng của cha thì đó là workspace của cha.
+    // Phiên con ở thư mục khác thì mở một workspace của thư mục đó rồi tạo agent trong đó: nó chạy ở đó và vẫn giữ cha.
+    // Không dùng cách này cho phiên con cùng thư mục: mỗi phiên gốc có workspace riêng, và `workspaces.open` trả về workspace
+    // đầu tiên của thư mục, chưa chắc là của cha; phiên con lạc workspace thì không bị dừng theo cha.
+    const parent = spec.parentId ? await this.getSession(spec.parentId) : null;
+    const apart = parent !== null && path.resolve(parent.cwd) !== path.resolve(spec.cwd);
     const agent = await this.guard(
       operation,
-      async () => (spec.parentId ? (await client.workspaces.open(spec.cwd)).agents.create(shared) : client.agents.create({ ...shared, cwd: spec.cwd })),
+      async () => (apart ? (await client.workspaces.open(spec.cwd)).agents.create(shared) : client.agents.create({ ...shared, cwd: spec.cwd })),
       undefined,
       this.createTimeoutMs,
     );

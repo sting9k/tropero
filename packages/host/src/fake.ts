@@ -153,7 +153,7 @@ export class FakeHost implements HostAdapter {
       cwd: spec.cwd,
       status: "idle",
       parentId: spec.parentId ?? null,
-      // Như Paseo: một workspace cho mỗi thư mục, nên phiên con ở thư mục của cha thì chung workspace với cha.
+      // Như Paseo: mỗi phiên gốc một workspace; phiên con ở thư mục của cha thì chung workspace với cha.
       workspaceId: parent && parent.session.cwd === spec.cwd ? parent.session.workspaceId : `ws_auto_${this.counter}`,
       title: spec.title ?? null,
       labels: { ...(spec.labels ?? {}) },
