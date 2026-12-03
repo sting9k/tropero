@@ -714,6 +714,20 @@ describe("work a Manager gave, when the user halts sessions", () => {
     await quiesce(s.w);
   });
 
+  it("does not open the Lead of a Manager that was closed, when the user halts every session while that Lead is being created", async () => {
+    const s = await shop();
+    const creating = hold(s.w, "createSession");
+    await s.w.ok(s.manager, "delegate_work", WORK);
+    await until(creating.reached, "the Lead to be on its way to the agent host");
+    await s.w.orchestrator.closeSeat({ session: "manager-1" });
+    await s.w.orchestrator.haltSeats({ all: true });
+    creating.release();
+    await until(() => s.stateOf("lead-2") === "failed", "the work to be recorded as never started");
+    await quiesce(s.w);
+    assert.equal(s.w.ledger.findSessionByHandle("lead-2"), null);
+    assert.deepEqual(await live(s.w), ["lead-1"]);
+  });
+
   it("does not move the target branch for a decision that was being carried out when the Lead was halted: the decision stands, and the branch moves once the Lead runs again", async () => {
     const s = await shop();
     const lead = await s.give();

@@ -123,7 +123,7 @@ export class Views {
     for (const item of this.ledger.openLadder()) if (item.kind === "alert") alerts.set(item.sessionId, [...(alerts.get(item.sessionId) ?? []), item.subject ?? "alert"]);
 
     return roots.map((root) => {
-      const shown = this.ledger.sessionsOfTree(root.id).filter((session) => session.id !== root.id && (session.closedAt === null || options.closed));
+      const shown = (options.closed ? this.ledger.sessionsOfTree(root.id) : this.ledger.openSessionsOfTree(root.id)).filter((session) => session.id !== root.id);
       const ids = new Set<SessionId>([root.id, ...shown.map((session) => session.id)]);
       const children = new Map<SessionId, SessionRow[]>();
       for (const session of shown) {

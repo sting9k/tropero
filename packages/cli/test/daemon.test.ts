@@ -1276,6 +1276,8 @@ describe("a tropero command and a daemon of another version", () => {
       writeFileSync(file, JSON.stringify({ ...info, version: "0.9.0" }));
       const restart = 'After an upgrade, stop the daemon (Ctrl-C where "tropero serve" runs) and start it again with this tropero; sessions and their work are kept. If two tropero are installed, use the one that started the daemon.';
       assert.deepEqual(await s.cli("status"), { code: 1, out: "", err: `error: The running daemon is tropero 0.9.0, and this command is tropero ${version}.\n${restart}` });
+      // Lệnh in được danh sách khi daemon không chạy cũng không nuốt lời từ chối này.
+      assert.deepEqual(await s.cli("trigger", "list"), { code: 1, out: "", err: `error: The running daemon is tropero 0.9.0, and this command is tropero ${version}.\n${restart}` });
       // Một daemon dựng trước khi có số bản.
       writeFileSync(file, JSON.stringify({ ...info, version: undefined }));
       assert.deepEqual(await s.cli("lead", "--provider", "fake/model", "Fix the login."), { code: 1, out: "", err: `error: The running daemon is an earlier tropero, and this command is tropero ${version}.\n${restart}` });
@@ -1283,6 +1285,11 @@ describe("a tropero command and a daemon of another version", () => {
 
       writeFileSync(file, JSON.stringify(info));
       assert.equal((await s.cli("status")).code, 0);
+
+      // File của một daemon đã chết, mà số tiến trình nay thuộc về một tiến trình khác đang sống: không ai nghe ở cổng đó.
+      writeFileSync(file, JSON.stringify({ ...info, pid: process.pid, port: 1 }));
+      assert.deepEqual(await s.cli("budget", "--environment"), { code: 1, out: "", err: 'error: The tropero daemon is not running.\nStart it with "tropero serve".' });
+      writeFileSync(file, JSON.stringify(info));
     } finally {
       await s.cleanup();
     }

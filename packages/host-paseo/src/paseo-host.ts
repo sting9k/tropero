@@ -201,6 +201,14 @@ export class PaseoHost implements HostAdapter {
     this.options = options;
     this.callTimeoutMs = options.callTimeoutMs ?? 60_000;
     this.createTimeoutMs = options.createTimeoutMs ?? 180_000;
+    if (!URL.canParse(options.url) || !/^wss?:$/.test(new URL(options.url).protocol)) {
+      throw new TroperoError({
+        category: "invalid_request",
+        operation: "host.connect",
+        message: `The address of the Paseo daemon, "${options.url}", is not a ws:// or wss:// URL.`,
+        nextAction: 'Give it in full, for example: tropero config set paseoUrl ws://127.0.0.1:6767/ws.',
+      });
+    }
     const url = new URL(options.url);
     this.httpOrigin = `${url.protocol === "wss:" ? "https:" : "http:"}//${url.host}`;
   }
@@ -634,8 +642,17 @@ export class PaseoHost implements HostAdapter {
       });
       const body = (await response.json()) as { version?: unknown };
       this.version = typeof body.version === "string" ? body.version : null;
-    } catch {
+    } catch (error) {
       this.version = null;
+      // Không ai nghe ở địa chỉ đó: lần nối WebSocket cũng sẽ bị từ chối, và SDK sẽ thử lại tới hết giờ. Nói ngay.
+      if (((error as { cause?: { code?: unknown } }).cause?.code ?? null) === "ECONNREFUSED") {
+        throw new TroperoError({
+          category: "host_unavailable",
+          operation: "host.connect",
+          message: `Could not connect to the Paseo daemon at ${this.options.url}: nothing listens there.`,
+          nextAction: 'Start the Paseo daemon, or give its address with "tropero config set paseoUrl <ws://host:port/ws>".',
+        });
+      }
     }
     if (this.version && compareVersions(this.version, MINIMUM_PASEO_VERSION) < 0) {
       throw new TroperoError({
@@ -665,11 +682,27 @@ export class PaseoHost implements HostAdapter {
     }
   }
 
-  /** Nghe timeline của agent để phát `turn_ended`. Gọi lại nhiều lần là vô hại. */
+  /**
+   * Nghe timeline của agent để phát `turn_ended`. Gọi lại nhiều lần là vô hại. Mất kết nối thì SDK tự đăng ký lại (đo trên 0.18.2);
+   * đăng ký hỏng vì lý do khác thì SDK nhả nó và báo `agent.timeline.error`: phiên được quên ở đây để lần đọc kế tiếp nghe lại.
+   */
   private track(agent: PaseoAgentHandle): void {
     if (this.tracked.has(agent.id)) return;
     const sessionId = asHostSessionId(agent.id);
+    const stop = () => {
+      try {
+        subscription();
+      } catch {
+        // Đã huỷ từ trước.
+      }
+    };
+    // Ghi trước khi đăng ký: lời báo hỏng tới sớm cỡ nào cũng tìm thấy mục để bỏ.
+    this.tracked.set(agent.id, stop);
     const subscription = agent.timeline.subscribe((payload) => {
+      if ((payload as { type?: unknown }).type === "agent.timeline.error") {
+        if (this.tracked.get(agent.id) === stop) this.tracked.delete(agent.id);
+        return;
+      }
       const event = (payload as { event?: Record<string, unknown> }).event ?? {};
       let outcome: TurnOutcome | null = null;
       if (event.type === "turn_completed") outcome = { kind: "completed" };
@@ -678,13 +711,6 @@ export class PaseoHost implements HostAdapter {
       if (outcome) this.emit({ type: "turn_ended", sessionId, outcome, turnId: typeof event.turnId === "string" ? event.turnId : null, usage: toUsage(event.usage) });
     }) as unknown as (() => void) & { ready?: Promise<unknown> };
     subscription.ready?.catch(() => {});
-    this.tracked.set(agent.id, () => {
-      try {
-        subscription();
-      } catch {
-        // Đã huỷ từ trước.
-      }
-    });
   }
 
   private untrack(id: string): void {

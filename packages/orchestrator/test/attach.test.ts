@@ -8,7 +8,7 @@ import type { AttachReply } from "@tropero/orchestrator";
 import { DONE, MINUTE, TOOLS, hold, project, quiesce, reply, toNoon, until, world, type Tuning, type World } from "./world.ts";
 
 /** Phiên mở tay của provider `fake` được gắn tool. */
-const HAND: Tuning = { ...TOOLS, attach: { providers: ["fake"] } };
+const HAND: Tuning = { ...TOOLS, attach: { providers: ["fake"], secret: "kept outside the ledger" } };
 const NAMED = (handle: string) => `This session is now ${handle}, a Lead in tropero. The user finds it under that name in "tropero status".\n\n`;
 
 /** Người mở một phiên trong app của host, và hook của plugin hỏi tropero về nó. */
@@ -103,14 +103,14 @@ describe("a session the user opened in the app of the host", () => {
   });
 
   it("gets no tools when its provider is not listed, when no provider is listed, or when the provider takes none on this host", async () => {
-    const elsewhere = await world({}, { ...TOOLS, attach: { providers: ["claude"] } });
+    const elsewhere = await world({}, { ...TOOLS, attach: { providers: ["claude"], secret: "s" } });
     const unlisted = (await open(elsewhere)).answer;
     assert.match(unlisted.attach ? "" : unlisted.why, /attach\.providers does not list fake/);
 
-    const off = (await open(await world({}, { ...TOOLS, attach: { providers: [] } }))).answer;
+    const off = (await open(await world({}, { ...TOOLS, attach: { providers: [], secret: "s" } }))).answer;
     assert.match(off.attach ? "" : off.why, /attach\.providers does not list fake/);
 
-    const deaf = (await open(await world({ capabilities: { mcpServers: false } }, { ...TOOLS, attach: { providers: ["fake"] } }))).answer;
+    const deaf = (await open(await world({ capabilities: { mcpServers: false } }, { ...TOOLS, attach: { providers: ["fake"], secret: "s" } }))).answer;
     assert.match(deaf.attach ? "" : deaf.why, /takes no tools/);
   });
 
@@ -184,6 +184,22 @@ describe("a session the user opened in the app of the host", () => {
     await quiesce(w);
   });
 
+  it("is not taken when the user halts every session while the host is still being asked about it", async () => {
+    const w = await world({}, HAND);
+    const token = tokenOf((await open(w)).answer);
+    const held = hold(w, "getSession");
+    const first = call(w, token, "list_agents");
+    await until(() => held.reached(), "the host is asked about the session");
+    const halting = w.orchestrator.haltSeats({ all: true });
+    held.release();
+    const refused = await first;
+    await halting;
+    assert.equal(refused.isError, true, refused.text);
+    assert.match(refused.text, /The user halted every session, so this session cannot become a Lead/);
+    assert.deepEqual(seats(w), ["lead-1"]);
+    await quiesce(w);
+  });
+
   it("is not taken once the day's token limit is reached: it reads the fact \"tropero lead\" gets, and a next step that leaves the limit to the user", async () => {
     const w = await world({}, { ...HAND, limits: { intentMaxChars: 0, taskMaxTokens: 0, treeMaxTokens: 0, environmentTokensPerDay: 30_000 } });
     toNoon(w);
@@ -229,6 +245,31 @@ describe("a session the user opened in the app of the host", () => {
     assert.match(refused.text, /The agent host no longer has this session, so tropero cannot make it a Lead\./);
     assert.deepEqual(seats(w), ["lead-1"]);
     await quiesce(w);
+  });
+
+  it("is charged, as a Lead, only for what it uses from then on, on a provider that reports the total of a session", async () => {
+    const w = await world({ capabilities: { usage: "session" } }, HAND);
+    const { session, answer } = await open(w);
+    await w.host.deliver(session.id, { messageId: "before", text: `[[tokens:5000]] ${reply("NOTED")}`, behavior: "queue" });
+    await w.host.waitForTurn(session.id, 2_000);
+    assert.ok((await call(w, tokenOf(answer), "list_agents")).text.startsWith(NAMED("lead-2")));
+    await w.host.deliver(session.id, { messageId: "after", text: `[[tokens:300]] ${reply("NOTED")}`, behavior: "queue" });
+    await until(() => w.ledger.getTree(seat(w, "lead-2").id).tokens > 0, "the Lead's tokens are counted");
+    await quiesce(w);
+    assert.equal(w.ledger.getTree(seat(w, "lead-2").id).tokens, 300);
+  });
+
+  it("keeps nothing in memory about a Lead that was closed before a call of its succeeded", async () => {
+    const w = await world({}, HAND);
+    const token = tokenOf((await open(w)).answer);
+    const refused = await call(w, token, "no_such_tool");
+    assert.equal(refused.isError, true, refused.text);
+    assert.deepEqual(seats(w), ["lead-1", "lead-2"], "the call that was refused made it a Lead all the same");
+    assert.equal(w.orchestrator.stats().unnamedLeads, 1);
+    await w.orchestrator.closeSeat({ session: "lead-2" });
+    await quiesce(w);
+    const { adopting, unnamedLeads } = w.orchestrator.stats();
+    assert.deepEqual({ adopting, unnamedLeads }, { adopting: 0, unnamedLeads: 0 });
   });
 
   it("is forgotten with its token when it called no tool for as long as finished work is kept, and gets tools again the next time it opens; one that became a Lead is kept", async () => {

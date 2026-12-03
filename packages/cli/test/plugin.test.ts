@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -157,7 +157,14 @@ describe("tropero's Paseo plugin, against a running tropero", () => {
       assert.equal(existsSync(worktree), false);
       assert.deepEqual(await p.rpc("inbox.decide", { id: 1, approve: false, note: "Too late." }), { ok: false, said: 'Item 1 was already approved. Run "tropero inbox" to see what is still waiting.' });
 
-      assert.deepEqual(await p.rpc("inbox.answer", { agent: "manager-1", answer: "Staging first." }), { ok: true, said: "Answer sent to manager-1: it reads it at the start of its next turn. Its question is closed." });
+      const asking = (await p.rpc<{ items: Array<{ key: string; act: { kind: string } | null }> }>("inbox.list")).items.find((item) => item.act?.kind === "answer");
+      assert.ok(asking, "the Manager's question is in the list");
+      // Câu hỏi người đang đọc đã đóng ở nơi khác: lời này không rơi vào một câu hỏi họ chưa đọc.
+      assert.deepEqual(await p.rpc("inbox.answer", { agent: "manager-1", answer: "Staging first.", item: "ask:0" }), {
+        ok: false,
+        said: 'The question of manager-1 that you were reading is closed, so your answer was not sent. manager-1 has another question open: read it in "tropero inbox" before you answer.',
+      });
+      assert.deepEqual(await p.rpc("inbox.answer", { agent: "manager-1", answer: "Staging first.", item: asking.key }), { ok: true, said: "Answer sent to manager-1: it reads it at the start of its next turn. Its question is closed." });
       await until(async () => (await s.received("fake_1")).some((text) => text.includes("<user-answer>\nStaging first.\n</user-answer>")), "the answer reaches the Manager in the user's words");
       assert.deepEqual(await p.rpc("inbox.list"), { ok: true, items: [] });
 
@@ -211,7 +218,7 @@ describe("tropero's Paseo plugin, against a running tropero", () => {
       const later = await s.host.createSession({ provider: "fake/model", cwd: s.home });
       assert.equal(await p.opening({ agentId: later.id, provider: "fake", cwd: s.home }), undefined);
       assert.deepEqual(await p.rpc("inbox.list"), { ok: false, why: notRunning(s.home) });
-      assert.deepEqual(await p.rpc("inbox.answer", { agent: "lead-1", answer: "Yes." }), { ok: false, said: notRunning(s.home) });
+      assert.deepEqual(await p.rpc("inbox.answer", { agent: "lead-1", answer: "Yes.", item: "notice:1" }), { ok: false, said: notRunning(s.home) });
 
       // Tropero chạy mà không bật việc gắn (mặc định của daemon trong kiểm thử): không phiên nào được gắn.
       const off = await sandbox();
@@ -223,6 +230,30 @@ describe("tropero's Paseo plugin, against a running tropero", () => {
       } finally {
         await off.cleanup();
       }
+    } finally {
+      await s.cleanup();
+    }
+  });
+
+  it("gives a session it attached the same token after a restart of tropero, from a key that only the user can read and that is not in the ledger", async () => {
+    const s = await sandbox();
+    try {
+      // Thư mục dữ liệu có sẵn, mở cho người khác đọc: tropero đóng nó lại.
+      chmodSync(s.home, 0o755);
+      const first = await s.start(0, { attach: ["fake"] });
+      const p = await plugin(s);
+      const hand = await s.host.createSession({ provider: "fake/model", cwd: s.home });
+      const tokenOf = async () => (await p.opening({ agentId: hand.id, provider: "fake", cwd: s.home }))?.mcpServers.tropero?.headers?.Authorization;
+      const token = await tokenOf();
+      assert.match(token ?? "", /^Bearer trp_/);
+      assert.deepEqual([statSync(s.home).mode & 0o777, statSync(path.join(s.home, "attach-secret")).mode & 0o777, statSync(path.join(s.home, "daemon.json")).mode & 0o777], [0o700, 0o600, 0o600]);
+      const key = readFileSync(path.join(s.home, "attach-secret"), "utf8").trim();
+      await first.close();
+      for (const file of ["ledger.db", "ledger.db-wal"]) {
+        if (existsSync(path.join(s.home, file))) assert.equal(readFileSync(path.join(s.home, file)).includes(key), false, `${file} holds the key`);
+      }
+      await s.start(0, { attach: ["fake"] });
+      assert.equal(await tokenOf(), token);
     } finally {
       await s.cleanup();
     }

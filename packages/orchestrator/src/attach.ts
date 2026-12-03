@@ -1,4 +1,4 @@
-import { createHmac, randomBytes } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { TroperoError, newSessionId, type HostSessionId, type SessionId } from "@tropero/core";
 import type { HostAdapter } from "@tropero/host";
 import type { AttachedRow, Ledger, SessionRow } from "@tropero/ledger";
@@ -14,8 +14,6 @@ export interface AttachInput {
 /** Gắn tool cho phiên đó bằng gì, hoặc vì sao không gắn. `why` là cho log và kiểm thử: không ai chờ câu này. */
 export type AttachReply = { attach: true; url: string; token: string; prompt: string } | { attach: false; why: string };
 
-const SECRET_KEY = "attach.secret";
-
 /**
  * Phiên người tự mở trong app của host (D121, D122). Lúc mở, nó được gắn tool của tropero và chưa là gì trong sổ cái ngoài một
  * dòng giữ chỗ. Lời gọi tool đầu tiên nhận nó về thành một Lead, và từ đó nó như mọi Lead khác.
@@ -27,6 +25,8 @@ export class Attachments {
     mcpUrl: string | null;
     /** Provider mà phiên mở tay được gắn tool, theo tên host gọi. Rỗng: không gắn cho phiên nào. */
     providers: readonly string[];
+    /** Khoá để suy ra token của phiên mở tay. Nó nằm ngoài sổ cái: đọc được sổ cái không cho ai một token nào. */
+    secret: string;
     /** Điều ngăn tropero nhận thêm một phiên lúc này (ngày đã hết trần, người đã dừng mọi phiên): ném lỗi nói điều đó. */
     admit(operation: string): void;
     /** Dự án của một thư mục, và dấu cấu hình của một Lead mở tay ở đó. */
@@ -47,13 +47,7 @@ export class Attachments {
    * cấu hình của phiên là đã đổi. Sổ cái chỉ giữ dấu băm của nó, như mọi token.
    */
   private tokenOf(row: AttachedRow): string {
-    const { ledger } = this.deps;
-    let secret = ledger.getConfig(SECRET_KEY);
-    if (secret === null) {
-      secret = randomBytes(32).toString("base64url");
-      ledger.setConfig(SECRET_KEY, secret);
-    }
-    return `trp_${createHmac("sha256", secret).update(`${row.host}\n${row.hostSessionId}\n${row.generation}`).digest("base64url")}`;
+    return `trp_${createHmac("sha256", this.deps.secret).update(`${row.host}\n${row.hostSessionId}\n${row.generation}`).digest("base64url")}`;
   }
 
   /** Có gắn tool cho phiên vừa mở này không, và gắn bằng gì (D121). Không chạm host: lần mở phiên của người đang chờ câu trả lời. */
@@ -73,8 +67,8 @@ export class Attachments {
     if (known && known.closedAt !== null) return { attach: false, why: `${known.handle ?? "its seat"} is closed` };
     // Ghế của lần gắn trước đã sang một phiên host khác (`tropero renew`): phiên này bắt đầu lại, với id và token của một đời mới.
     const moved = before !== null && known === null && ledger.getSession(before.sessionId) !== null;
+    // Token của đời trước không cần thu hồi ở đây: lần đổi phiên đã bỏ mọi token của ghế.
     const row = ledger.transaction(() => {
-      if (before && moved) ledger.revokeToken(ledger.tokenHash(this.tokenOf(before)));
       const row = ledger.attached.put({
         host: hostName,
         hostSessionId,
@@ -114,6 +108,8 @@ export class Attachments {
       throw new TroperoError({ category: "target_not_found", operation, message: "The agent host no longer has this session, so tropero cannot make it a Lead.", nextAction: "Carry on without tropero tools." });
     }
     const { project, definitionHash } = this.deps.describe(live.cwd);
+    // Trong lúc chờ host, người có thể đã dừng mọi phiên, hoặc ngày đã chạm trần.
+    this.deps.admit(operation);
     const seat = ledger.transaction(() => {
       // Trong lúc chờ host, dòng giữ chỗ có thể đã bị dọn (`prune`), và token của nó đi theo.
       if (ledger.attached.bySession(pending.sessionId) === null) {
@@ -132,6 +128,10 @@ export class Attachments {
         project,
       });
       ledger.recordObservation(row.id, live.status);
+      // Provider chỉ báo tổng của phiên: token người đã dùng trước lúc này không tính vào cây của Lead.
+      if (live.usage && host.capabilities(row.provider).usage === "session") {
+        ledger.setUsageMark(row.id, { tokens: (live.usage.inputTokens ?? 0) + (live.usage.outputTokens ?? 0), cacheTokens: live.usage.cachedInputTokens ?? 0 });
+      }
       // Workspace của phiên này là của người: tropero không đặt tên cho nó (D99 chỉ nói về workspace tropero mở).
       ledger.noteWorkspace(row.id, null);
       return ledger.getSession(row.id) as SessionRow;
@@ -145,6 +145,16 @@ export class Attachments {
   greeting(seat: SessionRow): string | null {
     if (!this.unnamed.delete(seat.id)) return null;
     return `This session is now ${seat.handle}, a Lead in tropero. The user finds it under that name in "tropero status".`;
+  }
+
+  /** Ghế đã đóng: nó không còn chờ nghe tên. */
+  closed(seat: SessionId): void {
+    this.unnamed.delete(seat);
+  }
+
+  /** Số mục đang giữ trong bộ nhớ. */
+  get counts(): { adopting: number; unnamedLeads: number } {
+    return { adopting: this.adopting.size, unnamedLeads: this.unnamed.size };
   }
 
   /** Ghế này còn đang ở phiên mà người tự mở, tức ở một workspace của người. */

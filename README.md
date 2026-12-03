@@ -2,7 +2,7 @@
 
 Multi-tier orchestration (Agent → Lead → Manager → Chief) for coding agents, running as its own process next to the [Paseo](https://paseo.sh) daemon.
 
-A Lead session delegates tasks to agents on Claude Code and Pi, keeps talking while they work, answers their questions, steers, redirects or stops them, and receives each result exactly once, across restarts of either tropero or Paseo. It can hand a finished agent's report to another agent, or bring the same agent back for a follow-up task. A Manager gives the Leads of a project their work, each on a branch of its own, and decides what is integrated; a Chief above the Managers is where you ask for work without choosing who does it. Sessions on two machines can write to each other, events of a GitHub repository can reach a Manager, and a plugin shows the trees and what waits for you inside the Paseo app. Who gave what to whom, your words, every result and every decision of yours are in tropero's own records, not in an agent's memory, and you can read and override them from the command line. See [ROADMAP.md](ROADMAP.md) for the design and its decisions.
+A Lead session delegates tasks to agents on Claude Code and Pi, keeps talking while they work, answers their questions, steers, redirects or stops them, and receives each result exactly once, across restarts of either tropero or Paseo. It can hand a finished agent's report to another agent, or bring the same agent back for a follow-up task. A Manager gives the Leads of a project their work, each on a branch of its own, and decides what is integrated; a Chief above the Managers is where you ask for work without choosing who does it. Sessions on two machines can write to each other, events of a GitHub repository can reach a Manager, and a plugin shows the trees and what waits for you inside the Paseo app. Who gave what to whom, your words, every result and every decision of yours are in tropero's own records, not in an agent's memory, and you can read and override them from the command line. The design and its decisions are in `ROADMAP.md`, at the root of the repository (written in Vietnamese).
 
 Supported agents: Claude Code and Pi.
 
@@ -65,8 +65,8 @@ You can act in a session's place without going through it:
 
 ```bash
 tropero call lead-1 delegate_agent '{"agent_type":"scout","title":"Map the callers","task":"List every caller of parseConfig.","acceptance":["Every caller is listed with file and line"]}'
-tropero call lead-1 steer_agent '{"agent":"builder-1","message":"Leave the tests alone."}'
-tropero stop builder-1 wrong branch
+tropero call lead-1 steer_agent '{"agent":"implementer-1","message":"Leave the tests alone."}'
+tropero stop implementer-1 wrong branch
 ```
 
 `call` runs one of the tools that session has for its agents (`delegate_agent`, `steer_agent`, `interrupt_agent`, `reply_agent`, `resume_agent`, `list_agents`, ...) exactly as if the session had called it. `stop` stops an agent and every agent it started; with a Lead's name it stops all of that Lead's agents. Either way the session whose agents you touched is told what you did, so it does not repeat or undo it, and the text you typed for an agent becomes part of your words on record, which later assignments in that tree carry too.
@@ -113,7 +113,7 @@ A Manager or the Chief that needs you to decide something, in a turn you did not
 
 Whatever enters that list is brought to you at once, by a `needs you:` line in the daemon log and by the notify command, and again while it stays there: after 30 minutes, then after twice as long each time (1, 2, 4, 8, 16 hours), and from then on once a day. Each entry keeps its own count, a restart of the daemon does not repeat calls already made, and an entry that leaves the list is not mentioned again. `limits.humanRepeatSeconds` sets the first wait.
 
-To be notified, give `serve` a shell command. It runs at each of those calls, with the details in `TROPERO_EVENT` (`question`, `alert`, `budget`, `renew`, `approval` or `ask`), `TROPERO_SUBJECT` (what kind of alert, budget or renew entry it is), `TROPERO_SESSION`, `TROPERO_TREE`, `TROPERO_OWNER`, `TROPERO_TITLE`, `TROPERO_WHAT`, `TROPERO_TEXT`, `TROPERO_NEXT` and `TROPERO_WAITING_SECONDS`:
+To be notified, give `serve` a shell command. It runs at each of those calls, with the details in `TROPERO_EVENT` (`question`, `alert`, `budget`, `renew`, `approval`, `ask` or `trigger`), `TROPERO_SUBJECT` (what kind of alert, budget or renew entry it is), `TROPERO_SESSION`, `TROPERO_TREE`, `TROPERO_OWNER`, `TROPERO_TITLE`, `TROPERO_WHAT`, `TROPERO_TEXT`, `TROPERO_NEXT` and `TROPERO_WAITING_SECONDS`:
 
 ```bash
 tropero serve --notify "osascript -e 'display notification (system attribute \"TROPERO_TEXT\") with title (system attribute \"TROPERO_WHAT\")'"
@@ -339,7 +339,7 @@ tropero trigger list
 tropero trigger remove issues
 ```
 
-`trigger add` runs in the folder of the project (or takes `--project <dir>`), prints the address `http://127.0.0.1:<port>/hooks/issues` and a secret, once. tropero listens on this machine only. What carries GitHub's deliveries to that address is yours to run, in one of two ways:
+`trigger add` runs in the folder of the project (or takes `--project <dir>`), prints the address `http://127.0.0.1:<port>/hooks/issues` and a secret, once. tropero listens on this machine only, and the same port serves the agents' tools and the commands you type: whatever you put in front of it must pass on the paths under `/hooks/` and nothing else. What carries GitHub's deliveries to that address is yours to run, in one of two ways:
 
 - a tunnel or proxy of your choice, with a webhook you add in the repository's settings (content type `application/json`, the same secret, the events you listed); or
 - GitHub's own forwarder, an extension of `gh` made for trying things out, which adds a webhook of its own while it runs: `gh webhook forward --repo=acme/shop --events=issues --url=<the address> --secret=<the secret>`.
@@ -404,7 +404,7 @@ Text is never dropped while something still needs it: an open task, a result tha
 
 ```bash
 tropero audit result:scout-3#12     # from your words down to that result
-tropero audit builder-2             # the latest task of an agent, and its earlier ones
+tropero audit implementer-2         # the latest task of an agent, and its earlier ones
 tropero audit lead-1                # a session: its host sessions, your words, the tasks it gave, its messages
 ```
 
@@ -436,7 +436,7 @@ The same check covers `thinking` in an agent definition file: a level its model 
 In a Git repository, `delegate_agent` takes `isolation: "worktree"`. The agent then works in a worktree of its own, on a branch `tropero/<agent>` that starts from the commit its owner is at; the owner's uncommitted changes are not in it. It cannot disturb its owner's files or another agent's, so two such agents may be given the same paths.
 
 - Its result says what tropero read on the branch, apart from the agent's own account: the commits, the files they change, and those outside the paths it was given (`out_of_lane`). An agent cannot report its task as completed while its worktree holds work that is not committed.
-- Nothing reaches the owner's directory until the owner merges the branch. Once it is merged, tropero removes the worktree and the branch. If the owner is closed first, the worktree is removed and its commits are kept under `refs/tropero/kept/<agent>`.
+- Nothing reaches the owner's directory until the owner merges the branch. Once it is merged, tropero removes the worktree and the branch, within ten minutes. If the owner is closed first, the worktree is removed and its commits are kept under `refs/tropero/kept/<agent>`.
 
 For a hard change with more than one sound approach, a Lead can also start two or three agents on the same task and compare what they commit. That costs a full agent per candidate, so it is off until you allow it:
 
@@ -513,7 +513,7 @@ The one thing a room may borrow from your machine is the login:
 
 - A room without one uses this machine's login. For Pi the room links to your `auth.json` and `models.json`. For Claude Code it relies on a variable that Claude Code does not document (`CLAUDE_SECURESTORAGE_CONFIG_DIR`), checked on Claude Code 2.1.317 on macOS only; if a later version drops it, `tropero room` reports the login as missing and `tropero room login claude` fixes it.
 
-tropero never reads, copies or stores a credential. It runs the unmodified `claude` and `pi` programs, and you log in through their own flow. Paseo stores the environment of every agent as plain text, so tropero puts only paths and flags there, never a token or key.
+tropero never reads, copies or stores a credential. It runs the unmodified `claude` and `pi` programs, and you log in through their own flow. Paseo stores the configuration and environment of every agent as plain text, so tropero puts none of your credentials there: only paths, flags, and the session's own tropero token (for Pi in the variable `TROPERO_MCP_TOKEN`, for Claude Code in the header of its MCP server). That token only tells tropero's tools, on this machine, which session is calling; it is refused while the session is closed.
 
 tropero runs agents with full permissions and puts no fence around them. If you want one for Claude Code agents, put it in the room's own `settings.json` (`~/.tropero/rooms/claude/settings.json`); it then applies to every Claude Code agent tropero starts. Two settings were measured on Claude Code 2.1.317 on macOS, with agents running unattended:
 
@@ -538,7 +538,7 @@ The daemon stops itself, to be restarted clean, when it loses its lock on the le
 | `TROPERO_NOTIFY_COMMAND` | Same as `serve --notify` | none |
 | `TROPERO_MAX_RSS_MB` | Memory limit of the daemon | `1536` |
 | `TROPERO_QUESTION_REMIND_SECONDS` | Waits before each reminder of an unanswered question | `300,600` |
-| `TROPERO_QUESTION_ESCALATE_SECONDS` | Wait before an unanswered question moves one level up; `0` turns that off | `1800` |
+| `TROPERO_QUESTION_ESCALATE_SECONDS` | Wait before an unanswered question moves one level up; `0` asks no level above, and the question comes to you after the reminders (25 minutes with the default waits) | `1800` |
 
 ### Upgrading
 
@@ -553,7 +553,7 @@ Paseo itself can be upgraded independently. tropero is tested against Paseo 0.18
 
 ## Requirements
 
-- Node 24 or newer. tropero uses `node:sqlite`; from a clone it runs its TypeScript directly, with no build step.
+- Node 24.2 or newer. tropero uses `node:sqlite`; from a clone it runs its TypeScript directly, with no build step.
 - A Paseo daemon, 0.18.2 or newer, that tropero can reach, with Claude Code or Pi set up in it.
 - Git 2.38 or newer, for everything that uses worktrees: the work a Manager gives, and `isolation: "worktree"` and `candidates` of `delegate_agent`. With an older Git these are off, and the daemon says so when it starts.
 

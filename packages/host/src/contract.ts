@@ -319,6 +319,28 @@ export function defineHostContract(name: string, setup: () => Promise<ContractHa
       }
     });
 
+    // Lệnh dừng của người (D102) dựa vào điều này: huỷ lượt xong thì không gì tự chạy tiếp, kể cả tin đang xếp hàng trên host.
+    it("a message queued behind a cancelled turn starts no turn by itself: it is read with the next message, before it", async () => {
+      const { spec, busy } = h.busySession();
+      const session = await create(spec);
+      const turn = busy("NEVERREACHED");
+      await h.host.deliver(session.id, { messageId: nextMessageId(), text: turn.prompt, behavior: "queue" });
+      await turn.started();
+      await h.host.deliver(session.id, { messageId: nextMessageId(), text: h.replyPrompt("QUEUEDONE"), behavior: "queue" });
+      await h.host.cancelTurn(session.id);
+      await until(async () => (await h.host.getSession(session.id))?.status === "idle", 30_000, "the session to become idle");
+      await sleep(h.quietMs);
+      assert.equal((await h.host.getSession(session.id))?.status, "idle");
+      assert.ok(!assistantText(await h.host.readTranscript(session.id)).includes("QUEUEDONE"), "the queued message must not run on its own");
+
+      await h.host.deliver(session.id, { messageId: nextMessageId(), text: h.replyPrompt("LATER"), behavior: "queue" });
+      // Model trả lời câu nào trong hai câu là việc của model; điều được ghim là thứ tự hai tin trong transcript.
+      const users = async () => (await h.host.readTranscript(session.id)).filter((entry) => entry.role === "user").map((entry) => (/QUEUEDONE|LATER/.exec(entry.text) ?? ["other"])[0]);
+      await until(async () => (await users()).includes("LATER"), h.turnTimeoutMs, "the next message to be read");
+      assert.deepEqual((await users()).slice(-2), ["QUEUEDONE", "LATER"]);
+      await h.host.waitForTurn(session.id, h.turnTimeoutMs);
+    });
+
     it("cancelTurn cancels the turn but keeps the session usable", async () => {
       const { spec, busy } = h.busySession();
       const session = await create(spec);

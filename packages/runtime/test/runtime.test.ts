@@ -486,6 +486,28 @@ describe("outbox", () => {
     assert.equal((await host.readTranscript(lead.hostSessionId)).filter((entry) => entry.text.includes("NEW")).length, 1);
   });
 
+  it("does not fail an interrupt whose send timed out while the host was still taking it: it is confirmed when it shows up", async () => {
+    const { host, ledger, runtime, deps, spec } = await setup();
+    const lead = await createTrackedSession(deps, { ...spec, prompt: busy("OLD", 5_000) }, { role: "lead" });
+    // Lệnh gửi hết hạn chờ ở phía này; host nhận tin đó muộn hơn một chút.
+    const deliver = host.deliver.bind(host);
+    let late: (() => Promise<unknown>) | null = null;
+    host.deliver = async (id, delivery) => {
+      late = () => deliver(id, delivery);
+      throw new TroperoError({ category: "delivery_timeout", operation: "host.deliver", message: "The agent host did not answer in time." });
+    };
+    const id = await runtime.outbox.send({ recipientId: lead.id, kind: "interrupt", body: busy("NEW", 5_000), behavior: "interrupt" });
+    host.deliver = deliver;
+    assert.equal(ledger.getMessage(id)?.attempts, 1);
+
+    const first = await runtime.outbox.flush(lead.id);
+    assert.deepEqual([first.failed, first.deferred.map((entry) => entry.id)], [[], [id]]);
+    await (late as unknown as () => Promise<unknown>)();
+    await until(async () => (await runtime.outbox.flush(lead.id)).confirmed.includes(id) || ledger.getMessage(id)?.state === "confirmed", "the interrupt is confirmed");
+    assert.equal(ledger.getMessage(id)?.attempts, 1);
+    assert.equal((await host.readTranscript(lead.hostSessionId)).filter((entry) => entry.text.includes("NEW")).length, 1);
+  });
+
   it("fails a message whose recipient is closed", async () => {
     const { ledger, runtime, deps, spec } = await setup();
     const lead = await createTrackedSession(deps, spec, { role: "lead" });

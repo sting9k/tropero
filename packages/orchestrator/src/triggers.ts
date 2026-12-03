@@ -439,6 +439,8 @@ export class Triggers {
         project,
         prompt: (handle) => triggerBrief({ ...words, handle, root: projectRoot(project) }),
         onCommit: (opened) => {
+          // Người dừng mọi phiên trong lúc host tạo phiên này (D119): ghế không được ghi, và vòng quét kế giữ sự kiện với lý do đó.
+          if (unasked && haltedAll(ledger)) throw new TroperoError({ category: "agent_busy", operation: "triggers.act", message: "The user halted every session while the Manager was being opened." });
           // Ghế, lời dặn trong bản ghi lời của nó và kết cục của lần giao được ghi cùng một giao dịch: chết ở đâu cũng không mở hai ghế.
           if (!store.settle(row.id, { state: "acted", seatId: opened.id, opened: true, day: today })) throw twice();
           heardBy(opened);

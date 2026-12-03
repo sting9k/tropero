@@ -948,4 +948,9 @@ export const MIGRATIONS: readonly string[] = [
   `
   CREATE INDEX approvals_with_text ON approvals(decided_at) WHERE state <> 'open' AND body <> '';
   `,
+  // 32: khoá suy ra token của phiên mở tay rời sổ cái (D126). Token suy từ khoá cũ đi theo; phiên nhận token mới ở lần mở kế tiếp.
+  `
+  DELETE FROM tokens WHERE session_id IN (SELECT session_id FROM attached_sessions);
+  DELETE FROM config WHERE key = 'attach.secret';
+  `,
 ];

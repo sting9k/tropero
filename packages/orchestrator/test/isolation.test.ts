@@ -224,6 +224,8 @@ describe("the worktree of an agent that has finished", () => {
     assert.deepEqual([existsSync(merged.cwd), existsSync(kept.cwd)], [true, true]);
 
     sh(s.dir, "merge", "-q", "--ff-only", "tropero/implementer-1");
+    // Nhánh chưa ghép được soi lại mười phút một lần, không phải ở mỗi vòng quét.
+    s.w.advance(10 * MINUTE);
     await s.sweep();
     assert.deepEqual([existsSync(merged.cwd), existsSync(kept.cwd), s.branches(), sh(s.dir, "rev-parse", "HEAD")], [false, true, ["refs/heads/tropero/implementer-2"], first]);
     const refused = await s.w.tool(s.lead, "resume_agent", { ref: mergedRef, task: reply("OK"), acceptance: [DONE] });

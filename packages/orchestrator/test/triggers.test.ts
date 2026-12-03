@@ -801,6 +801,19 @@ describe("what holds a trigger back", () => {
     await quiesce(d.w);
   });
 
+  it("opens no Manager when the user halts every session while the agent host is still creating it: the event is held with that reason", async () => {
+    const d = await desk();
+    const creating = hold(d.w, "createSession");
+    assert.deepEqual(d.post(issue(), { delivery: "h9" }), TAKEN);
+    await until(creating.reached, "the Manager to be on its way to the agent host");
+    await d.w.orchestrator.haltSeats({ all: true });
+    creating.release();
+    await d.done();
+    assert.deepEqual(d.seats(), ["lead-1"]);
+    assert.deepEqual(d.inbox().filter((item) => item.kind === "trigger").map((item) => item.subject), ["halted"]);
+    assert.deepEqual((await d.w.host.listSessions()).length, 1, "the session that was being created is stopped");
+  });
+
   it("holds every event of a burst with the reason that the user halted every session, not with a daily limit the trigger did not reach", async () => {
     const d = await desk({ source: { perDay: 2 } });
     await d.w.orchestrator.haltSeats({ all: true });

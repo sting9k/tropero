@@ -216,13 +216,19 @@ describe("an item waiting for the user's approval", () => {
     work.decideApproval(working.id, "approved", "user");
     work.decideApproval(done.id, "approved", "user");
     work.finishApproval(done.id, "Created /done.");
-    const texts = () => [denied, open, working, done, plain].map((item) => work.getApproval(item.id)?.body);
+    // Lần gỡ một worktree đã được duyệt mà worktree còn đứng: tropero nhận ra quyết định đó bằng chính lời xin này.
+    const standing = work.insertWorktree({ project: PROJECT, name: "lead-9", path: "/w/lead-9", branch: "tropero/lead-9", base: "abc", target: null });
+    const removal = work.askApproval({ kind: "remove_worktree", project: PROJECT, subject: `worktree:${standing.id}`, askedBy: null, intentId: null, body: "notes.txt would be lost", confirm: "tropero/lead-9" });
+    work.decideApproval(removal.id, "approved", "user");
+    const texts = () => [denied, open, working, done, plain, removal].map((item) => work.getApproval(item.id)?.body);
 
     time.now += KEEP;
     assert.equal(ledger.expire(KEEP).approvals, 0, "exactly at the limit is not past it");
     time.now += 1;
     assert.equal(ledger.expire(KEEP).approvals, 3);
-    assert.deepEqual(texts(), ["", "Create a Git repository in /open.", "Create a Git repository in /working.", "", ""]);
+    assert.deepEqual(texts(), ["", "Create a Git repository in /open.", "Create a Git repository in /working.", "", "", "notes.txt would be lost"]);
+    work.retireWorktree(standing.id, "removed");
+    assert.equal(ledger.expire(KEEP).approvals, 1, "the worktree is gone, so nothing reads that text again");
     const end = work.getApproval(denied.id);
     assert.deepEqual([end?.state, end?.decidedBy, end?.note, end?.subject, work.getApproval(done.id)?.outcome, work.getApproval(done.id)?.payload], ["denied", "user", "Not there.", "/denied", "Created /done.", { directory: "/done" }]);
 

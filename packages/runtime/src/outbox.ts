@@ -149,7 +149,8 @@ export class Outbox {
       if (message.attempts > 0) {
         if (message.behavior !== "queue") {
           // Không gửi lại: một interrupt lặp lại sẽ huỷ luôn lượt mới. Nhưng host cần một quãng để ghi tin vào transcript.
-          if (message.state === "sent" && this.clock.now() - (message.lastAttemptAt ?? 0) < this.confirmGraceMs) {
+          // Lần gửi báo lỗi sau khi đã rời tiến trình (hết hạn chờ) cũng được quãng đó: host có thể đã nhận nó.
+          if (this.clock.now() - (message.lastAttemptAt ?? 0) < this.confirmGraceMs) {
             report.deferred.push({ id: message.id, reason: `${message.behavior} sent; waiting for it to show up in the transcript` });
             continue;
           }

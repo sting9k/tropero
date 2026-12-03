@@ -11,7 +11,6 @@ export interface Opening {
   agentId: string;
   provider: string;
   cwd: string;
-  reason: string;
   purpose: string;
   background: boolean;
   labels: Readonly<Record<string, string>>;
@@ -34,15 +33,20 @@ export function skips(opening: Opening): boolean {
  * trả về `undefined`, tức phiên mở như chưa có plugin: plugin không bao giờ là lý do một phiên không mở được.
  */
 export async function attach<Request extends Opening>(request: Request, ask: (body: unknown) => Promise<Reply>): Promise<Request | undefined> {
-  if (skips(request)) return undefined;
-  const reply = await ask({ session: request.agentId, provider: request.provider, cwd: request.cwd, reason: request.reason });
-  if (!reply.ok) return undefined;
-  const answer = attachAnswer.safeParse(reply.body);
-  if (!answer.success || !answer.data.attach) return undefined;
-  const { url, token, prompt } = answer.data;
-  return {
-    ...request,
-    mcpServers: { ...request.mcpServers, [SERVER]: { type: "http", url, headers: { Authorization: `Bearer ${token}` } } },
-    appendSystemPrompt: [...(request.appendSystemPrompt ?? []), prompt],
-  };
+  try {
+    if (skips(request)) return undefined;
+    const reply = await ask({ session: request.agentId, provider: request.provider, cwd: request.cwd });
+    if (!reply.ok) return undefined;
+    const answer = attachAnswer.safeParse(reply.body);
+    if (!answer.success || !answer.data.attach) return undefined;
+    const { url, token, prompt } = answer.data;
+    return {
+      ...request,
+      mcpServers: { ...request.mcpServers, [SERVER]: { type: "http", url, headers: { Authorization: `Bearer ${token}` } } },
+      appendSystemPrompt: [...(request.appendSystemPrompt ?? []), prompt],
+    };
+  } catch {
+    // Một lần mở mang dạng hook này không biết (một bản Paseo mới hơn): Paseo coi lỗi của hook là lỗi của lần mở phiên.
+    return undefined;
+  }
 }

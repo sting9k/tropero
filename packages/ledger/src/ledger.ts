@@ -1149,6 +1149,11 @@ export class Ledger {
     return this.all(`SELECT ${SESSION_COLUMNS} FROM sessions WHERE tree_id = ? ORDER BY created_at, rowid`, id).map(toSession);
   }
 
+  /** Các phiên còn mở của một cây, cũ trước. Thứ được đọc ở mỗi nhịp: giá của nó theo số phiên đang mở, không theo lịch sử của cây. */
+  openSessionsOfTree(id: SessionId): SessionRow[] {
+    return this.all(`SELECT ${SESSION_COLUMNS} FROM sessions WHERE tree_id = ? AND closed_at IS NULL ORDER BY created_at, rowid`, id).map(toSession);
+  }
+
   /** Các cây đang mang mốc gần chạm trần hoặc đã chạm trần token, cũ trước. */
   flaggedTrees(): TreeRow[] {
     return this.all(`SELECT ${TREE_COLUMNS} FROM trees WHERE warned_at IS NOT NULL OR stopped_at IS NOT NULL ORDER BY COALESCE(stopped_at, warned_at), rowid`).map((row) =>

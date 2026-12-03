@@ -8,8 +8,16 @@ import { treeEvent, watcher } from "./server/watch.ts";
 const inbox = z.object({ inbox: z.array(inboxItem) });
 const said = z.object({ said: z.string() });
 
+/**
+ * Một quyết định hay một câu trả lời được chờ lâu hơn hẳn quãng tropero tự chờ việc của một lần duyệt (20 giây): hết giờ ở đây
+ * trước tropero thì người đọc "không trả lời" đúng lúc việc đã được duyệt.
+ */
+const ACT_TIMEOUT_MS = 120_000;
+
 /** Kết cục một việc người vừa làm: câu của tropero, dù được hay bị từ chối. */
 function outcome(reply: Reply): { ok: boolean; said: string } {
+  // Hết giờ không có nghĩa là không có gì xảy ra: tropero có thể đã nhận và đang làm.
+  if (!reply.ok && reply.late) return { ok: false, said: `tropero did not answer within ${ACT_TIMEOUT_MS / 1000} s. What you decided may have taken effect all the same: read the list again before you decide a second time.` };
   if (!reply.ok) return { ok: false, said: reply.why };
   const read = said.safeParse(reply.body);
   return { ok: true, said: read.success ? read.data.said : "Done." };
@@ -35,8 +43,8 @@ export default function contribute(server: PluginServerContext) {
     return { ok: true as const, items: read.data.inbox };
   });
 
-  server.handle(inboxDecide, async (input) => outcome(await ask(home, "POST", "decide", { body: input })));
-  server.handle(inboxAnswer, async (input) => outcome(await ask(home, "POST", "answer", { body: input })));
+  server.handle(inboxDecide, async (input) => outcome(await ask(home, "POST", "decide", { body: input, timeoutMs: ACT_TIMEOUT_MS })));
+  server.handle(inboxAnswer, async (input) => outcome(await ask(home, "POST", "answer", { body: input, timeoutMs: ACT_TIMEOUT_MS })));
 
   server.addHook("agent.open.before", async ({ request }) => attach(request, (body) => ask(home, "POST", "attach", { body, timeoutMs: ATTACH_TIMEOUT_MS })));
 

@@ -59,7 +59,7 @@ const LIMITS: LimitRow[] = [
   ["maxQuestionsPerTask", "maxQuestionsPerTask", "integer", "Questions an agent may ask its owner within one task"],
   ["maxNotesPerTask", "maxNotesPerTask", "integer", "Notes an agent may send its owner within one task"],
   ["questionRemindAfterSeconds", "questionRemindAfterMs", "secondsList", "Waits before each reminder of an unanswered question", "TROPERO_QUESTION_REMIND_SECONDS"],
-  ["questionEscalateAfterSeconds", "questionEscalateAfterMs", "seconds", "Wait before an unanswered question moves one level up; 0 turns it off", "TROPERO_QUESTION_ESCALATE_SECONDS"],
+  ["questionEscalateAfterSeconds", "questionEscalateAfterMs", "seconds", "Wait before an unanswered question moves one level up; 0 asks no level and brings it to you after the reminders", "TROPERO_QUESTION_ESCALATE_SECONDS"],
   ["humanRepeatSeconds", "humanRepeatMs", "seconds", "First wait before you are told again about something still waiting for you; each later wait is twice as long, up to a day", null, 1],
   ["intentMaxChars", "intentMaxChars", "integer", "Characters of your own words copied into each assignment; 0 stops copying them"],
   ["intentStoreChars", "intentStoreChars", "integer", "Characters of your own words kept for agents to read back", null, 1],
@@ -288,7 +288,7 @@ export function loadConfig(home: string, env: NodeJS.ProcessEnv = process.env, f
     limits: () => {
       const limits = Object.fromEntries(LIMITS.map(([name, limit, kind]) => [limit, fromFile(kind, get(`limits.${name}`))])) as Partial<OrchestratorLimits>;
       // Chỉ đặt quãng leo thang (cách cũ, qua biến môi trường): quãng báo lại cho người đi theo nó.
-      if (values.get("limits.questionEscalateAfterSeconds")?.source !== "default" && values.get("limits.humanRepeatSeconds")?.source === "default") {
+      if ((limits.questionEscalateAfterMs as number) > 0 && values.get("limits.questionEscalateAfterSeconds")?.source !== "default" && values.get("limits.humanRepeatSeconds")?.source === "default") {
         limits.humanRepeatMs = Math.max(limits.questionEscalateAfterMs as number, 60_000);
       }
       return limits;

@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+
+import { afterExit } from "../src/main.ts";
 
 const main = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 
@@ -128,6 +131,26 @@ describe("tropero CLI", () => {
     }
   });
 
+  it("refuses an option the command does not have instead of ignoring it, prints usage for --help on any command, and takes what follows a lone -- as text", () => {
+    const s = sandbox();
+    try {
+      const mistyped = s.cli("definitions", "--jsn");
+      assert.equal(mistyped.code, 2);
+      assert.equal(mistyped.err.trim(), '"tropero definitions" has no option --jsn. "tropero help" lists the options of each command; text that starts with -- goes after a lone --.');
+      assert.equal(mistyped.out, "");
+
+      // Trước đây lệnh này đi mở một Lead.
+      const help = s.cli("lead", "--help");
+      assert.equal(help.code, 0, help.err);
+      assert.match(help.out, /^Usage: tropero <command>/);
+
+      assert.equal(s.cli("config", "set", "notifyCommand", "--", "--beep").code, 0);
+      assert.match(s.cli("config").out, /^notifyCommand\s+--beep\s/m);
+    } finally {
+      s.cleanup();
+    }
+  });
+
   it("does not restart a daemon whose first start fails: a wrong setting is shown once, not retried", () => {
     const s = sandbox();
     try {
@@ -138,6 +161,46 @@ describe("tropero CLI", () => {
     } finally {
       s.cleanup();
     }
+  });
+
+  it("does not retry a first start that finds no Paseo daemon at the address, or an address that is no URL: it says so once, with what to do", async () => {
+    const s = sandbox();
+    try {
+      // Một cổng vừa được trả lại cho hệ điều hành: không ai nghe ở đó.
+      const probe = net.createServer();
+      await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+      const address = `ws://127.0.0.1:${(probe.address() as net.AddressInfo).port}/ws`;
+      await new Promise((resolve) => probe.close(resolve));
+      const refused = s.cli("serve", "--paseo", address);
+      assert.equal(refused.code, 1);
+      assert.equal(refused.err.trim(), `[tropero] connecting to Paseo at ${address}\nerror: Could not connect to the Paseo daemon at ${address}: nothing listens there.\nStart the Paseo daemon, or give its address with "tropero config set paseoUrl <ws://host:port/ws>".`);
+
+      const malformed = s.cli("serve", "--paseo", "127.0.0.1:6767");
+      assert.equal(malformed.code, 1);
+      assert.equal(malformed.err.trim(), 'error: The address of the Paseo daemon, "127.0.0.1:6767", is not a ws:// or wss:// URL.\nGive it in full, for example: tropero config set paseoUrl ws://127.0.0.1:6767/ws.');
+    } finally {
+      s.cleanup();
+    }
+  });
+
+  it("the supervisor gives up on a first start that fails however long the failure took, and backs off when a start fails after the daemon had run", () => {
+    const fresh = { everRan: false, failures: 0 };
+    // Chờ Paseo trả lời tới hết giờ mất hơn một phút: vẫn là một lần khởi động hỏng, không phải một lần chạy.
+    assert.deepEqual(afterExit(fresh, { code: 78, signal: null, uptimeMs: 65_000 }), { stop: 1 });
+    assert.deepEqual(afterExit(fresh, { code: 2, signal: null, uptimeMs: 300 }), { stop: 2 });
+    // Đã chạy được rồi chết: chạy lại, và quãng chờ tính lại từ đầu sau một phút chạy ổn.
+    assert.deepEqual(afterExit(fresh, { code: 1, signal: null, uptimeMs: 90_000 }), { state: { everRan: true, failures: 0 }, delayMs: 1_000 });
+    assert.deepEqual(afterExit(fresh, { code: 70, signal: null, uptimeMs: 2_000 }), { state: { everRan: false, failures: 1 }, delayMs: 2_000 });
+    // Paseo tắt trong lúc tropero khởi động lại: mỗi lần thử mất một phút, và quãng chờ vẫn dài dần tới 30 giây.
+    let state = { everRan: true, failures: 0 };
+    const delays: number[] = [];
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const next = afterExit(state, { code: 78, signal: null, uptimeMs: 61_000 });
+      assert.ok("state" in next);
+      state = next.state;
+      delays.push(next.delayMs);
+    }
+    assert.deepEqual(delays, [2_000, 4_000, 8_000, 16_000, 30_000, 30_000]);
   });
 
   it("refuses to start the daemon on a config file with an unknown setting, and names it", () => {

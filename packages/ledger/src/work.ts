@@ -847,12 +847,15 @@ export class WorkStore {
 
   /**
    * Bỏ lời xin của các mục đã có kết cục trước `before` (D64): mục, quyết định, lý do và kết cục ở lại. Mục còn mở giữ lời xin dù cũ
-   * tới đâu, và mục đã duyệt mà việc chưa xong cũng vậy: nó có thể trở lại hàng chờ với đúng lời đó.
+   * tới đâu, và mục đã duyệt mà việc chưa xong cũng vậy: nó có thể trở lại hàng chờ với đúng lời đó. Việc chưa xong là: kết cục
+   * chưa được ghi, hoặc worktree mà mục nói tới (`subject` dạng `worktree:<id>`) còn đứng. Lần gỡ đã duyệt được nhận ra bằng chính
+   * lời xin đó khi tropero làm nốt sau một lần chết.
    */
   expireApprovalText(before: number, limit: number): number {
     return this.sql.run(
       "UPDATE approvals SET body = '' WHERE id IN (SELECT id FROM approvals WHERE state <> 'open' AND body <> '' AND decided_at < ?1 " +
-        "AND NOT (state = 'approved' AND payload IS NOT NULL AND finished_at IS NULL) ORDER BY decided_at LIMIT ?2)",
+        "AND NOT (state = 'approved' AND payload IS NOT NULL AND finished_at IS NULL) " +
+        "AND NOT (state = 'approved' AND subject IN (SELECT 'worktree:' || id FROM worktrees WHERE state IN ('preparing', 'ready'))) ORDER BY decided_at LIMIT ?2)",
       before,
       limit,
     );

@@ -71,7 +71,8 @@ export const inboxDecide = defineRpc({
 
 export const inboxAnswer = defineRpc({
   name: "inbox.answer",
-  input: z.object({ agent: z.string(), answer: z.string().min(1) }),
+  // `item`: khoá của mục người đang đọc. Tropero từ chối khi câu hỏi đó đã đóng, để lời này không rơi vào một câu hỏi khác.
+  input: z.object({ agent: z.string(), answer: z.string().min(1), item: z.string() }),
   output: outcome,
 });
 

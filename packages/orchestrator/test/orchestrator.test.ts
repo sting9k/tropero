@@ -1077,6 +1077,24 @@ describe("questions nobody answers", () => {
     assert.equal(w.ledger.resultsOf(scout.id)[0]?.body, "ON-MAIN");
   });
 
+  it("with no level above asked (questionEscalateAfterMs = 0), brings the question to the user once the reminders have run out, and tells no owner's owner", async () => {
+    const humans: InboxItem[] = [];
+    const w = await world({}, { onNeedsHuman: (question) => humans.push(question), limits: { stalledAfterMs: 0, questionRemindAfterMs: [5 * MINUTE, 10 * MINUTE], questionEscalateAfterMs: 0 } });
+    const top = await w.delegate("implementer", "Build it", busy("TOP", 60_000));
+    const leaf = await nest(w, top, "leaf-1", busy("WAITING", 30));
+    await w.ok(leaf, "await_owner", { question: "Which schema?" });
+    await w.host.waitForTurn(leaf.hostSessionId, 1_000);
+
+    // Hai lượt nhắc ở phút 5 và 15; mục này là của người ở phút 25.
+    w.advance(24 * MINUTE);
+    await quiesce(w);
+    assert.equal(humans.length, 0);
+    w.advance(MINUTE);
+    await quiesce(w);
+    assert.deepEqual(humans.map((item) => [item.kind, item.session]), [["question", "leaf-1"]]);
+    assert.deepEqual(await w.leadInbox(), [], "the level above was not told");
+  });
+
   it("raises a question its owner ignores to the owner's owner, then to the user, and repeats it there", async () => {
     const humans: InboxItem[] = [];
     const w = await world({}, { onNeedsHuman: (question) => humans.push(question), limits: { stalledAfterMs: 0 } });

@@ -465,6 +465,7 @@ export class Orchestrator implements ToolSurface {
       ledger: this.ledger,
       mcpUrl: options.mcpUrl ?? null,
       providers: options.attach?.providers ?? [],
+      secret: options.attach?.secret ?? "",
       admit: (operation) => {
         this.day.requireOpen(null, operation, "session");
         if (haltedAll(this.ledger)) {
@@ -1737,10 +1738,23 @@ export class Orchestrator implements ToolSurface {
    * Người dùng trả lời thẳng một câu hỏi đang mở, thay cho chủ của agent. Dùng được với mọi câu hỏi, ở mọi lúc:
    * đây là lối ra khi chủ bỏ quên, bận, hoặc không còn ai trò chuyện với nó. Chủ được báo lại để không trả lời lần nữa.
    * Tên là một ghế giám sát đang hỏi người bằng `ask_user` thì lời này trả lời nó; `closed` là số câu được đóng.
+   * `item`: khoá của mục hàng chờ mà người đang đọc lúc trả lời (ví dụ `notice:12`). Mục đó đã đóng thì lời này bị từ chối, thay vì
+   * rơi vào một câu hỏi khác của cùng phiên mà người chưa đọc.
    */
-  async answerAsUser(input: { agent: string; answer: string }): Promise<{ handle: string; owner: string | null; closed?: number }> {
+  async answerAsUser(input: { agent: string; answer: string; item?: string }): Promise<{ handle: string; owner: string | null; closed?: number }> {
     const operation = "orchestrator.answerAsUser";
     const target = this.ledger.findSessionByHandle(input.agent);
+    if (input.item !== undefined && target && target.closedAt === null) {
+      const open = [...this.asks.openOf(target.id).map((ask) => `ask:${ask.id}`), ...[this.ledger.openQuestion(target.id)].flatMap((question) => (question ? [`notice:${question.id}`] : []))];
+      if (!open.includes(input.item)) {
+        throw new TroperoError({
+          category: "invalid_request",
+          operation,
+          message: `The question of ${input.agent} that you were reading is closed, so your answer was not sent.`,
+          nextAction: open.length > 0 ? `${input.agent} has another question open: read it in "tropero inbox" before you answer.` : `${input.agent} is not waiting for an answer any more.`,
+        });
+      }
+    }
     // Một ghế giám sát đang hỏi người (D104): lời này là câu trả lời cho nó, và đóng mọi câu nó đang để mở.
     const closed = target && target.closedAt === null && this.asks.openOf(target.id).length > 0 ? await this.asks.answer(target, input.answer.trim()) : 0;
     if (target && closed > 0) return { handle: input.agent, owner: null, closed };
@@ -2761,6 +2775,7 @@ export class Orchestrator implements ToolSurface {
       ...this.halts.counts,
       ...this.remote.counts,
       ...this.triggers.counts,
+      ...this.attachments.counts,
     };
   }
 
@@ -2773,6 +2788,7 @@ export class Orchestrator implements ToolSurface {
     this.repeats.delete(id);
     this.compacted.delete(id);
     this.roots.forget(id);
+    this.attachments.closed(id);
   }
 
   /** Giữ các bảng trong bộ nhớ và sổ cái ở kích thước của việc đang chạy, không phải của mọi việc đã từng chạy. */
@@ -3274,6 +3290,7 @@ export class Orchestrator implements ToolSurface {
    * 1. Nhắc chủ: mục đó được giao lại, tức là mở một lượt mới của chủ, theo các quãng `questionRemindAfterMs`.
    * 2. Leo thang: cứ mỗi `questionEscalateAfterMs`, báo cho cấp trên kế tiếp của chủ. Cấp trên thúc chủ, không làm thay.
    * 3. Hết cấp trên thì mục đó vào hàng chờ người; từ đó nhịp gọi người chung lo việc nhắc (`HumanCalls`).
+   * `questionEscalateAfterMs = 0` bỏ bước 2, không bỏ bước 3: không cài đặt nào làm một câu hỏi nằm im mãi.
    * Không bước nào tự huỷ câu hỏi hay tự dừng agent.
    */
   private followUpQuestions(connected: boolean): void {
@@ -3292,8 +3309,16 @@ export class Orchestrator implements ToolSurface {
       }
 
       const step = this.limits.questionEscalateAfterMs;
-      if (step <= 0) continue;
       if (item.humanAt !== null) continue;
+      if (step <= 0) {
+        // Không hỏi cấp trên nào: mục này là của người khi các lượt nhắc đã hết, sau thêm một quãng bằng quãng nhắc cuối.
+        // Tính theo giờ, không theo số lượt đã nhắc: lời nhắc không tới được chủ cũng không giữ mục này lại mãi.
+        const waits = this.limits.questionRemindAfterMs;
+        if (now - item.createdAt < waits.reduce((sum, wait) => sum + wait, 0) + (waits.at(-1) ?? 0)) continue;
+        this.counters.escalations++;
+        this.ledger.escalateQuestion(item.id, true);
+        continue;
+      }
       // Tính từ lần leo trước, không từ lúc mở: sau một quãng tropero tắt, mỗi cấp vẫn có đủ một quãng để xử lý.
       if (now - (item.escalatedAt ?? item.createdAt) < step) continue;
       // Bậc thứ n đi tới tổ tiên thứ n phía trên chủ của agent.

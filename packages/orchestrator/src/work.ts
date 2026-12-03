@@ -12,6 +12,7 @@ import type { Evidence } from "./evidence.ts";
 import type { Intents, Said } from "./intent.ts";
 import { Contests } from "./contests.ts";
 import { GateLine } from "./gates.ts";
+import { haltedAll } from "./halts.ts";
 import { Isolation } from "./isolation.ts";
 import { normalizeLane } from "./lanes.ts";
 import { assignmentBrief, plural, quoteAgentText, quotePath, truncateMiddle, workStopMessage, type AssignmentView, type WorkReportView } from "./messages.ts";
@@ -400,6 +401,8 @@ export class Work {
       const unlessHalted = () => {
         const giver = this.ledger.getSession(assignment.delegatedBy);
         if (giver && giver.closedAt === null && giver.haltedAt !== null) throw new Error(`the user halted ${giver.handle ?? giver.id} before ${assignment.handle} was opened. Give the work again if it is still wanted`);
+        // Ghế giao việc đã đóng thì không còn mốc dừng nào để xét: người vừa dừng mọi phiên thì ghế mới này cũng không mở (D119).
+        if ((!giver || giver.closedAt !== null) && haltedAll(this.ledger)) throw new Error(`the user halted every session before ${assignment.handle} was opened. Give the work again if it is still wanted`);
       };
       const setup = declaration.worktree.setup;
       if (setup !== null) {
@@ -539,7 +542,8 @@ export class Work {
       if (owner && owner.closedAt === null) {
         try {
           // Ứng viên không có trong bảng, hoặc chủ đã ghép một bản khác của nhóm: không ai còn chờ nhánh này (D91).
-          if (!(await this.contests.released(agent.id, worktree)) && (await this.inspect(worktree)).unmerged) return void this.retries.set(worktree.id, { at: this.clock.now() + RETRY_MS, why: "its branch is not in its owner's branch yet" });
+          // Chưa ghép thì soi lại thưa: chỉ chủ đổi được điều đó, và mỗi lần soi là vài lệnh Git trên mỗi worktree đang đứng.
+          if (!(await this.contests.released(agent.id, worktree)) && (await this.inspect(worktree)).unmerged) return void this.retries.set(worktree.id, { at: this.clock.now() + RECHECK_MS, why: "its branch is not in its owner's branch yet" });
         } catch (error) {
           return void this.retries.set(worktree.id, { at: this.clock.now() + RETRY_MS, why: messageOf(error) });
         }

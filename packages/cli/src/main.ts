@@ -77,11 +77,56 @@ interface Parsed {
   flags: Map<string, string | true>;
 }
 
-/** `["definitions", "--cwd", "/repo", "--json"]` → positional `["definitions"]`, flags `{cwd: "/repo", json: true}`. */
+/** Cờ mang giá trị: từ đứng sau nó là giá trị, không phải đối số. */
+const VALUED = ["cwd", "paseo", "port", "provider", "title", "notify", "add", "mode", "clone", "repo", "project", "on", "say", "from", "per-day", "tokens-per-day"];
+
+/** Cờ của từng lệnh. Cờ không có ở đây bị từ chối: gõ nhầm một cờ, hay `tropero lead --help`, không được lặng lẽ làm việc khác. */
+/** `--mode` chỉ có nghĩa với Lead; với Manager và Chief daemon từ chối nó bằng câu nói vì sao. */
+const SEAT_FLAGS = ["provider", "cwd", "title", "mode"];
+const FLAGS: Record<string, readonly string[]> = {
+  serve: ["paseo", "port", "strict", "no-rooms", "notify", "no-supervise"],
+  lead: SEAT_FLAGS,
+  manager: SEAT_FLAGS,
+  chief: SEAT_FLAGS,
+  close: [],
+  config: ["json"],
+  status: ["json", "environment"],
+  stats: ["json"],
+  intent: [],
+  audit: ["json"],
+  call: [],
+  renew: ["mode", "no-note"],
+  stop: [],
+  halt: ["staff", "all"],
+  resume: ["all"],
+  inbox: ["all", "json"],
+  approve: ["yes"],
+  deny: [],
+  answer: [],
+  budget: ["add", "environment"],
+  room: ["json"],
+  definitions: ["cwd", "json"],
+  prepare: ["clone"],
+  trigger: ["repo", "on", "say", "project", "from", "auto", "no-auto", "per-day", "tokens-per-day", "provider", "replace", "json"],
+  plugin: [],
+  trust: [],
+  untrust: [],
+  version: [],
+  help: [],
+};
+
+/**
+ * `["definitions", "--cwd", "/repo", "--json"]` → positional `["definitions"]`, flags `{cwd: "/repo", json: true}`.
+ * Sau một `--` đứng riêng, mọi từ là đối số: đó là cách đưa một đoạn văn bắt đầu bằng `--`.
+ */
 function parseArgs(argv: string[], valued: string[]): Parsed {
   const parsed: Parsed = { positional: [], flags: new Map() };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i] as string;
+    if (arg === "--") {
+      parsed.positional.push(...argv.slice(i + 1));
+      break;
+    }
     if (!arg.startsWith("--")) {
       parsed.positional.push(arg);
       continue;
@@ -171,7 +216,7 @@ async function plugin(args: Parsed, io: CliIo): Promise<number> {
 async function trigger(args: Parsed, io: CliIo): Promise<number> {
   const { TriggerFiles, checkSource } = await import("./triggers.ts");
   const { loadConfig } = await import("./config.ts");
-  const { controlRequest } = await import("./daemon.ts");
+  const { controlRequest, isNotRunning } = await import("./daemon.ts");
   type Overview = import("@tropero/orchestrator").TriggerOverview & { problem: string | null };
   const home = troperoHome();
   const files = new TriggerFiles(home);
@@ -184,7 +229,8 @@ async function trigger(args: Parsed, io: CliIo): Promise<number> {
   const name = args.positional[2] ?? "";
 
   if (action === "list") {
-    const overview = await controlRequest<Overview>(home, "GET", "triggers").catch(() => null);
+    // Daemon không chạy thì danh sách vẫn in được từ file; mọi lỗi khác (một daemon của bản khác) phải tới người.
+    const overview = await controlRequest<Overview>(home, "GET", "triggers").catch((error: unknown) => (isNotRunning(error) ? null : Promise.reject(error)));
     if (args.flags.has("json")) {
       io.out(JSON.stringify(overview ?? { sources: files.sources().map((source) => ({ source })), problem: files.problem }, null, 2));
       return 0;
@@ -298,6 +344,8 @@ function trust(args: Parsed, io: CliIo, trusted: boolean): number {
 
 /** Mã thoát của tiến trình làm việc khi nó tự dừng vì một lỗi không chạy tiếp được. Bộ giám sát khởi động lại. */
 const EXIT_FATAL = 70;
+/** Mã thoát của tiến trình làm việc khi nó hỏng trước lúc nghe ở cổng: không nối được Paseo, cổng bận, sổ cái không mở được. */
+const EXIT_START = 78;
 
 /**
  * Bộ giám sát: chạy daemon thành tiến trình con và khởi động lại khi nó chết bất ngờ (crash, bị giết, quá bộ nhớ).
@@ -305,6 +353,25 @@ const EXIT_FATAL = 70;
  * Khoảng chờ gấp đôi dần tới 30 giây; chạy ổn một phút thì tính lại từ đầu. Lần khởi động đầu thất bại thì không thử lại:
  * đó là lỗi cấu hình (sai địa chỉ Paseo, cổng bận), người dùng cần thấy ngay.
  */
+/** Điều bộ giám sát nhớ giữa hai lần chạy: tiến trình con đã từng chạy được chưa, và đã hỏng liền mấy lần. */
+export interface Supervision {
+  everRan: boolean;
+  failures: number;
+}
+
+/**
+ * Tiến trình con vừa thoát bất ngờ: dừng hẳn với mã nào, hay chờ bao lâu rồi chạy lại.
+ * Ví dụ: `afterExit({ everRan: false, failures: 0 }, { code: 78, signal: null, uptimeMs: 65_000 })` → `{ stop: 1 }`.
+ */
+export function afterExit(before: Supervision, exit: { code: number | null; signal: NodeJS.Signals | null; uptimeMs: number }): { stop: number } | { state: Supervision; delayMs: number } {
+  // Một lần khởi động hỏng không phải một lần chạy, dù nó hỏng sau bao lâu: chờ Paseo trả lời có thể mất một phút.
+  const ran = exit.code !== EXIT_START;
+  const everRan = before.everRan || (ran && exit.uptimeMs > 10_000);
+  if (!everRan && exit.code !== EXIT_FATAL && exit.signal === null) return { stop: exit.code === EXIT_START ? 1 : (exit.code ?? 1) };
+  const failures = ran && exit.uptimeMs > 60_000 ? 0 : before.failures + 1;
+  return { state: { everRan, failures }, delayMs: Math.min(30_000, 1_000 * 2 ** Math.min(failures, 5)) };
+}
+
 async function supervise(argv: string[], io: CliIo): Promise<number> {
   let stopping = false;
   let child: ReturnType<typeof spawn> | null = null;
@@ -315,8 +382,7 @@ async function supervise(argv: string[], io: CliIo): Promise<number> {
   process.on("SIGINT", () => forward("SIGINT"));
   process.on("SIGTERM", () => forward("SIGTERM"));
 
-  let everRan = false;
-  let failures = 0;
+  let state: Supervision = { everRan: false, failures: 0 };
   for (;;) {
     const started = Date.now();
     child = spawn(process.execPath, [...process.execArgv, process.argv[1] as string, "serve", "--no-supervise", ...argv], { stdio: "inherit" });
@@ -324,14 +390,12 @@ async function supervise(argv: string[], io: CliIo): Promise<number> {
       child?.once("exit", (code, signal) => resolve({ code, signal }));
       child?.once("error", () => resolve({ code: 1, signal: null }));
     });
-    const uptime = Date.now() - started;
     if (stopping || exit.code === 0) return exit.code ?? 0;
-    if (uptime > 10_000) everRan = true;
-    if (!everRan && exit.code !== EXIT_FATAL && exit.signal === null) return exit.code ?? 1;
-    failures = uptime > 60_000 ? 0 : failures + 1;
-    const delay = Math.min(30_000, 1_000 * 2 ** Math.min(failures, 5));
-    io.err(`[tropero] the daemon stopped unexpectedly (${exit.signal ?? `exit code ${exit.code}`}); restarting in ${Math.round(delay / 1000)}s`);
-    await new Promise((resolve) => setTimeout(resolve, delay));
+    const next = afterExit(state, { ...exit, uptimeMs: Date.now() - started });
+    if ("stop" in next) return next.stop;
+    state = next.state;
+    io.err(`[tropero] the daemon ${exit.code === EXIT_START ? "could not start" : "stopped unexpectedly"} (${exit.signal ?? `exit code ${exit.code}`}); ${exit.code === EXIT_START ? "trying" : "restarting"} in ${Math.round(next.delayMs / 1000)}s`);
+    await new Promise((resolve) => setTimeout(resolve, next.delayMs));
     if (stopping) return 0;
   }
 }
@@ -371,10 +435,12 @@ async function serve(args: Parsed, io: CliIo, argv: string[]): Promise<number> {
   process.once("SIGINT", finish);
   process.once("SIGTERM", finish);
 
-  const host = new PaseoHost({ url: config.get<string>("paseoUrl"), ...(process.env.TROPERO_PASEO_PASSWORD ? { password: process.env.TROPERO_PASEO_PASSWORD } : {}) });
-  await host.connect();
+  let host: InstanceType<typeof PaseoHost> | null = null;
   let daemon;
   try {
+    host = new PaseoHost({ url: config.get<string>("paseoUrl"), ...(process.env.TROPERO_PASEO_PASSWORD ? { password: process.env.TROPERO_PASEO_PASSWORD } : {}) });
+    io.err(`[tropero] connecting to Paseo at ${config.get<string>("paseoUrl")}`);
+    await host.connect();
     daemon = await startDaemon({
       home: troperoHome(),
       host,
@@ -398,8 +464,11 @@ async function serve(args: Parsed, io: CliIo, argv: string[]): Promise<number> {
       ...(config.get<boolean>("rooms") ? {} : { rooms: false as const }),
     });
   } catch (error) {
-    await host.close();
-    throw error;
+    await host?.close().catch(() => {});
+    // Mã thoát riêng: bộ giám sát không thử lại lần khởi động đầu, và không coi một lần khởi động hỏng chậm là một lần đã chạy.
+    const next = isTroperoError(error) && error.nextAction ? `\n${error.nextAction}` : "";
+    io.err(`error: ${error instanceof Error ? error.message : String(error)}${next}`);
+    return EXIT_START;
   }
   await done;
   await daemon.close();
@@ -1024,8 +1093,18 @@ export function run(argv: string[], terminal: CliIo): number | Promise<number> {
     return 1;
   };
   try {
-    const args = parseArgs(argv[0] === "--version" ? ["version"] : argv, ["cwd", "paseo", "port", "provider", "title", "notify", "add", "mode", "clone", "repo", "project", "on", "say", "from", "per-day", "tokens-per-day"]);
-    switch (args.positional[0]) {
+    const args = parseArgs(argv[0] === "--version" ? ["version"] : argv, VALUED);
+    if (args.flags.has("help")) {
+      io.out(USAGE);
+      return 0;
+    }
+    const command = args.positional[0];
+    const stray = command !== undefined && Object.hasOwn(FLAGS, command) ? [...args.flags.keys()].find((flag) => !FLAGS[command]?.includes(flag)) : undefined;
+    if (stray !== undefined) {
+      io.err(`"tropero ${command}" has no option --${stray}. "tropero help" lists the options of each command; text that starts with -- goes after a lone --.`);
+      return 2;
+    }
+    switch (command) {
       case "serve":
         return serve(args, io, argv).catch(fail);
       case "inbox":
@@ -1043,7 +1122,7 @@ export function run(argv: string[], terminal: CliIo): number | Promise<number> {
       case "lead":
       case "manager":
       case "chief":
-        return seat(args.positional[0], args, io).catch(fail);
+        return seat(command, args, io).catch(fail);
       case "close":
         return close(args, io).catch(fail);
       case "status":
@@ -1086,7 +1165,7 @@ export function run(argv: string[], terminal: CliIo): number | Promise<number> {
         io.out(USAGE);
         return 0;
       default:
-        io.err(`unknown command "${args.positional[0]}"\n\n${USAGE}`);
+        io.err(`unknown command "${command}"\n\n${USAGE}`);
         return 2;
     }
   } catch (error) {

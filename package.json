@@ -6,7 +6,7 @@
   "description": "Multi-tier orchestration (Agent, Lead, Manager, Chief) for coding agents, running next to the Paseo daemon.",
   "license": "Apache-2.0",
   "engines": {
-    "node": ">=24"
+    "node": ">=24.2"
   },
   "workspaces": [
     "packages/*"

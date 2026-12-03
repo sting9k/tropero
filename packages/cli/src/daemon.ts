@@ -1,10 +1,10 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
-import { TroperoError, toTroperoError } from "@tropero/core";
+import { TroperoError, isTroperoError, toTroperoError } from "@tropero/core";
 import { TrustStore, installPlaybooks, loadRoster, resolveRosterDirs } from "@tropero/definitions";
 import { MIN_GIT, gitVersion } from "@tropero/git";
 import type { HostAdapter } from "@tropero/host";
@@ -41,7 +41,7 @@ export interface DaemonOptions {
   rooms?: Rooms | false;
   /**
    * Lệnh shell chạy mỗi khi một mục vào hàng chờ của người (hoặc vẫn nằm đó sau một quãng nữa), ví dụ để bắn thông báo ra màn hình.
-   * Chi tiết nằm trong biến môi trường: `TROPERO_EVENT` (`question`, `alert`, `budget`, `renew`, `approval`, `ask`), `TROPERO_SUBJECT`, `TROPERO_SESSION`, `TROPERO_TREE`,
+   * Chi tiết nằm trong biến môi trường: `TROPERO_EVENT` (`question`, `alert`, `budget`, `renew`, `approval`, `ask`, `trigger`), `TROPERO_SUBJECT`, `TROPERO_SESSION`, `TROPERO_TREE`,
    * `TROPERO_OWNER`, `TROPERO_TITLE`, `TROPERO_WHAT`, `TROPERO_TEXT`, `TROPERO_NEXT`, `TROPERO_WAITING_SECONDS`.
    */
   notifyCommand?: string | null;
@@ -145,9 +145,39 @@ const describeWait = (ms: number) => (ms < 90_000 ? `${Math.round(ms / 1000)}s` 
  * Tiến trình tropero: nối sổ cái với host, chạy bộ điều phối, và mở một cổng HTTP cục bộ cho
  * `/mcp` (agent gọi tool), `/control/*` (CLI điều khiển) và `/hooks/<tên nguồn>` (trigger từ ngoài, D114).
  */
+/**
+ * Khoá suy ra token của phiên mở tay (D121): một file chỉ người chủ đọc được, sinh ở lần chạy đầu. Nó không nằm trong sổ cái,
+ * nên một bản chép của sổ cái không cho ai một token nào (D126).
+ */
+function attachSecret(home: string): string {
+  const file = path.join(home, "attach-secret");
+  try {
+    const kept = readFileSync(file, "utf8").trim();
+    if (kept !== "") return kept;
+  } catch {
+    // Chưa có file: lần chạy đầu.
+  }
+  const secret = randomBytes(32).toString("base64url");
+  writeFileSync(file, `${secret}\n`, { mode: 0o600 });
+  return secret;
+}
+
 export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const log = options.log ?? (() => {});
-  mkdirSync(options.home, { recursive: true });
+  // Thư mục dữ liệu giữ lời của người, kết quả của agent và các khoá: chỉ người chủ vào được (D126).
+  mkdirSync(options.home, { recursive: true, mode: 0o700 });
+  try {
+    chmodSync(options.home, 0o700);
+  } catch (error) {
+    // Thư mục của người khác (ví dụ `TROPERO_HOME=/tmp`): không chạy ở nơi không khoá được.
+    throw new TroperoError({
+      category: "invalid_request",
+      operation: "daemon.start",
+      message: `tropero could not make its data directory, ${options.home}, readable by you alone.`,
+      nextAction: "Give tropero a directory of its own that you own: set TROPERO_HOME to one, or leave it unset for ~/.tropero.",
+      cause: error,
+    });
+  }
   const ledger = Ledger.open(path.join(options.home, "ledger.db"));
   const holder = `pid:${process.pid}:${randomBytes(4).toString("hex")}`;
   try {
@@ -167,8 +197,15 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   try {
     const server = http.createServer();
     await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(options.port ?? DEFAULT_PORT, "127.0.0.1", resolve);
+      const port = options.port ?? DEFAULT_PORT;
+      server.once("error", (error: NodeJS.ErrnoException) =>
+        reject(
+          error.code === "EADDRINUSE"
+            ? new TroperoError({ category: "invalid_request", operation: "daemon.listen", message: `Port ${port} on 127.0.0.1 is in use.`, nextAction: 'If another "tropero serve" runs, stop it first. Otherwise choose a port: tropero config set port <number>.' })
+            : error,
+        ),
+      );
+      server.listen(port, "127.0.0.1", resolve);
     });
     closers.push(
       () =>
@@ -230,6 +267,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       ...(options.lead ? { lead: options.lead } : {}),
       attach: {
         providers: options.attach ?? [],
+        secret: attachSecret(options.home),
         onAdopted: (seat) => log(`${seat.handle} is a session the user opened themself in ${seat.cwd} (${seat.provider}): it used a tropero tool, and is a Lead from now on`),
       },
       ...(work ? { work } : {}),
@@ -271,7 +309,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     };
     const startedAt = Date.now();
 
-    const mcp = createMcpHandler({ resolveToken: (token) => ledger.resolveToken(token), surface: orchestrator, onList: (token, names) => ledger.noteListed(token, names) });
+    const mcp = createMcpHandler({ version: VERSION, resolveToken: (token) => ledger.resolveToken(token), surface: orchestrator, onList: (token, names) => ledger.noteListed(token, names) });
     const status = (): StatusReport => {
       const trees = orchestrator.trees();
       return {
@@ -418,11 +456,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           return send(200, { ...decided, said: describeDecision(decided, { reason: !decided.approved && typeof body.note === "string" && body.note.trim() !== "" }) });
         }
         if (req.method === "POST" && route === "answer") {
-          const body = (await readBody(req)) as { agent?: unknown; answer?: unknown };
+          const body = (await readBody(req)) as { agent?: unknown; answer?: unknown; item?: unknown };
           if (typeof body.agent !== "string" || typeof body.answer !== "string" || body.answer.trim() === "") {
             throw new TroperoError({ category: "invalid_request", operation: "control.answer", message: '"agent" and a non-empty "answer" are required.' });
           }
-          const answered = await orchestrator.answerAsUser({ agent: body.agent, answer: body.answer });
+          const answered = await orchestrator.answerAsUser({ agent: body.agent, answer: body.answer, ...(typeof body.item === "string" ? { item: body.item } : {}) });
           log(`the user answered ${answered.closed ? `what ${answered.handle} asked them` : `the question of ${answered.handle}`}`);
           return send(200, { ...answered, said: describeAnswer(answered) });
         }
@@ -530,7 +568,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     });
 
     const info: DaemonInfo = { pid: process.pid, port, adminToken, startedAt: Date.now(), version: VERSION };
-    writeFileSync(infoFile(options.home), `${JSON.stringify(info, null, 2)}\n`, { mode: 0o600 });
+    // Ghi qua file tạm: lệnh và plugin đọc file này bất cứ lúc nào, và không bao giờ thấy một nửa.
+    writeFileSync(`${infoFile(options.home)}.tmp`, `${JSON.stringify(info, null, 2)}\n`, { mode: 0o600 });
+    renameSync(`${infoFile(options.home)}.tmp`, infoFile(options.home));
     closers.push(() => rmSync(infoFile(options.home), { force: true }));
     log(`listening on http://127.0.0.1:${port} (host ${options.host.info().host} ${options.host.info().version ?? "unknown"})`);
 
@@ -541,6 +581,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   }
 }
 
+/** Daemon không chạy. Một lệnh làm được việc của nó mà không cần daemon thì nhận ra đúng lỗi này bằng `isNotRunning`. */
+const NOT_RUNNING = "The tropero daemon is not running.";
+const notRunning = () => new TroperoError({ category: "host_unavailable", operation: "daemon.connect", message: NOT_RUNNING, nextAction: 'Start it with "tropero serve".' });
+export const isNotRunning = (error: unknown): boolean => isTroperoError(error) && error.message === NOT_RUNNING;
+
 /** Đọc `daemon.json` và kiểm tra tiến trình còn sống. */
 export function readDaemonInfo(home: string): DaemonInfo {
   let info: DaemonInfo;
@@ -549,14 +594,7 @@ export function readDaemonInfo(home: string): DaemonInfo {
   } catch {
     info = { pid: 0, port: 0, adminToken: "", startedAt: 0, version: VERSION };
   }
-  if (!info.pid || !pidAlive(info.pid)) {
-    throw new TroperoError({
-      category: "host_unavailable",
-      operation: "daemon.connect",
-      message: "The tropero daemon is not running.",
-      nextAction: 'Start it with "tropero serve".',
-    });
-  }
+  if (!info.pid || !pidAlive(info.pid)) throw notRunning();
   // Sau một lần nâng cấp, daemon cũ còn chạy: nó có thể lặng lẽ bỏ qua điều một lệnh mới gửi. Không nói chuyện nửa chừng.
   if (info.version !== VERSION) {
     throw new TroperoError({
@@ -576,6 +614,9 @@ export async function controlRequest<T>(home: string, method: "GET" | "POST", ro
     method,
     headers: { authorization: `Bearer ${info.adminToken}`, "content-type": "application/json" },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  }).catch(() => {
+    // File của một daemon đã chết còn nằm lại, và số tiến trình của nó nay thuộc về một tiến trình khác: cổng không ai nghe.
+    throw notRunning();
   });
   const payload = (await response.json()) as { error?: { message?: string; category?: string; nextAction?: string | null } };
   if (!response.ok) {

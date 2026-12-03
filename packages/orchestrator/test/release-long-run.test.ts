@@ -27,7 +27,7 @@ describe("six simulated weeks of delegated tasks, hand-opened Leads, mail, quest
       {},
       {
         ...TOOLS,
-        attach: { providers: ["fake"] },
+        attach: { providers: ["fake"], secret: "s" },
         peers: true,
         trusted: () => true,
         work: { dir: project() },
@@ -110,7 +110,7 @@ describe("six simulated weeks of delegated tasks, hand-opened Leads, mail, quest
     }
 
     // Bảng trong bộ nhớ: cuối mỗi ngày không còn gì của việc đã xong, và thứ theo dõi theo phiên chỉ có cho phiên đang mở.
-    const tables = ["starting", "seating", "renewing", "hints", "dirty", "watched", "compacted", "cutTurns", "requestsRunning", "haltsActive", "triggersRunning", "preparingWork", "settlingWorktrees", "removalQueues", "submissionQueues", "gateLines"];
+    const tables = ["starting", "seating", "renewing", "hints", "dirty", "watched", "compacted", "cutTurns", "requestsRunning", "haltsActive", "triggersRunning", "preparingWork", "settlingWorktrees", "removalQueues", "submissionQueues", "gateLines", "adopting", "unnamedLeads"];
     for (const [index, { stats, counts }] of days.entries()) {
       assert.deepEqual(Object.fromEntries(tables.map((name) => [name, stats[name]])), Object.fromEntries(tables.map((name) => [name, 0])), `day ${index + 1}`);
       assert.ok((stats.watchedStatuses ?? 0) <= counts.openSessions && (stats.repeats ?? 0) <= counts.openSessions, `day ${index + 1}: status and repeat tracking are kept only for open sessions (${stats.watchedStatuses}, ${stats.repeats}, ${counts.openSessions})`);
@@ -125,6 +125,9 @@ describe("six simulated weeks of delegated tasks, hand-opened Leads, mail, quest
       assert.ok(peak(late, (day) => day.counts[name]) <= peak(early, (day) => day.counts[name]), `${name} in the last two weeks: ${peak(late, (day) => day.counts[name])}, in the first two: ${peak(early, (day) => day.counts[name])}`);
     }
     assert.ok(peak(late, (day) => day.deliveries) <= 30 * sources.length, `deliveries remembered: ${peak(late, (day) => day.deliveries)}`);
+    // Mỗi phiên giữ một token (phiên đã đóng còn được tiếp tục). Phần dư là của phiên mở tay chưa gọi tool, và nó không tăng.
+    const spare = (day: (typeof days)[number]) => day.counts.tokens - day.counts.sessions;
+    assert.ok(peak(late, spare) <= peak(early, spare), `tokens beyond one a session in the last two weeks: ${peak(late, spare)}, in the first two: ${peak(early, spare)}`);
 
     // Chữ: mỗi ngày BULK_KB_A_DAY kB đi vào, và sau hạn lưu không thân nào ở lại. Thứ còn tăng là các dòng khung, đo được 40 kB một
     // ngày với lượng việc này; một thân văn bản bị giữ lại mỗi ngày thêm ít nhất 52 kB.

@@ -235,6 +235,12 @@ describe("Paseo specifics", { skip }, () => {
       assert.equal(ledger.getSession(working.id)?.attention, null);
 
       await restartDaemon();
+      // Từ đây, mọi lượt kết thúc của phiên này phải còn được báo: trần token của provider báo theo lượt đếm bằng chính sự kiện đó.
+      const announced: string[] = [];
+      const stopListening = host.subscribe((event) => {
+        if (event.type === "turn_ended" && event.sessionId === working.hostSessionId) announced.push(event.outcome.kind);
+      });
+      t.after(stopListening);
       const deadline = Date.now() + 60_000;
       while (!host.isConnected()) {
         if (Date.now() > deadline) assert.fail("did not reconnect within 60 seconds");
@@ -263,6 +269,9 @@ describe("Paseo specifics", { skip }, () => {
       const marked = transcript.filter((e) => e.role === "user" && e.text.includes(messageMarker(queued)));
       assert.equal(marked.filter((e) => e.turnId !== null).length, 1, "the agent must process the message exactly once");
       assert.match(assistantText(transcript), /AFTERRESTART/);
+      const announcedBy = Date.now() + 20_000;
+      while (!announced.includes("completed") && Date.now() < announcedBy) await sleep(500);
+      assert.ok(announced.includes("completed"), `the turn that ran after the restart was never announced as ended (events: ${JSON.stringify(announced)})`);
     } finally {
       runtime.stop();
       for (const row of ledger.listOpenSessions()) await host.terminate(row.hostSessionId).catch(() => {});

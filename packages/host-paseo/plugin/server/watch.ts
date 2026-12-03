@@ -41,11 +41,15 @@ export function watcher(read: () => Promise<TreeEvent>, everyMs = 3_000) {
     reading = true;
     try {
       const event = await read();
+      // Người xem cuối đã rời trong lúc đọc: bản này sẽ cũ đi trước khi có ai nhìn, nên không giữ.
+      if (watching.size === 0) return;
       const text = JSON.stringify(event);
       if (text !== shown?.text) {
         shown = { text, event };
         for (const push of watching) send(push, event);
       }
+    } catch {
+      // Một lần đọc hỏng không dừng vòng: nhịp sau đọc lại.
     } finally {
       reading = false;
       if (watching.size > 0) timer = setTimeout(() => void tick(), everyMs);

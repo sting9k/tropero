@@ -96,7 +96,8 @@ export function build(repo: string, outDir: string, options: { public?: boolean 
       dependencies[name] = range;
     }
     for (const entry of readdirSync(path.join(repo, dir), { withFileTypes: true })) {
-      if (!entry.isDirectory() || NOT_SHIPPED.has(entry.name)) continue;
+      // Ở gốc một gói, chỉ tài liệu đi theo: README của cả bản cài dẫn tới chúng.
+      if (entry.isDirectory() ? NOT_SHIPPED.has(entry.name) : !entry.name.endsWith(".md")) continue;
       cpSync(path.join(repo, dir, entry.name), path.join(outDir, dir, entry.name), { recursive: true, filter: (source) => !DEV_FILES.has(path.basename(source)) });
     }
     for (const file of filesUnder(path.join(repo, dir, "src"))) {

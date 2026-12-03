@@ -422,7 +422,7 @@ export class Supervision {
     const parts = [turnOf(seat)];
     if (seat.renewReason) parts.push(HEALTH[seat.renewReason] ?? seat.renewReason);
     if (seat.role === "lead") {
-      const agents = this.ledger.sessionsOfTree(seat.id).filter((session) => session.id !== seat.id && session.closedAt === null);
+      const agents = this.ledger.openSessionsOfTree(seat.id).filter((session) => session.id !== seat.id);
       const paused = agents.filter((agent) => this.ledger.openQuestion(agent.id) !== null).length;
       parts.push(agents.length === 0 ? "no agents open" : `${plural(agents.length, "agent", "agents")} open${paused > 0 ? ` (${paused} paused on a question)` : ""}`);
       const work = this.deps.work.line(seat);

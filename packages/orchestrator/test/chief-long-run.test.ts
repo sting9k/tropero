@@ -231,8 +231,9 @@ describe("a long run of a Chief setting up projects", () => {
           if (item.job) Object.assign(item.job, { stage: "wanted", mustSayMore: true });
           over();
         } else if (item.fate === "approve") {
-          if (item.kind === "stop" && chance(2)) {
+          if (item.kind === "stop" && (chance(2) || seen.killedMidApproval === 0)) {
             // Tiến trình chết giữa lúc làm việc người vừa duyệt: lần khởi động sau làm nốt, và kết cục tới Chief đúng một lần.
+            // Lần dừng được duyệt đầu tiên luôn đi đường này: số lần dừng trong một lượt chạy tuỳ nhịp máy, có khi chỉ hai.
             await killDuring(() => w.orchestrator.decide({ id: item.id, approve: true }));
             seen.killedMidApproval++;
           } else if (chance(3)) {

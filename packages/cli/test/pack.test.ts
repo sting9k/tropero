@@ -49,6 +49,11 @@ describe("the installable build (D125)", () => {
       const loaded = spawnSync(process.execPath, ["--input-type=module", "-e", `for (const file of ${JSON.stringify(modules.map((file) => pathToFileURL(file).href))}) await import(file);`], { encoding: "utf8", cwd: root });
       assert.deepEqual([loaded.status, loaded.stderr], [0, ""]);
 
+      // README đi cùng gói: mọi đường dẫn nó chỉ tới đều nằm trong gói.
+      const links = [...readFileSync(path.join(dir, "README.md"), "utf8").matchAll(/\]\((?!https?:|#)([^)#]+)/g)].map((match) => match[1] as string);
+      assert.deepEqual(links.filter((link) => !existsSync(path.join(dir, link))), []);
+      assert.ok(links.length > 0);
+
       assert.deepEqual(installed("version"), { code: 0, out: `${version}\n`, err: "" });
       assert.deepEqual(installed("help"), source("help"));
       // Định nghĩa agent đi cùng gói: cùng danh sách, đọc từ thư mục của bản cài.

@@ -175,7 +175,7 @@ export class Halts {
           if (!(isTroperoError(error) && error.category === "target_not_found")) turnKept.set(session.id, messageOf(error));
         }
       };
-      await Promise.all(seats.flatMap((seat) => ledger.sessionsOfTree(seat.id).filter((session) => session.closedAt === null)).map(cancel));
+      await Promise.all(seats.flatMap((seat) => ledger.openSessionsOfTree(seat.id)).map(cancel));
       for (const seat of seats) {
         try {
           const reports = await this.deps.stopAgents(seat, "Stopped because the user halted the session it worked for.", payload.operation);

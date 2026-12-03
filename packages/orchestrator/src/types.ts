@@ -421,7 +421,7 @@ export interface OrchestratorOptions {
    * Phiên người tự mở trong app của host (D121, D122): provider mà phiên như vậy được gắn tool, theo tên host gọi, ví dụ `claude`.
    * Bỏ trống hoặc rỗng: không phiên nào được gắn. `onAdopted`: một phiên như vậy vừa thành Lead.
    */
-  attach?: { providers: readonly string[]; onAdopted?: (seat: { handle: string; cwd: string; provider: string }) => void };
+  attach?: { providers: readonly string[]; secret: string; onAdopted?: (seat: { handle: string; cwd: string; provider: string }) => void };
   /** Model mà Lead và agent được chọn cho từng lần giao, dạng `provider/model` (D52). Rỗng (mặc định): không có lựa chọn nào. */
   modelChoices?: readonly string[];
   /** Số agent nhiều nhất mà một lần giao được mở cho cùng một việc (D79): 1 (mặc định, tắt), 2 hoặc 3. */

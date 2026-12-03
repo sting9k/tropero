@@ -12,7 +12,8 @@ type Theme = PluginScreenProps["theme"];
 const INBOX = ["tropero", "inbox"];
 
 /** Việc người sắp làm trên một mục, đang chờ họ gõ nốt rồi xác nhận. */
-type Draft = { item: InboxItem; approve: boolean } | null;
+/** Mục người đang quyết, theo khoá: nội dung luôn đọc từ hàng chờ mới nhất, và hộp thoại đóng khi mục đó rời hàng chờ. */
+type Draft = { key: string; approve: boolean } | null;
 
 /** Kết cục một việc, bằng đúng câu của tropero; rồi đọc lại hàng chờ. */
 function useOutcome() {
@@ -29,7 +30,7 @@ function field(theme: Theme) {
 }
 
 /** Trả lời một câu hỏi đang chờ người, ngay dưới câu hỏi. */
-function Answer({ theme, agent }: { theme: Theme; agent: string }) {
+function Answer({ theme, agent, item }: { theme: Theme; agent: string; item: string }) {
   const [text, setText] = useState("");
   const outcome = useOutcome();
   const send = useMutation({ mutationFn: useRpc(inboxAnswer), onSuccess: outcome, onError: (error) => outcome({ ok: false, said: error.message }) });
@@ -37,14 +38,14 @@ function Answer({ theme, agent }: { theme: Theme; agent: string }) {
     <View style={{ gap: 8 }}>
       <TextInput accessibilityLabel={`Your answer to ${agent}`} multiline value={text} onChangeText={setText} placeholder="Your answer" placeholderTextColor={theme.colors.foregroundMuted} style={[field(theme), { minHeight: 64 }]} />
       <View style={{ flexDirection: "row" }}>
-        <Button theme={theme} tone="main" label={`Answer ${agent}`} disabled={text.trim() === "" || send.isPending} onPress={() => send.mutate({ agent, answer: text.trim() })} />
+        <Button theme={theme} tone="main" label={`Answer ${agent}`} disabled={text.trim() === "" || send.isPending} onPress={() => send.mutate({ agent, answer: text.trim(), item })} />
       </View>
     </View>
   );
 }
 
 /** Bước xác nhận của một lần duyệt hay từ chối: gõ lại chuỗi tropero yêu cầu khi duyệt, hoặc lý do (không bắt buộc) khi từ chối. */
-function Decide({ theme, draft, close }: { theme: Theme; draft: NonNullable<Draft>; close(): void }) {
+function Decide({ theme, item, approve, close }: { theme: Theme; item: InboxItem; approve: boolean; close(): void }) {
   const [typed, setTyped] = useState("");
   const outcome = useOutcome();
   const send = useMutation({
@@ -55,7 +56,6 @@ function Decide({ theme, draft, close }: { theme: Theme; draft: NonNullable<Draf
     },
     onError: (error) => outcome({ ok: false, said: error.message }),
   });
-  const { item, approve } = draft;
   if (item.act?.kind !== "decide") return null;
   const { id, confirm } = item.act;
   const needs = approve ? confirm : null;
@@ -94,7 +94,7 @@ function Item({ theme, item, decide }: { theme: Theme; item: InboxItem; decide(a
           <Button theme={theme} tone="plain" label="Deny" onPress={() => decide(false)} />
         </View>
       ) : item.act?.kind === "answer" ? (
-        <Answer theme={theme} agent={item.act.agent} />
+        <Answer theme={theme} agent={item.act.agent} item={item.key} />
       ) : (
         // Việc còn lại làm ở dòng lệnh: trang này chỉ nói lệnh nào, và chép nó khi được bấm.
         item.next.map((command, position) => (
@@ -119,16 +119,17 @@ export function InboxScreen({ theme, layout }: PluginScreenProps) {
   if (inbox.data === undefined) return <Loading />;
   if (!inbox.data.ok) return <Notice theme={theme}>{inbox.data.why}</Notice>;
   const mine = inbox.data.items.filter((item) => item.needsYou);
+  const deciding = draft ? mine.find((item) => item.key === draft.key) : undefined;
   const below = inbox.data.items.length - mine.length;
   const more = below > 0 ? `${below} open question(s) or alert(s) are with the agents' owners, not yours yet: "tropero inbox --all" shows them.` : "";
   if (mine.length === 0) return <Notice theme={theme}>{more === "" ? "Nothing is waiting for you, and no question or alert is open." : `Nothing is waiting for you. ${more}`}</Notice>;
   return (
     <ScrollView style={{ flex: 1, backgroundColor: theme.colors.surface0 }} contentContainerStyle={{ padding: layout.compact ? 12 : 24, gap: 12 }} keyboardShouldPersistTaps="handled">
       {mine.map((item) => (
-        <Item key={item.key} theme={theme} item={item} decide={(approve) => setDraft({ item, approve })} />
+        <Item key={item.key} theme={theme} item={item} decide={(approve) => setDraft({ key: item.key, approve })} />
       ))}
       {more !== "" ? <Text style={{ color: theme.colors.foregroundMuted }}>{more}</Text> : null}
-      {draft ? <Decide theme={theme} draft={draft} close={() => setDraft(null)} /> : null}
+      {deciding && draft ? <Decide key={deciding.key} theme={theme} item={deciding} approve={draft.approve} close={() => setDraft(null)} /> : null}
     </ScrollView>
   );
 }
