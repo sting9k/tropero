@@ -50,6 +50,8 @@ export interface OrchestratorLimits {
   maxOpenAssignments: number;
   /** Số lần nộp bị trả về liền nhau của một phân công thì Manager được báo (D75). */
   submitMaxReturns: number;
+  /** Lead mang phân công đứng yên chừng này giây, không agent nào còn việc và không lần nộp nào đang chờ, thì Manager được báo (D88). 0: tắt. */
+  idleReportSeconds: number;
   /** Số ký tự tối đa của một kết quả trong tin gửi chủ. Bản đầy đủ vẫn nằm trong sổ cái. */
   resultMaxChars: number;
   /** Số kết quả tối đa trong một tin. */
@@ -467,6 +469,27 @@ export interface AuditUse {
   ref: string | null;
 }
 
+/** Việc một Manager đã giao cho một Lead (D69), như Manager đã viết, và các lần Lead nộp nhánh của nó. */
+export interface AuditWork {
+  /** Ghế Manager đã giao. */
+  from: string;
+  title: string;
+  givenAt: number;
+  endedAt: number | null;
+  /** Mục tiêu đã hết hạn lưu từ lúc này (D64); `goal` khi đó là chuỗi rỗng. */
+  expiredAt: number | null;
+  goal: string;
+  acceptance: string[];
+  constraints: string[];
+  lane: string[] | null;
+  branch: string;
+  /** Nhánh mà việc phải vào; `null`: việc mọc từ một commit không thuộc nhánh nào. */
+  target: string | null;
+  /** Bản ghi lời của người với Manager lúc giao, ví dụ `intent:12`. */
+  said: string | null;
+  submissions: Array<{ head: string; at: number; state: string; reason: string | null; decidedBy: string | null; integratedAs: string | null }>;
+}
+
 /** Một lần giao trong chuỗi: lời giao như chủ đã viết, thứ được gửi và hỏi trong lúc làm, và kết quả. */
 export interface AuditTask {
   agent: string;
@@ -525,6 +548,8 @@ export interface AuditReport {
   subject: string;
   seat: AuditSeat | null;
   said: AuditSaid | null;
+  /** Ghế trong `seat` là một Lead nhận việc từ một Manager: việc đó, mắt xích giữa lời của người và các việc Lead giao. */
+  work: AuditWork | null;
   chain: AuditTask[];
   earlier: AuditLine[];
   given: AuditLine[];
@@ -566,6 +591,7 @@ export const DEFAULT_LIMITS: OrchestratorLimits = {
   maxActiveAgents: 5,
   maxOpenAssignments: 4,
   submitMaxReturns: 5,
+  idleReportSeconds: 900,
   resultMaxChars: 30_000,
   batchMaxResults: 8,
   maxQuestionsPerTask: 3,

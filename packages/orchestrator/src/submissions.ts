@@ -5,7 +5,7 @@ import { advanceBranch, buildCandidate, changedPaths, checkoutDetached, currentB
 import type { ApprovalRow, AssignmentRow, Claims, CriterionClaim, GateRunRow, Ledger, ReturnReason, SessionRow, SubmissionRow, WorkReportRow, WorkStore, WorktreeRow } from "@tropero/ledger";
 import { DECLARATION_DIR, passed, runGate, type Declared, type Gate, type ProjectDeclaration } from "@tropero/project";
 import { laneOutside } from "./lanes.ts";
-import { criterionId, gateVerdict, plural, quoteAgentText, renderClaims, submissionIntegrated, submissionReturned, truncateMiddle, type GateFailure, type ReturnView } from "./messages.ts";
+import { criterionId, describeAge, gateVerdict, plural, quoteAgentText, renderClaims, submissionIntegrated, submissionReturned, truncateMiddle, type GateFailure, type ReturnView } from "./messages.ts";
 import type { Decision, InboxItem, Landing, OrchestratorLimits, Submitted } from "./types.ts";
 
 /** Loại mục chờ duyệt: một lần tích hợp cần người (D73, D75). */
@@ -30,6 +30,7 @@ const RECHECK_MS = 10 * 60_000;
 /** Số lần một lần nộp được xử lý trong một lượt chạy hàng đợi trước khi phải nghỉ: một vòng lặp do lỗi không chiếm tiến trình. */
 const STEPS_PER_RUN = 3;
 const LISTED_FILES = 40;
+const LISTED_SUBMISSIONS = 5;
 
 const short = (commit: string | null) => (commit ?? "").slice(0, 10);
 const shortRef = (ref: string) => ref.replace(/^refs\/heads\//, "");
@@ -648,13 +649,17 @@ export class Submissions {
 
   /** Các cổng đã chạy cho một lần nộp, mỗi cổng một dòng với kết luận của nó. */
   private gateLines(submission: SubmissionRow, checked: Checked, yours: boolean): string[] {
+    const runs = this.gateRuns(submission);
+    if (runs.length > 0) return runs;
+    if (checked.gates > 0) return ["(the record of the gate runs is no longer kept)"];
+    const none = `no command of ${yours ? "yours" : "the user's"} has run on this work`;
+    return [checked.trusted ? `This project declares no gates: ${none}.` : `${yours ? "You have" : "The user has"} not trusted this project ("tropero trust"), so tropero did not read its .tropero/project.json: ${none}.`];
+  }
+
+  /** Kết luận của từng lệnh đã chạy trên ứng viên của một lần nộp: lần thử cuối của mỗi lệnh. Rỗng khi không lệnh nào chạy trên nó. */
+  private gateRuns(submission: SubmissionRow): string[] {
     const last = new Map<string, GateRunRow>();
     for (const run of this.store.gateRunsOf(submission.id)) if (run.commit === submission.candidate) last.set(run.gate, run);
-    if (last.size === 0) {
-      if (checked.gates > 0) return ["(the record of the gate runs is no longer kept)"];
-      const none = `no command of ${yours ? "yours" : "the user's"} has run on this work`;
-      return [checked.trusted ? `This project declares no gates: ${none}.` : `${yours ? "You have" : "The user has"} not trusted this project ("tropero trust"), so tropero did not read its .tropero/project.json: ${none}.`];
-    }
     return [...last.values()].map((run) => {
       const name = run.gate === SETUP_GATE ? "the project's setup command" : run.gate;
       const verdict =
@@ -755,6 +760,52 @@ export class Submissions {
   }
 
   // --- Báo cáo lên Manager (D76) ---
+
+  /** Lần nộp gần nhất của một phân công nói trong một vế câu, cho `list_staff`. */
+  standing(assignment: AssignmentRow): string {
+    const latest = this.store.submissionsOf(assignment.id).at(-1);
+    if (!latest) return "nothing submitted yet";
+    const what = `submission ${short(latest.head)}`;
+    switch (latest.state) {
+      case "queued":
+      case "checking":
+        return `${what} being checked by tropero`;
+      case "waiting":
+        return `${what} passed tropero's checks and waits for your decision`;
+      case "integrating":
+        return this.holds.get(latest.id) === Number.POSITIVE_INFINITY ? `${what} waits for the user's approval` : `${what} being integrated`;
+      case "integrated":
+        return `${what} integrated`;
+      case "returned":
+        return `${what} sent back to it (${latest.reason})`;
+      default:
+        return `${what} withdrawn (${latest.reason})`;
+    }
+  }
+
+  /** Các lần nộp gần đây của một phân công, cũ trước, và kết luận cổng của lần mới nhất đã được xét: cho `inspect_staff`. */
+  history(assignment: AssignmentRow): string[] {
+    const all = this.store.submissionsOf(assignment.id);
+    if (all.length === 0) return [`${assignment.handle} has submitted nothing yet.`];
+    const now = this.deps.clock.now();
+    const lines = all.slice(-LISTED_SUBMISSIONS).map((submission) => {
+      const state =
+        submission.state === "returned" || submission.state === "withdrawn"
+          ? `${submission.state} (${submission.reason})`
+          : submission.state === "waiting"
+            ? "passed tropero's checks, waits for a decision"
+            : submission.state === "integrated"
+              ? `integrated as ${short(submission.integratedAs)}`
+              : submission.state;
+      return `- ${submission.head}, submitted ${describeAge(now - submission.createdAt)} ago: ${state}`;
+    });
+    const earlier = all.length > LISTED_SUBMISSIONS ? [`${plural(all.length - LISTED_SUBMISSIONS, "earlier submission is", "earlier submissions are")} not listed.`] : [];
+    const checked = all.findLast((submission) => this.gateRuns(submission).length > 0);
+    const gates = checked
+      ? [`What the user's commands said about ${short(checked.head)}, run on the commit ${short(checked.candidate)}:`, ...this.gateRuns(checked)]
+      : ["No command of the user's has run on a submission of this work."];
+    return [...earlier, ...lines, ...gates];
+  }
 
   /** Thân của một báo cáo do hàng đợi này sinh ra, dựng từ sổ cái lúc gửi; `null` với sự kiện của nơi khác. */
   reportBody(report: WorkReportRow, assignment: AssignmentRow): string | null {

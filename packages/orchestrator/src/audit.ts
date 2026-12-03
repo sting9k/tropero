@@ -5,7 +5,7 @@ import { formatTokens } from "./format.ts";
 import { parseIntent, saidHow } from "./intent.ts";
 import { describeLane } from "./lanes.ts";
 import { SEAT_TITLE, describeAge, expiredOn, plural, truncateMiddle } from "./messages.ts";
-import type { AuditDelivery, AuditLine, AuditNotice, AuditReport, AuditSaid, AuditSeat, AuditTask } from "./types.ts";
+import type { AuditDelivery, AuditLine, AuditNotice, AuditReport, AuditSaid, AuditSeat, AuditTask, AuditWork } from "./types.ts";
 
 /** Số việc một ghế đã giao và số thư gần đây được liệt kê khi chủ thể là một ghế. */
 const SEAT_TASKS = 50;
@@ -110,6 +110,7 @@ export class Audit {
       subject,
       seat: seat ? this.seat(seat) : null,
       said: intent ? this.said(intent.id) : null,
+      work: seat ? this.work(seat) : null,
       chain: chain.map((entry) => this.task(entry)),
       earlier,
       given: [],
@@ -124,6 +125,7 @@ export class Audit {
       subject,
       seat: this.seat(seat),
       said: latest ? this.said(latest.id) : null,
+      work: this.work(seat),
       chain: [],
       earlier: [],
       given: this.ledger.requestsOwnedBy(seat.id, SEAT_TASKS).map((request) => this.line(request)),
@@ -151,6 +153,35 @@ export class Audit {
         ...this.ledger.pastHolders(seat.id).map((holder) => ({ generation: holder.generation, hostSessionId: holder.hostSessionId as string, endedAt: holder.endedAt as number | null })),
         { generation: seat.generation, hostSessionId: seat.hostSessionId as string, endedAt: seat.closedAt },
       ],
+    };
+  }
+
+  /** Việc mà một Lead nhận từ một Manager; `null` với ghế không mang phân công. */
+  private work(seat: SessionRow): AuditWork | null {
+    const assignment = seat.kind === "managed" ? this.ledger.work.assignmentOf(seat.id) : null;
+    if (!assignment) return null;
+    const worktree = this.ledger.work.getWorktree(assignment.worktreeId);
+    return {
+      from: this.nameOf(assignment.delegatedBy),
+      title: assignment.title,
+      givenAt: assignment.createdAt,
+      endedAt: assignment.endedAt,
+      expiredAt: assignment.expiredAt,
+      goal: assignment.body,
+      acceptance: assignment.brief.acceptance,
+      constraints: assignment.brief.constraints,
+      lane: assignment.brief.writes,
+      branch: worktree?.branch ?? "",
+      target: worktree?.target?.replace(/^refs\/heads\//, "") ?? null,
+      said: assignment.intentId === null ? null : `intent:${assignment.intentId}`,
+      submissions: this.ledger.work.submissionsOf(assignment.id).map((submission) => ({
+        head: submission.head,
+        at: submission.createdAt,
+        state: submission.state,
+        reason: submission.reason,
+        decidedBy: submission.decidedBy,
+        integratedAs: submission.integratedAs,
+      })),
     };
   }
 
@@ -266,6 +297,30 @@ function renderSeat(seat: AuditSeat): string[] {
   return lines;
 }
 
+function renderWork(work: AuditWork, lead: string): string[] {
+  const lines = [
+    `"${work.title}", given ${stamp(work.givenAt)}; ${work.endedAt === null ? "still open" : `ended ${stamp(work.endedAt)}`}. Branch ${work.branch}${work.target === null ? "" : `, to go into ${work.target}`}.`,
+    `The goal, as ${work.from} wrote it:`,
+    work.expiredAt === null ? quoted(work.goal) : `  [Its text ${expiredOn(work.expiredAt)}.]`,
+  ];
+  if (work.acceptance.length > 0) lines.push("Acceptance:", ...work.acceptance.map((text, index) => `- A${index + 1}: ${text}`));
+  if (work.constraints.length > 0) lines.push("Constraints:", ...work.constraints.map((text) => `- ${text}`));
+  lines.push(work.lane ? `Files it may change: ${describeLane(work.lane)}.` : "No lane was set: it may change any file of the project.");
+  lines.push(work.said ? `The user's words to ${work.from} that tropero passed down with it: ${work.said}. ${lead} received them unchanged, and every task it gives carries them.` : `No words of the user went with it.`);
+  if (work.submissions.length === 0) return [...lines, `${lead} has submitted nothing.`];
+  lines.push(`Submissions of ${lead}:`);
+  for (const submission of work.submissions) {
+    const end =
+      submission.state === "integrated"
+        ? `integrated as ${submission.integratedAs}, decided by ${submission.decidedBy}`
+        : submission.state === "returned" || submission.state === "withdrawn"
+          ? `${submission.state} (${submission.reason})`
+          : submission.state;
+    lines.push(`- ${stamp(submission.at)} ${submission.head}: ${end}`);
+  }
+  return lines;
+}
+
 function renderSaid(said: AuditSaid): string[] {
   if (said.expiredAt !== null) return [`${said.ref}: the user's own messages to ${said.to}, recorded ${stamp(said.recordedAt)}. Their text ${expiredOn(said.expiredAt)}.`];
   const older = said.dropped > 0 ? ` ${plural(said.dropped, "older message was", "older messages were")} not kept.` : "";
@@ -348,6 +403,7 @@ export function renderAudit(report: AuditReport): string {
   const sections: string[][] = [[`Audit of ${report.subject}, from tropero's own records. Times are UTC.`]];
   if (report.seat) sections.push(["# The session the user spoke to", ...renderSeat(report.seat)]);
   sections.push(["# What the user said", ...(report.said ? renderSaid(report.said) : [report.chain.length > 0 ? "No words of the user went with this task." : "No words of the user are on record for this session."])]);
+  if (report.work && report.seat) sections.push([`# The work ${report.work.from} gave ${report.seat.handle}`, ...renderWork(report.work, report.seat.handle)]);
   const giver = report.chain[0]?.owner;
   if (giver && report.heard.length > 0) {
     sections.push([

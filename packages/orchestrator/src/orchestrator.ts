@@ -337,12 +337,15 @@ export class Orchestrator implements ToolSurface {
       touch: (id) => this.touch(id),
       renewing: (id) => this.renewing.has(id),
       peers: options.peers === true,
+      work: { line: (seat) => this.work.staffLine(seat), section: (seat) => this.work.staffSection(seat), unopened: (project) => this.work.unopened(project) },
     });
     this.work = new Work({
       ledger: this.ledger,
       clock: this.clock,
       limits: this.limits,
       intents: this.intents,
+      evidence: this.evidence,
+      budgets: this.budgets,
       options: options.work ?? null,
       wake: () => this.schedule(this.debounceMs),
       touch: (id) => this.touch(id),
@@ -2538,13 +2541,15 @@ export class Orchestrator implements ToolSurface {
       if (wait > 0) return this.schedule(wait);
     }
 
+    // Đọc Git và transcript của các Lead trước khi dựng tin: từ dòng kế tới lúc ghi tin không còn lần chờ nào.
+    const reportViews = await this.work.reportViews(reports);
     const asked = new Set(notices.filter((notice) => notice.kind === "question").map((notice) => notice.sessionId));
     const open = this.views.openAgents(ownerId);
     const body = formatUpdates(
       notices.map((notice) => this.views.notice(notice, ownerId)),
       results.map((result) => this.evidence.view(result)),
       mail.map((entry) => this.supervision.view(entry)),
-      reports.map((report) => this.work.reportView(report)),
+      reportViews,
       {
         // Ghế giám sát không có agent của riêng nó: không có gì để kể ở dòng trạng thái.
         working: owner && owner.role !== "lead" && owner.role !== "agent" ? null : open.filter((agent) => !agent.blocked),

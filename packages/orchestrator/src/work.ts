@@ -5,9 +5,12 @@ import { TroperoError, isTroperoError, type Clock, type SessionId, type ToolDefi
 import { addWorktree, blockers, canonicalPath, currentBranch, inspectRemoval, removeWorktree, repoFacts, resolveCommit, withPrefix, type RemovalFindings } from "@tropero/git";
 import type { ApprovalRow, AssignmentRow, Claims, CriterionClaim, LeadMode, Ledger, SessionRow, WorkReportRow, WorkStore, WorktreeRow } from "@tropero/ledger";
 import { NO_DECLARATION, declarationAt, runCommand, type Declared, type ProjectDeclaration } from "@tropero/project";
+import type { TreeBudgets } from "./budget.ts";
+import type { Evidence } from "./evidence.ts";
 import type { Intents, Said } from "./intent.ts";
 import { normalizeLane } from "./lanes.ts";
 import { assignmentBrief, plural, quoteAgentText, truncateMiddle, workStopMessage, type AssignmentView, type WorkReportView } from "./messages.ts";
+import { WorkReports } from "./reports.ts";
 import { INTEGRATE, Submissions } from "./submissions.ts";
 import { END_WORK, INTEGRATE_BRANCH, STOP_LEAD, SUBMIT_WORK, delegateWorkTool } from "./tools.ts";
 import type { CloseReport, Decision, InboxItem, Integration, OrchestratorLimits, Retirement, StopReport, Submitted, WorkEnd, WorkOptions } from "./types.ts";
@@ -44,6 +47,8 @@ export interface WorkDeps {
   clock: Clock;
   limits: OrchestratorLimits;
   intents: Intents;
+  evidence: Evidence;
+  budgets: TreeBudgets;
   /** `null`: tầng Manager đang tắt. Phân công đã có vẫn xem được, đóng được và gỡ được; không phân công mới nào được giao. */
   options: WorkOptions | null;
   /** Xếp một vòng xử lý: có báo cáo mới cho một Manager, hoặc một tin mới cho một Lead. */
@@ -104,6 +109,7 @@ export class Work {
   /** Worktree đang được xét hoặc gỡ: lệnh của người, tool của Manager và vòng quét không cùng chạy Git trên một thư mục. */
   private readonly settling = new Map<number, Promise<Retirement>>();
   private readonly submissions: Submissions;
+  private readonly reports: WorkReports;
 
   constructor(deps: WorkDeps) {
     this.deps = deps;
@@ -126,6 +132,19 @@ export class Work {
       trusted: (project) => deps.options?.trusted(project) === true,
       root: (project) => this.root(project),
       claimProblems: deps.claimProblems,
+    });
+    this.reports = new WorkReports({
+      ledger: deps.ledger,
+      clock: deps.clock,
+      limits: deps.limits,
+      intents: deps.intents,
+      evidence: deps.evidence,
+      budgets: deps.budgets,
+      wake: deps.wake,
+      agentsAtWork: deps.agentsAtWork,
+      bodyOf: (report, assignment) => this.reportBody(report, assignment),
+      standing: (assignment) => this.submissions.standing(assignment),
+      history: (assignment) => this.submissions.history(assignment),
     });
   }
 
@@ -152,7 +171,7 @@ export class Work {
   /** Số mục trong các bảng trong bộ nhớ, cho số đo nội bộ. */
   get counts(): Record<string, number> {
     const { queues, holds } = this.submissions.counts;
-    return { preparingWork: this.preparing.size, settlingWorktrees: this.settling.size, worktreeRetries: this.retries.size, submissionQueues: queues, submissionHolds: holds };
+    return { preparingWork: this.preparing.size, settlingWorktrees: this.settling.size, worktreeRetries: this.retries.size, submissionQueues: queues, submissionHolds: holds, ...this.reports.counts };
   }
 
   /** Còn việc đang chạy ở nền: một phân công đang được chuẩn bị, hoặc một lần nộp đang được xét hay đưa vào nhánh đích. */
@@ -355,6 +374,7 @@ export class Work {
     }
     for (const id of this.retries.keys()) if (!["preparing", "ready"].includes(this.store.getWorktree(id)?.state ?? "")) this.retries.delete(id);
     this.submissions.advance();
+    await this.reports.watch();
   }
 
   // --- Nộp và tích hợp (D75) ---
@@ -669,14 +689,34 @@ export class Work {
     return this.store.undeliveredReports(project).slice(0, limit);
   }
 
-  /** Một báo cáo như Manager đọc nó: thân do tropero dựng từ sổ cái lúc gửi. */
-  reportView(report: WorkReportRow): WorkReportView {
-    const assignment = this.store.getAssignment(report.assignmentId) as AssignmentRow;
+  /** Các báo cáo của một lô như Manager đọc chúng: thân do tropero dựng từ sổ cái, Git và transcript lúc gửi (D76, D88). */
+  reportViews(reports: WorkReportRow[]): Promise<WorkReportView[]> {
+    return this.reports.views(reports);
+  }
+
+  /** Thân của một báo cáo về worktree không dựng được hoặc về một lần nộp. */
+  private reportBody(report: WorkReportRow, assignment: AssignmentRow): string {
+    if (report.event !== NOT_STARTED) return this.submissions.reportBody(report, assignment) ?? `(${report.event})`;
     const detail = (report.detail ?? {}) as { reason?: string };
-    const body =
-      report.event === NOT_STARTED
-        ? `tropero could not set up the worktree for this work, so ${assignment.handle} was never opened and nothing of the project was changed. The cause:\n${quoteAgentText(detail.reason ?? "(not recorded)")}`
-        : (this.submissions.reportBody(report, assignment) ?? `(${report.event})`);
-    return { lead: assignment.handle, title: assignment.title, event: report.event, ageMs: this.clock.now() - report.createdAt, body };
+    return `tropero could not set up the worktree for this work, so ${assignment.handle} was never opened and nothing of the project was changed. The cause:\n${quoteAgentText(detail.reason ?? "(not recorded)")}`;
+  }
+
+  // --- Thứ cấp trên của một Lead đọc về việc của nó (D88) ---
+
+  /** Phân công của một Lead trong một vế câu; `null` với Lead không mang phân công. */
+  staffLine(seat: SessionRow): string | null {
+    const assignment = this.assignmentOf(seat);
+    return assignment ? this.reports.line(assignment) : null;
+  }
+
+  /** Mục về phân công của một Lead trong `inspect_staff`; `null` với Lead không mang phân công. */
+  staffSection(seat: SessionRow): string | null {
+    const assignment = this.assignmentOf(seat);
+    return assignment ? this.reports.section(assignment) : null;
+  }
+
+  /** Việc đã giao trong một dự án mà Lead chưa mở. */
+  unopened(project: string): string[] {
+    return this.reports.unopened(project);
   }
 }

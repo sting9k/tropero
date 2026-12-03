@@ -169,6 +169,11 @@ export async function mergeBase(repo: string, a: string, b: string): Promise<str
   return result.code === 0 ? result.stdout.trim() : null;
 }
 
+/** Số commit có trong lịch sử của `head` mà không có trong lịch sử của `base`. */
+export async function commitsAhead(repo: string, base: string, head: string): Promise<number> {
+  return Number(await git(repo, ["rev-list", "--count", "--end-of-options", `${base}..${head}`]));
+}
+
 export interface DiffStat {
   files: number;
   insertions: number;

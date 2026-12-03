@@ -45,7 +45,7 @@ const HOUR_MS = 60 * 60_000;
 const INSPECT_RESULTS = 10;
 const INSPECT_AGENTS = 40;
 
-const HEALTH: Record<string, string> = {
+export const HEALTH: Record<string, string> = {
   large: "its context has grown very large",
   failing: "its turns keep failing on the agent host",
   gone: "its session is gone from the agent host",
@@ -76,6 +76,8 @@ export interface SupervisionDeps {
   renewing(id: SessionId): boolean;
   /** Kênh peer có bật không (D61). */
   peers: boolean;
+  /** Việc một Manager đã giao, như cấp trên của Lead thấy nó (D88). `line` và `section`: `null` với Lead không mang phân công. */
+  work: { line(seat: SessionRow): string | null; section(seat: SessionRow): string | null; unopened(project: string): string[] };
 }
 
 /**
@@ -318,6 +320,8 @@ export class Supervision {
       const agents = this.ledger.sessionsOfTree(seat.id).filter((session) => session.id !== seat.id && session.closedAt === null);
       const paused = agents.filter((agent) => this.ledger.openQuestion(agent.id) !== null).length;
       parts.push(agents.length === 0 ? "no agents open" : `${plural(agents.length, "agent", "agents")} open${paused > 0 ? ` (${paused} paused on a question)` : ""}`);
+      const work = this.deps.work.line(seat);
+      if (work !== null) parts.push(work);
     } else {
       const staff = staffOf(seat, this.ledger.openSeats()).map((other) => other.handle ?? other.id);
       parts.push(staff.length > 0 ? `supervises ${staff.join(", ")}` : "supervises no one");
@@ -340,11 +344,14 @@ export class Supervision {
   /** `list_staff`: mỗi cấp dưới trực tiếp một dòng, đọc từ sổ cái. */
   list(caller: SessionRow): string {
     const staff = staffOf(caller, this.ledger.openSeats());
+    // Việc đã giao mà Lead chưa mở: chưa có ghế nào để kể, nhưng Manager phải thấy việc đó đang ở đâu.
+    const unopened = caller.role === "manager" && caller.project !== null ? this.deps.work.unopened(caller.project) : [];
     if (staff.length === 0) {
-      return `You supervise no session right now. ${caller.role === "manager" ? "A Lead opened in this project comes under you from that moment." : "A Manager, or a Lead in a project without one, comes under you from the moment it is opened."}`;
+      const none = `You supervise no session right now. ${caller.role === "manager" ? "A Lead opened in this project comes under you from that moment." : "A Manager, or a Lead in a project without one, comes under you from the moment it is opened."}`;
+      return [none, ...unopened].join("\n");
     }
     const needs = this.needsUser();
-    return [`You supervise ${plural(staff.length, "session", "sessions")}:`, ...staff.map((seat) => this.line(caller, seat, needs)), "inspect_staff shows one of them in full."].join("\n");
+    return [`You supervise ${plural(staff.length, "session", "sessions")}:`, ...staff.map((seat) => this.line(caller, seat, needs)), ...unopened, "inspect_staff shows one of them in full."].join("\n");
   }
 
   /**
@@ -363,6 +370,8 @@ export class Supervision {
       `${handle}: ${SEAT_TITLE[seat.role as SeatRole]}${mode} on ${seat.provider}, in ${seat.cwd}, opened ${describeAge(this.clock.now() - seat.createdAt)} ago.${renewed}\nState: ${seat.turnState === "running" ? "in a turn" : "idle"}.${health}`,
       `# What the user said to it\n${await this.said(seat)}`,
     ];
+    const work = this.deps.work.section(seat);
+    if (work !== null) sections.push(work);
     if (seat.role === "lead") sections.push(this.agents(seat), this.results(seat));
     else sections.push(`# Sessions it supervises\n${this.below(caller, seat)}`);
     const tree = this.ledger.getTree(seat.id);

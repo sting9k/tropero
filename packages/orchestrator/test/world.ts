@@ -304,3 +304,22 @@ export async function shop(options: { declare?: unknown; tuning?: Tuning; said?:
   const stateOf = (handle: string) => w.ledger.work.assignmentNamed(handle)?.state;
   return { w, manager, dir, home, promptOf, refused, give, branches, managerInbox, stateOf };
 }
+
+export type Shop = Awaited<ReturnType<typeof shop>>;
+
+/** Đóng vai một Lead: ghi một file trong worktree của nó và commit. Trả về SHA. */
+export function commit(cwd: string, file: string, text: string): string {
+  mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+  writeFileSync(path.join(cwd, file), text);
+  sh(cwd, "add", "-A");
+  sh(cwd, "commit", "-q", "-m", `write ${file}`);
+  return sh(cwd, "rev-parse", "HEAD");
+}
+
+/** Báo cáo mới nhất mang sự kiện này trong các tin Manager đã nhận: phần giữa thẻ mở và thẻ đóng của nó. */
+export async function workReport(s: Shop, event: string, lead = "lead-2"): Promise<string> {
+  const opening = `<work-report lead="${lead}" `;
+  const find = async () => (await s.managerInbox()).split(opening).filter((part) => new RegExp(`^work="[^"]*" event="${event}" `).test(part)).at(-1);
+  await until(async () => (await find()) !== undefined, `the Manager to be told "${event}" about ${lead}`);
+  return ((await find()) as string).split("</work-report>")[0] as string;
+}

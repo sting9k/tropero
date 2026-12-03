@@ -149,6 +149,24 @@ export class Intents {
     return intent ? this.view(intent) : null;
   }
 
+  /**
+   * Lời người nói thẳng với một phiên gốc sau thời điểm `since`, theo bản ghi `latest` của nó (D88). Lời nó nhận qua ghế đã giao việc
+   * cho nó không tính: ghế đó đã nghe chúng. `null`: không có lời nào như thế.
+   * `complete: false`: bản ghi tại mốc đó đã hết hạn lưu, nên mọi lời nói thẳng còn trong sổ được trả về.
+   */
+  directSince(latest: IntentRow, since: number): { ref: string; text: string; count: number; shortened: boolean; complete: boolean } | null {
+    const now = parseIntent(latest);
+    const base = this.ledger.intentAsOf(latest.sessionId, since);
+    const complete = base === null || base.expiredAt === null;
+    // Vị trí của một tin trong cả chuỗi lời: `dropped` đếm các tin đã rơi khỏi đầu bản ghi.
+    const heard = base && complete ? parseIntent(base).dropped + parseIntent(base).messages.length : 0;
+    const fresh = now.messages.filter((entry, index) => now.dropped + index >= heard && (typeof entry === "string" || entry.to === undefined));
+    if (fresh.length === 0) return null;
+    const text = renderIntent(fresh);
+    const shortened = text.length > this.limits.intentMaxChars;
+    return { ref: `intent:${latest.id}`, text: shortened ? truncateMiddle(text, this.limits.intentMaxChars) : text, count: fresh.length, shortened, complete };
+  }
+
   /** Phần lời của người được chép thẳng vào một lời giao: tin mới trước, tới `intentMaxChars`. Phần còn lại đọc bằng `read_evidence`. */
   view(row: IntentRow): IntentView {
     const { messages, dropped } = parseIntent(row);

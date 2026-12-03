@@ -1199,6 +1199,12 @@ export class Ledger {
     return row ? toIntent(row) : null;
   }
 
+  /** Bản ghi lời của một phiên gốc như nó đứng ở thời điểm `at`; `null`: lúc đó chưa có bản ghi nào. */
+  intentAsOf(sessionId: SessionId, at: number): IntentRow | null {
+    const row = this.get(`SELECT ${INTENT_COLUMNS} FROM intents WHERE session_id = ? AND created_at <= ? ORDER BY id DESC LIMIT 1`, sessionId, at);
+    return row ? toIntent(row) : null;
+  }
+
   /**
    * Một phiên đọc được một ý định khi nó là phiên gốc đã nhận lời đó, từng được giao một việc phục vụ ý định đó, hoặc là Lead
    * của một phân công mang ý định đó (D70).
@@ -1230,6 +1236,26 @@ export class Ledger {
    */
   lastTaskUnderOtherIntent(ownerId: SessionId, intentId: number | null, before: number): number | null {
     return (this.get("SELECT MAX(task_at) AS at FROM requests WHERE owner_id = ? AND task_at < ? AND intent_id IS NOT ?", ownerId, before, intentId)?.at as number | null | undefined) ?? null;
+  }
+
+  /** Số nhiệm vụ một phiên đã giao sau mốc `since`, và số kết quả đã về cho các việc nó giao sau mốc đó. */
+  ownedSince(ownerId: SessionId, since: number): { tasks: number; results: number } {
+    const tasks = this.get("SELECT COUNT(*) AS n FROM requests WHERE owner_id = ? AND kind = 'task' AND created_at > ?", ownerId, since);
+    const results = this.get("SELECT COUNT(*) AS n FROM results r JOIN requests q ON q.id = r.request_id WHERE q.owner_id = ? AND r.created_at > ?", ownerId, since);
+    return { tasks: Number(tasks?.n ?? 0), results: Number(results?.n ?? 0) };
+  }
+
+  /** `limit` kết quả mới nhất, ghi sau mốc `since`, của các việc `ownerId` đã giao; cũ trước. */
+  resultsOwnedSince(ownerId: SessionId, since: number, limit: number): ResultRow[] {
+    return this.all(
+      `SELECT ${RESULT_COLUMNS.split(", ").map((column) => `r.${column}`).join(", ")} FROM results r JOIN requests q ON q.id = r.request_id ` +
+        "WHERE q.owner_id = ? AND r.created_at > ? ORDER BY r.result_index DESC LIMIT ?",
+      ownerId,
+      since,
+      limit,
+    )
+      .map(toResult)
+      .reverse();
   }
 
   /** `limit` nhiệm vụ gần nhất một phiên đã giao, cũ trước. */

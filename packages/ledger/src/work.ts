@@ -695,6 +695,12 @@ export class WorkStore {
     );
   }
 
+  /** Báo cáo gần nhất về một sự kiện của một phân công, đã giao hay chưa. */
+  lastReport(assignmentId: number, event: string): WorkReportRow | null {
+    const row = this.sql.get(`SELECT ${REPORT_COLUMNS} FROM work_reports WHERE assignment_id = ? AND event = ? ORDER BY id DESC LIMIT 1`, assignmentId, event);
+    return row ? toReport(row) : null;
+  }
+
   assignReports(ids: number[], messageId: MessageId): void {
     this.sql.transaction(() => {
       for (const id of ids) {

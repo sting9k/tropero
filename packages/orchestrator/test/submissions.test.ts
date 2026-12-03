@@ -1,26 +1,15 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import type { SessionRow, SubmissionRow } from "@tropero/ledger";
-import { BRANCH, MINUTE, WORK, project, quiesce, sh, shop, until } from "./world.ts";
-
-type Shop = Awaited<ReturnType<typeof shop>>;
+import { BRANCH, MINUTE, WORK, commit, project, quiesce, sh, shop, until, workReport as report, type Shop } from "./world.ts";
 
 const CLAIMS = { criteria: [{ id: "A1", status: "met", evidence: "Ran the login against a dead server and counted three attempts." }], gaps: "none" };
 const OTHER = { title: "Log each retry", goal: "The log lives in src/log.", acceptance: ["Each retry is logged."] };
 const OTHER_BRANCH = "tropero/lead-3-log-each-retry";
 /** Cổng trượt khi `retry.txt` không nói "three". */
 const GATE = { gates: [{ name: "test", run: 'grep -q three retry.txt || { echo "expected three retries"; exit 4; }' }] };
-
-/** Đóng vai một Lead: ghi một file trong worktree của nó và commit. Trả về SHA. */
-function commit(cwd: string, file: string, text: string): string {
-  mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
-  writeFileSync(path.join(cwd, file), text);
-  sh(cwd, "add", "-A");
-  sh(cwd, "commit", "-q", "-m", `write ${file}`);
-  return sh(cwd, "rev-parse", "HEAD");
-}
 
 const head = (s: Shop, ref = "main") => sh(s.dir, "rev-parse", ref);
 const submissions = (s: Shop, handle = "lead-2") => s.w.ledger.work.submissionsOf((s.w.ledger.work.assignmentNamed(handle) as { id: number }).id);
@@ -30,13 +19,6 @@ async function submit(s: Shop, lead: SessionRow, claims: unknown = CLAIMS): Prom
   const answer = await s.w.ok(lead, "submit_work", claims as Record<string, unknown>);
   await s.w.orchestrator.settled();
   return answer;
-}
-/** Báo cáo mới nhất mang sự kiện này trong các tin Manager đã nhận. */
-async function report(s: Shop, event: string, lead = "lead-2"): Promise<string> {
-  const opening = `<work-report lead="${lead}" `;
-  const find = async () => (await s.managerInbox()).split(opening).filter((part) => new RegExp(`^work="[^"]*" event="${event}" `).test(part)).at(-1);
-  await until(async () => (await find()) !== undefined, `the Manager to be told "${event}" about ${lead}`);
-  return ((await find()) as string).split("</work-report>")[0] as string;
 }
 /** Tin mới nhất tropero gửi một Lead về lần nộp của nó. */
 async function verdict(s: Shop, lead: SessionRow, opening: string): Promise<string> {
