@@ -58,8 +58,8 @@ describe("a message between a Lead and its supervisor", () => {
   it("arrives in the same message as the results of the reader's own agents, after them", async () => {
     const w = await world();
     const manager = await open(w, "manager", HERE);
-    // Lead đang bận một lượt: kết quả và thư cùng chờ lượt đó xong.
-    void w.host.deliver(w.lead.hostSessionId, { messageId: "user-busy", text: busy("OK", 300), behavior: "queue" });
+    // Lead đang bận một lượt: kết quả và thư cùng chờ lượt đó xong. Lượt đủ dài để cả hai kịp tới trên một máy đang tải nặng.
+    void w.host.deliver(w.lead.hostSessionId, { messageId: "user-busy", text: busy("OK", 1_500), behavior: "queue" });
     await w.delegate("scout", "Look", reply("SEEN"));
     await w.ok(manager, "message_staff", { staff: "lead-1", message: "Tell me when the schema is settled." });
 

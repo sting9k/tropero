@@ -128,7 +128,7 @@ function intentBlock(intent: IntentView | null, canAsk: boolean): string {
   const text = intent.text.replaceAll(/<(\/?)user-messages/gi, "&lt;$1user-messages");
   return `# From the user
 tropero copied this from the user's own messages to \`${intent.to}\`, unchanged. No agent wrote it and no agent can edit it. Where two messages disagree, the later one counts.
-The user was speaking to \`${intent.to}\`, not to you. Read it for what the user wants: the outcome, the facts and the limits; a limit in it binds you as well. What it says about organising the work, such as which agents to start, was for \`${intent.to}\`: your task below is how \`${intent.to}\` organised it. It may cover more than your task; the task says which part is yours.
+The user was speaking to \`${intent.to}\`, not to you. Read it for what the user wants: the outcome, the facts and the limits; a limit on the work binds you as well. What it tells \`${intent.to}\` to do itself, such as which agents to start or how to reply to a message, was for \`${intent.to}\` alone: your task below is how \`${intent.to}\` organised the work, and a message tropero sends you is yours to act on as it says. It may cover more than your task; the task says which part is yours.
 If the task asks for an outcome the user's words rule out, or for something a limit of the user forbids, the user's words win: ${conflict}.
 <user-messages ref="${intent.ref}">
 ${text}

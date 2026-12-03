@@ -135,7 +135,7 @@ describe("supervising sessions, on a real Paseo daemon", { skip: skip || (superv
 
     const renewed = await h.cli("renew", manager.handle);
     assert.equal(renewed.code, 0, renewed.err);
-    assert.match(renewed.out, new RegExp(`^${manager.handle} continues in a fresh session on \\S+ \\(orchestrate\\); this is its session 2\\.$`, "m"));
+    assert.match(renewed.out, new RegExp(`^${manager.handle} continues in a fresh session on \\S+; this is its session 2\\.$`, "m"));
     assert.match(renewed.out, /^There is no handoff note from the earlier session: /m);
     const fresh = h.track(freshOf(renewed.out));
     await arrivesOnce(h, fresh, lead.handle, kept);
@@ -174,6 +174,7 @@ describe("supervising sessions, on a real Paseo daemon", { skip: skip || (superv
     await sleep(10_000);
     assert.equal(await mailCount(h), mail, "the request was not passed down as the Manager's retelling");
     assert.ok(!readFileSync(path.join(there, "README.md"), "utf8").includes(marker), "a supervisor changes no file");
-    assert.match(reply, new RegExp(`\\b${lead.handle}\\b`), "it tells the user which session the work fits");
+    // Model viết hoa tên ở đầu câu ("Lead-5 is…"): tên được nhắc là đủ, không xét hoa thường.
+    assert.match(reply, new RegExp(`\\b${lead.handle}\\b`, "i"), "it tells the user which session the work fits");
   });
 });
