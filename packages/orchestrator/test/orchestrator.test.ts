@@ -1448,6 +1448,24 @@ describe("continuing a finished agent", () => {
     assert.deepEqual(w.ledger.resultsOf(scout.id).map((result) => [result.status, result.body]), [["canceled", ""], ["completed", "PICKED-UP-AGAIN"]]);
   });
 
+  it("ends the follow-up task as failed, once, when the agent's old session is no longer on the host", async () => {
+    const w = await world();
+    const scout = await w.delegate("scout", "First look", reply("SEEN"));
+    await until(() => w.ledger.getSession(scout.id)?.closedAt !== null, "the agent is delivered and cleaned up");
+    // Phiên cũ bị xoá khỏi host sau khi việc đã xong: tropero chỉ biết khi gửi lời giao mới.
+    w.host.simulateDeletion(scout.hostSessionId);
+    await w.ok(w.lead, "resume_agent", { acceptance: [DONE], ref: "result:scout-1#1", title: "Second look", task: reply("AGAIN") });
+
+    await until(async () => (await w.deliveries("scout-1")) === 2, "the lead to be told that the follow-up ended");
+    await quiesce(w);
+    assert.match(
+      (await w.leadInbox()).at(-1)?.text ?? "",
+      /<agent-result agent="scout-1" type="scout" task="Second look" status="failed" ref="result:scout-1#2" cause="session_missing" detail="The agent's session no longer exists on the host\.">/,
+    );
+    assert.deepEqual(w.ledger.resultsOf(scout.id).map((result) => [result.status, result.reason]), [["completed", null], ["failed", "session_missing"]]);
+    assert.deepEqual([w.orchestrator.listAgents(w.lead.id), w.ledger.unconfirmedMessages().length], [[], 0]);
+  });
+
   it("refuses to continue an agent that is someone else's, did not end cleanly, or has not been cleaned up yet", async () => {
     const w = await world({}, { limits: { maxActiveAgents: 2 } });
     const scout = await w.delegate("scout", "Mine", reply("MINE"));
