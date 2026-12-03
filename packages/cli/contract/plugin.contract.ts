@@ -19,7 +19,7 @@ const skip = !pluginUrl || !pluginTroperoHome ? "set TROPERO_PASEO_PLUGIN_URL an
 const MINUTE = 60_000;
 
 type Act = { kind: "decide"; id: number; confirm: string | null } | { kind: "answer"; agent: string } | null;
-type Listed = { ok: true; items: Array<{ what: string; text: string; needsYou: boolean; act: Act }> } | { ok: false; why: string };
+type Listed = { ok: true; items: Array<{ key: string; what: string; text: string; needsYou: boolean; act: Act }> } | { ok: false; why: string };
 type Trees = { ok: true; trees: Array<{ root: string; nodes: Array<{ handle: string; hostSessionId: string }> }>; waiting: number } | { ok: false; why: string };
 
 describe("tropero's plugin, on a real Paseo daemon", { skip, timeout: 1_800_000 }, () => {
@@ -101,7 +101,7 @@ describe("tropero's plugin, on a real Paseo daemon", { skip, timeout: 1_800_000 
     );
     const agent = (asked.act as Extract<Act, { kind: "answer" }>).agent;
     assert.match(asked.text, /Which word should I report\?/);
-    assert.deepEqual(await app.rpc("inbox.answer", { agent, answer: `Report the word ${word}.` }), { ok: true, said: `Answer sent. ${agent} continues its task; ${lead.handle} is told that you answered.` });
+    assert.deepEqual(await app.rpc("inbox.answer", { agent, answer: `Report the word ${word}.`, item: asked.key }), { ok: true, said: `Answer sent. ${agent} continues its task; ${lead.handle} is told that you answered.` });
     const result = await h.awaitResult(session.id, agent);
     assert.ok(result.includes(word), result);
     console.log(`[measure] plugin: opened by hand, became a Lead, delegated, question answered from the plugin, result read by the session: ${Math.round((Date.now() - began) / 1000)} s`);
