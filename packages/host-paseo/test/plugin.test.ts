@@ -133,7 +133,7 @@ describe("the plugin asking tropero", () => {
 });
 
 describe("the plugin's watch on the trees", () => {
-  const picture = (roots: string[]): TreeEvent => ({ ok: true, trees: roots.map((root) => ({ root, role: "lead", mode: "flexible", cwd: "/work", supervisor: null, nodes: [], total: { tokens: 0 } })), waiting: 0 });
+  const picture = (roots: string[]): TreeEvent => ({ ok: true, trees: roots.map((root) => ({ root, role: "lead", mode: "flexible", cwd: "/work", supervisor: null, nodes: [], total: { tokens: 0 }, budget: { limit: null, used: 0, state: "open" } })), waiting: 0 });
 
   it("reads tropero once per beat for everyone watching, pushes only a picture that changed, shows a newcomer the current one at once, and stops reading when the last one leaves", async () => {
     let reads = 0;

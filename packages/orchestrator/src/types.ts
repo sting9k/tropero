@@ -320,6 +320,11 @@ export interface TreeNodeView {
   hostSessionId: string;
   definitionHash: string | null;
   toolTokens: number | null;
+  /**
+   * What the user can do with this session right now (D128). A seat: any of `renew`, `halt`, `resume`, `stop_agents`, `raise`, `close`.
+   * An agent: `steer`, `stop`.
+   */
+  acts: string[];
 }
 
 export interface TreeView {

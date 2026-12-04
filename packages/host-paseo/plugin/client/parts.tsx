@@ -20,7 +20,7 @@ export function Notice({ theme, children }: { theme: Theme; children: string }) 
   );
 }
 
-export function Button({ theme, label, tone, disabled, onPress }: { theme: Theme; label: string; tone: "main" | "danger" | "plain"; disabled?: boolean; onPress(): void }) {
+export function Button({ theme, label, tone, disabled, small, onPress }: { theme: Theme; label: string; tone: "main" | "danger" | "plain"; disabled?: boolean; small?: boolean; onPress(): void }) {
   const fill = tone === "main" ? theme.colors.accent : tone === "danger" ? theme.colors.statusDanger : theme.colors.surface2;
   const ink = tone === "plain" ? theme.colors.foreground : theme.colors.accentForeground;
   return (
@@ -30,7 +30,7 @@ export function Button({ theme, label, tone, disabled, onPress }: { theme: Theme
       accessibilityState={{ disabled: disabled === true }}
       disabled={disabled}
       onPress={onPress}
-      style={{ paddingVertical: 10, paddingHorizontal: 16, borderRadius: 8, backgroundColor: fill, opacity: disabled ? 0.4 : 1 }}
+      style={{ paddingVertical: small ? 5 : 10, paddingHorizontal: small ? 10 : 16, borderRadius: 8, backgroundColor: fill, opacity: disabled ? 0.4 : 1 }}
     >
       <Text style={{ color: ink, fontWeight: "600" }}>{label}</Text>
     </Pressable>
@@ -68,12 +68,15 @@ export interface Asking {
   tone: "main" | "danger";
   /** A text the action needs. With `must`, the button stays off until it is typed exactly. */
   input?: { label: string; placeholder: string; must?: string; optional?: boolean };
-  run(text: string): void;
+  /** Choices of the action, each a row of options of which the first is the usual one. `run` gets the chosen value of each row. */
+  picks?: Array<{ label: string; options: Array<{ label: string; value: string }> }>;
+  run(text: string, picked: string[]): void;
 }
 
 /** The step between pressing a button and the action: says what will happen, and takes the one text the action may need. */
 export function Confirm({ theme, asking, pending, close }: { theme: Theme; asking: Asking; pending: boolean; close(): void }) {
   const [typed, setTyped] = useState("");
+  const [picked, setPicked] = useState<string[]>((asking.picks ?? []).map((pick) => pick.options[0]?.value ?? ""));
   const text = typed.trim();
   const { input } = asking;
   const ready = !input || (input.must !== undefined ? text === input.must : input.optional === true || text !== "");
@@ -85,9 +88,19 @@ export function Confirm({ theme, asking, pending, close }: { theme: Theme; askin
             {line}
           </Text>
         ))}
+        {(asking.picks ?? []).map((pick, row) => (
+          <View key={pick.label} style={{ gap: 6 }}>
+            <Text style={{ color: theme.colors.foregroundMuted }}>{pick.label}</Text>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+              {pick.options.map((option) => (
+                <Button key={option.value} theme={theme} small tone={picked[row] === option.value ? "main" : "plain"} label={option.label} onPress={() => setPicked(picked.map((value, at) => (at === row ? option.value : value)))} />
+              ))}
+            </View>
+          </View>
+        ))}
         {input ? <TextInput accessibilityLabel={input.label} autoCapitalize="none" autoCorrect={false} value={typed} onChangeText={setTyped} placeholder={input.placeholder} placeholderTextColor={theme.colors.foregroundMuted} style={field(theme)} /> : null}
         <View style={{ flexDirection: "row", gap: 8 }}>
-          <Button theme={theme} tone={asking.tone} label={asking.label} disabled={pending || !ready} onPress={() => asking.run(text)} />
+          <Button theme={theme} tone={asking.tone} label={asking.label} disabled={pending || !ready} onPress={() => asking.run(text, picked)} />
           <Button theme={theme} tone="plain" label="Cancel" onPress={close} />
         </View>
       </Modal.Content>

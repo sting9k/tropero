@@ -162,11 +162,13 @@ export class Views {
           hostSessionId: session.hostSessionId,
           definitionHash: session.definitionHash,
           toolTokens: !open ? null : this.deps.hasTools(session.provider) ? Math.ceil(JSON.stringify(this.deps.toolsFor(session.id)).length / 4) : 0,
+          acts: !open ? [] : session.id === root.id ? this.seatActs(session, budget.limit !== null) : this.ledger.openRequestOf(session.id) === null ? [] : [...(request?.state === "accepted" ? ["steer"] : []), "stop"],
         });
         for (const child of children.get(session.id) ?? []) visit(child, depth + 1);
       };
-      visit(root, 0);
       const tree = this.ledger.getTree(root.id);
+      const budget = this.deps.budgets.view(tree);
+      visit(root, 0);
       const { turns, tokens, cacheTokens, nudges, rejections, alerts: alerted, budgetStops, reanchors } = tree;
       const seated = root.closedAt === null;
       return {
@@ -180,10 +182,16 @@ export class Views {
         cwd: root.cwd,
         nodes,
         total: { turns, tokens, cacheTokens },
-        budget: this.deps.budgets.view(tree),
+        budget,
         counters: { nudges, rejections, alerts: alerted, budgetStops, reanchors },
       };
     });
+  }
+
+  /** A halted seat can only be resumed or closed: renewing it is refused until then (D102). */
+  private seatActs(seat: SessionRow, limited: boolean): string[] {
+    if (seat.haltedAt !== null) return ["resume", "close"];
+    return ["renew", "halt", ...(this.openAgents(seat.id).length > 0 ? ["stop_agents"] : []), ...(limited ? ["raise"] : []), "close"];
   }
 
   /**

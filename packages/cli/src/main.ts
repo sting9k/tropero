@@ -5,7 +5,7 @@ import { isTroperoError, printable } from "@tropero/core";
 import { TrustStore, keyOf, loadRoster, locateProject, projectRoot, resolveRosterDirs, troperoHome, type AgentDefinition } from "@tropero/definitions";
 import { Rooms, loginCommand } from "@tropero/rooms";
 
-import { age, dayBudgetLines, parseTokens, remoteLines, tokens } from "./say.ts";
+import { age, dayBudgetLines, parseTokens, remoteLines, stopLines, tokens, treeRaisedLines, type Stopped } from "./say.ts";
 import { VERSION } from "./version.ts";
 
 const USAGE = `Usage: tropero <command> [options]
@@ -500,25 +500,6 @@ async function seat(role: "lead" | "manager" | "chief", args: Parsed, io: CliIo)
   return 0;
 }
 
-function workEnded(work: import("@tropero/orchestrator").WorkEnd): string {
-  const ended = `Its work "${work.title}" has ended.`;
-  const outcome = work.outcome;
-  switch (outcome.state) {
-    case "removed":
-      return outcome.keptRef
-        ? `${ended} The worktree is removed. Branch ${work.branch} had commits that are not in ${work.target ?? "any other branch"}: they are kept under ${outcome.keptRef}, and the branch itself is deleted.`
-        : `${ended} The worktree is removed and branch ${work.branch} is deleted: every commit of it is in ${work.target ?? "the target branch"}.`;
-    case "approval":
-      return `${ended} The worktree at ${work.path} holds ${outcome.losing.length === 1 ? "1 thing" : `${outcome.losing.length} things`} that exist nowhere else, so it was not removed. See what would be lost, and decide: tropero inbox`;
-    case "kept":
-      return `${ended} You chose to keep the worktree at ${work.path} and branch ${work.branch}.`;
-    case "busy":
-      return `${ended} tropero removes the worktree at ${work.path} as soon as the sessions of its agents have closed (${outcome.sessions.join(", ")}).`;
-    case "failed":
-      return `${ended} The worktree at ${work.path} could not be removed yet (${outcome.reason}); tropero tries again on its own.`;
-  }
-}
-
 /** D73. Only the user decides; no agent has this tool. */
 async function decide(args: Parsed, io: CliIo, approve: boolean): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
@@ -581,37 +562,7 @@ async function close(args: Parsed, io: CliIo): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
   const session = args.positional[1];
   if (!session) throw new Error("close needs a Lead, a Manager or a Chief, for example: tropero close lead-1");
-  const report = await controlRequest<import("@tropero/orchestrator").CloseReport>(troperoHome(), "POST", "close", { session });
-  io.out(
-    report.stopError === null
-      ? `${report.handle} is closed, and its session ${report.hostSessionId} is stopped.`
-      : `${report.handle} is closed, but the agent host did not stop its session ${report.hostSessionId} (${report.stopError}). Stop it in the Paseo app: tropero no longer follows it.`,
-  );
-  if (report.work) io.out(workEnded(report.work));
-  if (report.standing.length > 0) {
-    io.out("Work given in this project is not finished, and stays with the project:");
-    for (const line of report.standing) io.out(`  ${line}`);
-    io.out(`Reports about it wait for the next Manager of the project: open one with "tropero manager". To end one piece of work yourself: tropero close <lead>.`);
-  }
-  if (report.staff.length > 0) {
-    io.out(report.staffNow ? `${report.staff.join(", ")} now ${report.staff.length === 1 ? "answers" : "answer"} to ${report.staffNow}.` : `No session supervises ${report.staff.join(", ")} now.`);
-  }
-  if (report.undelivered.length > 0) {
-    io.out(`${report.undelivered.length === 1 ? "1 result" : `${report.undelivered.length} results`} had not reached it:`);
-    for (const result of report.undelivered) io.out(`  ${result.ref}: ${result.agent} "${result.title}", ${result.status}`);
-    io.out("Read one in full with: tropero audit <ref>");
-  }
-  if (report.mail.length > 0) {
-    io.out(`${report.mail.length === 1 ? "1 message" : `${report.mail.length} messages`} from other sessions had not reached it:`);
-    for (const mail of report.mail) io.out(`  ${mail.from}, ${age(mail.sentMs)} ago: ${mail.body.replaceAll(/\s+/g, " ")}`);
-    if (report.mailTold.length > 0) io.out(`tropero is telling ${report.mailTold.join(", ")} to treat ${report.mail.length === 1 ? "it" : "them"} as unread.`);
-  }
-  if (report.events.length > 0) {
-    const one = report.events.length === 1;
-    io.out(`${one ? "1 event" : `${report.events.length} events`} from triggers had been sent to this session, and there is no sign that it read ${one ? "it" : "them"}:`);
-    for (const event of report.events) io.out(`  ${event.trigger}: ${event.type} by ${event.author}${event.title === null ? "" : `, "${event.title.replaceAll(/\s+/g, " ")}"`} (${event.url})`);
-    io.out(`tropero sends ${one ? "it" : "them"} to no other session by itself, and "tropero inbox" lists ${one ? "it" : "them"} as held. To have ${one ? "it" : "them"} acted on, deliver ${one ? "it" : "them"} again from the webhook's list of deliveries in the repository's settings.`);
-  }
+  io.out((await controlRequest<{ said: string }>(troperoHome(), "POST", "close", { session })).said);
   return 0;
 }
 
@@ -621,18 +572,12 @@ async function renew(args: Parsed, io: CliIo): Promise<number> {
   const session = args.positional[1];
   if (!session) throw new Error("renew needs a Lead, a Manager or a Chief, for example: tropero renew lead-1");
   const mode = args.flags.get("mode");
-  const report = await controlRequest<import("@tropero/orchestrator").RenewReport>(troperoHome(), "POST", "renew", {
+  const report = await controlRequest<{ said: string }>(troperoHome(), "POST", "renew", {
     session,
     ...(mode !== undefined ? { mode } : {}),
     ...(args.flags.has("no-note") ? { note: false } : {}),
   });
-  // The mode is the Lead's choice; a supervising seat has no mode to print.
-  io.out(`${report.handle} continues in a fresh session on ${report.provider}${report.role === "lead" ? ` (${report.mode})` : ""}; this is its session ${report.generation}.`);
-  const working = report.agents === 0 ? "no agent is working for it" : `${report.agents} agent${report.agents === 1 ? " is" : "s are"} still working for it`;
-  io.out(report.role === "lead" ? `It starts from tropero's records: your messages, its agents (${working}), the latest results and its recent messages with other sessions.` : "It starts from tropero's records: your messages and its recent messages with other sessions.");
-  io.out(report.note ? "The earlier session wrote a handoff note, passed on as its own account." : `There is no handoff note from the earlier session: ${report.noteMissing}.`);
-  io.out(`Paseo agent: ${report.hostSessionId} (replaces ${report.replaced}, which is stopped)`);
-  io.out(`Talk to it in the Paseo app, or run: paseo attach ${report.hostSessionId}`);
+  io.out(report.said);
   return 0;
 }
 
@@ -751,14 +696,9 @@ async function budget(args: Parsed, io: CliIo): Promise<number> {
     return 0;
   }
   const { root, budget: now } = await controlRequest<{ root: string; budget: TreeBudget }>(troperoHome(), "POST", "budget", { session, add: parseTokens(String(add)) });
-  io.out(`Limit raised. ${root} and its agents have used ${tokens(now.used)} of ${tokens(now.limit ?? 0)} tokens.`);
-  if (now.state === "stopped") {
-    io.err(`That is still at the limit, so ${root} cannot start agents yet. Add more with: tropero budget ${root} --add <tokens>`);
-    return 1;
-  }
-  io.out(`${root} can start and continue agents. An agent that was stopped at the limit stays stopped until ${root} continues it.`);
-  if (now.state === "warned") io.out("The tree is still close to the new limit.");
-  return 0;
+  const lines = treeRaisedLines(root, now);
+  for (const line of lines) (line.err ? io.err : io.out)(line.text);
+  return lines.some((line) => line.err) ? 1 : 0;
 }
 
 async function stats(args: Parsed, io: CliIo): Promise<number> {
@@ -898,18 +838,10 @@ async function stop(args: Parsed, io: CliIo): Promise<number> {
   const session = args.positional[1];
   if (!session) throw new Error("stop needs a session, for example: tropero stop builder-1");
   const reason = args.positional.slice(2).join(" ");
-  const { stopped } = await controlRequest<{ stopped: Awaited<ReturnType<import("@tropero/orchestrator").Orchestrator["stopAsUser"]>> }>(troperoHome(), "POST", "stop", { session, reason });
-  let left = 0;
-  for (const { agent, report } of stopped) {
-    for (const handle of report.stopped) io.out(`stopped ${handle}${handle === agent ? (report.ref ? ` (what it had done is kept as ${report.ref})` : "") : ` (started under ${agent})`}`);
-    for (const failure of report.failed) io.err(`could not stop ${failure.handle}: ${failure.reason}`);
-    for (const handle of report.kept) io.err(`left ${handle} running: an agent below it could not be stopped`);
-    left += report.failed.length + report.kept.length;
-  }
-  const owners = [...new Set(stopped.flatMap((entry) => (entry.owner && entry.report.stopped.length > 0 ? [entry.owner] : [])))];
-  if (owners.length > 0) io.out(`${owners.join(", ")} ${owners.length === 1 ? "is" : "are"} told what you stopped.`);
-  if (left > 0) io.err(`Some agents are still running. Run "tropero stop ${session}" again in a moment.`);
-  return left > 0 ? 1 : 0;
+  const { stopped } = await controlRequest<{ stopped: Stopped }>(troperoHome(), "POST", "stop", { session, reason });
+  const lines = stopLines(stopped, session);
+  for (const line of lines) (line.err ? io.err : io.out)(line.text);
+  return lines.some((line) => line.err) ? 1 : 0;
 }
 
 /** D102. Nothing in them runs until `tropero resume`. */

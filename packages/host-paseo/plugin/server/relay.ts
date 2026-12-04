@@ -50,8 +50,9 @@ function outcome(reply: Reply): { ok: boolean; said: string } {
   // A timeout does not mean nothing happened: tropero may have taken the request and be working on it.
   if (!reply.ok && reply.late) return { ok: false, said: `tropero did not answer within ${ACT_TIMEOUT_MS / 1000} s. What you asked for may have taken effect all the same: read the screen again before you do it a second time.` };
   if (!reply.ok) return { ok: false, said: reply.why };
-  const said = (reply.body as { said?: unknown } | null)?.said;
-  return { ok: true, said: typeof said === "string" ? said : "Done." };
+  const body = reply.body as { said?: unknown; isError?: unknown } | null;
+  // `isError`: a tool called in a session's place refused, which `/control/call` answers with 200.
+  return { ok: body?.isError !== true, said: typeof body?.said === "string" ? body.said : "Done." };
 }
 
 /** What a button does: the input is the body, and the app gets tropero's own sentence. For example `act(inboxDecide, "decide")`. */

@@ -221,6 +221,55 @@ describe("tropero's Paseo plugin, against a running tropero", () => {
     }
   });
 
+  it("lists on the tree screen the actions tropero allows for each session, and each button does what its command does, in the command's words", async () => {
+    const s = await sandbox();
+    try {
+      await s.start();
+      await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
+      await s.cli("call", "lead-1", "delegate_agent", JSON.stringify({ agent_type: "generalist", title: "Rename the module", task: "[[sleep:5000]] Rename it.", acceptance: ["The task is done."] }));
+      const p = await plugin(s);
+      type Acts = { ok: true; trees: Array<{ budget: { limit: number | null }; nodes: Array<{ handle: string; owner: string | null; acts: string[] }> }> };
+      /** What the screen draws right now: a fresh watch reads tropero at once. */
+      const acts = async () => {
+        const watch = p.watch<Acts>("tree.watch");
+        await until(() => watch.events.length > 0, "the tree screen gets a picture");
+        watch.stop();
+        return (watch.events[0] as Acts).trees.flatMap((tree) => tree.nodes.map((node) => [node.handle, node.owner, node.acts]));
+      };
+      const said = (name: string, input: unknown) => p.rpc<{ ok: boolean; said: string }>(name, input);
+      await until(async () => JSON.stringify((await acts())[1]) === JSON.stringify(["generalist-1", "lead-1", ["steer", "stop"]]), "the agent is at work");
+      assert.deepEqual((await acts())[0], ["lead-1", null, ["renew", "halt", "stop_agents", "raise", "close"]]);
+
+      // A message to an agent is the Lead's own tool, called in its place, as "tropero call" does.
+      const steer = { session: "lead-1", tool: "steer_agent", args: { agent: "generalist-1", message: "Skip the tests." } };
+      const steered = await said("session.call", steer);
+      assert.equal(steered.ok, true, steered.said);
+      assert.match(steered.said, /generalist-1/);
+      const refused = await said("session.call", { ...steer, args: { agent: "nobody-9", message: "Hello." } });
+      assert.equal(refused.ok, false, "a tool that refuses is not shown as done");
+      assert.equal(refused.said, (await s.cli("call", "lead-1", "steer_agent", JSON.stringify({ agent: "nobody-9", message: "Hello." }))).err);
+
+      assert.deepEqual(await said("agent.stop", { session: "generalist-1", reason: "Wrong module." }), { ok: true, said: "stopped generalist-1 (what it had done is kept as result:generalist-1#1)\nlead-1 is told what you stopped." });
+      assert.deepEqual(await said("agent.stop", { session: "lead-1" }), { ok: false, said: 'lead-1 has no agents at work. Run "tropero status" to see what is running.' });
+      assert.match((await said("tree.raise", { session: "lead-1", add: "1M" })).said, /^Limit raised\. lead-1 and its agents have used \S+ of 21\.0M tokens\.\nlead-1 can start and continue agents\. /);
+      assert.deepEqual(await said("tree.raise", { session: "lead-1", add: "a lot" }), { ok: false, said: '"a lot" is not a number of tokens; write for example 5000000, 500k or 5M' });
+
+      assert.match((await said("halt", { session: "lead-1" })).said, /^Halted 1 session: .*\n- lead-1 \(Lead\): halted/);
+      assert.deepEqual((await acts())[0], ["lead-1", null, ["resume", "close"]], "a halted Lead can only be resumed or closed");
+      assert.deepEqual(await said("seat.renew", { session: "lead-1" }), { ok: false, said: 'lead-1 is halted. Resume it first with "tropero resume lead-1", then renew it.' });
+      assert.deepEqual(await said("resume", { session: "lead-1" }), { ok: true, said: "Resumed lead-1. It reads first that it was halted, then what was kept for it." });
+
+      const renewed = await said("seat.renew", { session: "lead-1", mode: "orchestrate", note: false });
+      assert.match(renewed.said, /^lead-1 continues in a fresh session on fake\/model \(orchestrate\); this is its session 2\.\n/);
+      assert.deepEqual(await said("seat.renew", { session: "lead-1", mode: "fast" }), { ok: false, said: (await s.cli("renew", "lead-1", "--mode", "fast")).err.replace(/^error: /, "").replace("\n", " ") });
+      assert.match((await said("seat.close", { session: "lead-1" })).said, /^lead-1 is closed, and its session \S+ is stopped\.$/);
+      assert.deepEqual(await acts(), []);
+      assert.deepEqual(s.log.filter((line) => line.startsWith("error")), []);
+    } finally {
+      await s.cleanup();
+    }
+  });
+
   it("gives a session the user opened tropero's tools through its hook, so that the session becomes a Lead at its first call; a session tropero opened, and any session when tropero is off or stopped, opens unchanged", async () => {
     const s = await sandbox();
     try {

@@ -1,4 +1,4 @@
-import { describeHalt, type DayBudgetView, type HaltReport, type RemoteLinks, type ResumeReport } from "@tropero/orchestrator";
+import { describeHalt, type CloseReport, type DayBudgetView, type HaltReport, type Orchestrator, type RemoteLinks, type RenewReport, type ResumeReport, type TreeBudget, type WorkEnd } from "@tropero/orchestrator";
 
 /**
  * The sentences that answer what the user did. The daemon writes them into `said` (D123, D128), so the command line and the plugin
@@ -74,3 +74,98 @@ export function saidResume({ resumed }: ResumeReport): string {
 }
 
 export const saidDayRaised = (now: DayBudgetView): string => ["Limit raised for today.", ...dayBudgetLines(now)].join("\n");
+
+function workEnded(work: WorkEnd): string {
+  const ended = `Its work "${work.title}" has ended.`;
+  const outcome = work.outcome;
+  switch (outcome.state) {
+    case "removed":
+      return outcome.keptRef
+        ? `${ended} The worktree is removed. Branch ${work.branch} had commits that are not in ${work.target ?? "any other branch"}: they are kept under ${outcome.keptRef}, and the branch itself is deleted.`
+        : `${ended} The worktree is removed and branch ${work.branch} is deleted: every commit of it is in ${work.target ?? "the target branch"}.`;
+    case "approval":
+      return `${ended} The worktree at ${work.path} holds ${outcome.losing.length === 1 ? "1 thing" : `${outcome.losing.length} things`} that exist nowhere else, so it was not removed. See what would be lost, and decide: tropero inbox`;
+    case "kept":
+      return `${ended} You chose to keep the worktree at ${work.path} and branch ${work.branch}.`;
+    case "busy":
+      return `${ended} tropero removes the worktree at ${work.path} as soon as the sessions of its agents have closed (${outcome.sessions.join(", ")}).`;
+    case "failed":
+      return `${ended} The worktree at ${work.path} could not be removed yet (${outcome.reason}); tropero tries again on its own.`;
+  }
+}
+
+export function saidClose(report: CloseReport): string {
+  const lines = [
+    report.stopError === null
+      ? `${report.handle} is closed, and its session ${report.hostSessionId} is stopped.`
+      : `${report.handle} is closed, but the agent host did not stop its session ${report.hostSessionId} (${report.stopError}). Stop it in the Paseo app: tropero no longer follows it.`,
+  ];
+  if (report.work) lines.push(workEnded(report.work));
+  if (report.standing.length > 0) {
+    lines.push("Work given in this project is not finished, and stays with the project:", ...report.standing.map((line) => `  ${line}`));
+    lines.push(`Reports about it wait for the next Manager of the project: open one with "tropero manager". To end one piece of work yourself: tropero close <lead>.`);
+  }
+  if (report.staff.length > 0) {
+    lines.push(report.staffNow ? `${report.staff.join(", ")} now ${report.staff.length === 1 ? "answers" : "answer"} to ${report.staffNow}.` : `No session supervises ${report.staff.join(", ")} now.`);
+  }
+  if (report.undelivered.length > 0) {
+    lines.push(`${report.undelivered.length === 1 ? "1 result" : `${report.undelivered.length} results`} had not reached it:`);
+    lines.push(...report.undelivered.map((result) => `  ${result.ref}: ${result.agent} "${result.title}", ${result.status}`), "Read one in full with: tropero audit <ref>");
+  }
+  if (report.mail.length > 0) {
+    lines.push(`${report.mail.length === 1 ? "1 message" : `${report.mail.length} messages`} from other sessions had not reached it:`);
+    lines.push(...report.mail.map((mail) => `  ${mail.from}, ${age(mail.sentMs)} ago: ${mail.body.replaceAll(/\s+/g, " ")}`));
+    if (report.mailTold.length > 0) lines.push(`tropero is telling ${report.mailTold.join(", ")} to treat ${report.mail.length === 1 ? "it" : "them"} as unread.`);
+  }
+  if (report.events.length > 0) {
+    const one = report.events.length === 1;
+    lines.push(`${one ? "1 event" : `${report.events.length} events`} from triggers had been sent to this session, and there is no sign that it read ${one ? "it" : "them"}:`);
+    lines.push(...report.events.map((event) => `  ${event.trigger}: ${event.type} by ${event.author}${event.title === null ? "" : `, "${event.title.replaceAll(/\s+/g, " ")}"`} (${event.url})`));
+    lines.push(`tropero sends ${one ? "it" : "them"} to no other session by itself, and "tropero inbox" lists ${one ? "it" : "them"} as held. To have ${one ? "it" : "them"} acted on, deliver ${one ? "it" : "them"} again from the webhook's list of deliveries in the repository's settings.`);
+  }
+  return lines.join("\n");
+}
+
+export function saidRenew(report: RenewReport): string {
+  const working = report.agents === 0 ? "no agent is working for it" : `${report.agents} agent${report.agents === 1 ? " is" : "s are"} still working for it`;
+  return [
+    // The mode is the Lead's choice; a supervising seat has no mode to print.
+    `${report.handle} continues in a fresh session on ${report.provider}${report.role === "lead" ? ` (${report.mode})` : ""}; this is its session ${report.generation}.`,
+    report.role === "lead" ? `It starts from tropero's records: your messages, its agents (${working}), the latest results and its recent messages with other sessions.` : "It starts from tropero's records: your messages and its recent messages with other sessions.",
+    report.note ? "The earlier session wrote a handoff note, passed on as its own account." : `There is no handoff note from the earlier session: ${report.noteMissing}.`,
+    `Paseo agent: ${report.hostSessionId} (replaces ${report.replaced}, which is stopped)`,
+    `Talk to it in the Paseo app, or run: paseo attach ${report.hostSessionId}`,
+  ].join("\n");
+}
+
+/** A line of an answer, and whether it tells of something that did not work: the command line prints those to the error stream and exits with 1. */
+export interface SaidLine {
+  err: boolean;
+  text: string;
+}
+
+export const said = (lines: SaidLine[]): string => lines.map((line) => line.text).join("\n");
+
+export type Stopped = Awaited<ReturnType<Orchestrator["stopAsUser"]>>;
+
+export function stopLines(stopped: Stopped, session: string): SaidLine[] {
+  const lines: SaidLine[] = [];
+  let left = 0;
+  for (const { agent, report } of stopped) {
+    for (const handle of report.stopped) lines.push({ err: false, text: `stopped ${handle}${handle === agent ? (report.ref ? ` (what it had done is kept as ${report.ref})` : "") : ` (started under ${agent})`}` });
+    for (const failure of report.failed) lines.push({ err: true, text: `could not stop ${failure.handle}: ${failure.reason}` });
+    for (const handle of report.kept) lines.push({ err: true, text: `left ${handle} running: an agent below it could not be stopped` });
+    left += report.failed.length + report.kept.length;
+  }
+  const owners = [...new Set(stopped.flatMap((entry) => (entry.owner && entry.report.stopped.length > 0 ? [entry.owner] : [])))];
+  if (owners.length > 0) lines.push({ err: false, text: `${owners.join(", ")} ${owners.length === 1 ? "is" : "are"} told what you stopped.` });
+  if (left > 0) lines.push({ err: true, text: `Some agents are still running. Run "tropero stop ${session}" again in a moment.` });
+  return lines;
+}
+
+export function treeRaisedLines(root: string, now: TreeBudget): SaidLine[] {
+  const head = { err: false, text: `Limit raised. ${root} and its agents have used ${tokens(now.used)} of ${tokens(now.limit ?? 0)} tokens.` };
+  if (now.state === "stopped") return [head, { err: true, text: `That is still at the limit, so ${root} cannot start agents yet. Add more with: tropero budget ${root} --add <tokens>` }];
+  const able = { err: false, text: `${root} can start and continue agents. An agent that was stopped at the limit stays stopped until ${root} continues it.` };
+  return now.state === "warned" ? [head, able, { err: false, text: "The tree is still close to the new limit." }] : [head, able];
+}

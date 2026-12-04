@@ -3,7 +3,7 @@
 This plugin shows what the tropero daemon on this machine knows, inside the Paseo app:
 
 - **tropero**: the daemon, today's tokens against the daily limit, and halting or resuming every session at once.
-- **Sessions**: every Lead, Manager and Chief, the agents working for each, their state and tokens. Press a session to open it.
+- **Sessions**: every Lead, Manager and Chief, the agents working for each, their state and tokens. Press a session to open it, or its `...` to renew, halt, resume, close, add tokens, or message and stop an agent.
 - **Waiting for you**: what `tropero inbox` lists. Approve or deny what only you can decide, and answer questions that wait for you.
 
 A Claude session you open by hand in Paseo also gets tropero's tools, and becomes a Lead the first time it uses one.

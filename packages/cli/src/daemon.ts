@@ -15,7 +15,7 @@ import { Rooms } from "@tropero/rooms";
 import { Runtime } from "@tropero/runtime";
 
 import { DEFAULT_MAX_RSS_MB, DEFAULT_PORT } from "./config.ts";
-import { dayBudgetLines, parseTokens, remoteLines, saidDayRaised, saidHalt, saidResume } from "./say.ts";
+import { dayBudgetLines, parseTokens, remoteLines, said, saidClose, saidDayRaised, saidHalt, saidRenew, saidResume, stopLines, treeRaisedLines } from "./say.ts";
 import { TriggerFiles } from "./triggers.ts";
 import { VERSION } from "./version.ts";
 
@@ -401,7 +401,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             ...(body.note === false ? { note: false } : {}),
           });
           log(`${report.role} ${report.handle} renewed on ${report.provider} in ${report.mode} mode (${report.hostSessionId} replaces ${report.replaced}; handoff note: ${report.note ? "yes" : `no, ${report.noteMissing}`})`);
-          return send(200, report);
+          return send(200, { ...report, said: saidRenew(report) });
         }
         if (req.method === "GET" && route === "environment") return send(200, await orchestrator.readEnvironment(query.get("filter")));
         if (req.method === "GET" && route === "budget/environment") return send(200, orchestrator.environmentBudget());
@@ -416,12 +416,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         if (req.method === "GET" && route === "budget") return send(200, orchestrator.budgetOfTree(query.get("session") ?? ""));
         if (req.method === "POST" && route === "budget") {
           const body = (await readBody(req)) as { session?: unknown; add?: unknown };
-          if (typeof body.session !== "string" || typeof body.add !== "number") {
+          const add = tokensOf(body.add);
+          if (typeof body.session !== "string" || typeof add !== "number") {
             throw new TroperoError({ category: "invalid_request", operation: "control.budget", message: '"session" and a number of tokens in "add" are required.' });
           }
-          const raised = orchestrator.addBudget({ session: body.session, tokens: body.add });
-          log(`the user added ${body.add} tokens to the limit of ${raised.root}'s tree (now ${raised.budget.used} of ${raised.budget.limit} used)`);
-          return send(200, raised);
+          const raised = orchestrator.addBudget({ session: body.session, tokens: add });
+          log(`the user added ${add} tokens to the limit of ${raised.root}'s tree (now ${raised.budget.used} of ${raised.budget.limit} used)`);
+          return send(200, { ...raised, said: said(treeRaisedLines(raised.root, raised.budget)) });
         }
         if (req.method === "POST" && route === "seat") {
           const body = (await readBody(req)) as { role?: unknown; provider?: unknown; cwd?: unknown; prompt?: unknown; title?: unknown; mode?: unknown };
@@ -448,7 +449,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           }
           const report = await orchestrator.closeSeat({ session: body.session });
           log(`${report.role} ${report.handle} closed (${report.hostSessionId} stopped; ${report.undelivered.length} result(s) and ${report.mail.length} message(s) had not reached it${report.work ? `; its worktree: ${report.work.outcome.state}` : ""})`);
-          return send(200, report);
+          return send(200, { ...report, said: saidClose(report) });
         }
         if (req.method === "POST" && route === "decide") {
           const body = (await readBody(req)) as { id?: unknown; approve?: unknown; confirm?: unknown; yes?: unknown; note?: unknown };
@@ -476,7 +477,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           }
           const result = await orchestrator.callAsUser({ session: body.session, tool: body.tool, args: body.args ?? {} });
           log(`the user called ${body.tool} for ${body.session}${result.isError ? " (refused)" : ""}`);
-          return send(200, result);
+          return send(200, { ...result, said: result.text });
         }
         if (req.method === "POST" && route === "stop") {
           const body = (await readBody(req)) as { session?: unknown; reason?: unknown };
@@ -485,7 +486,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           }
           const stopped = await orchestrator.stopAsUser({ session: body.session, ...(typeof body.reason === "string" && body.reason.trim() !== "" ? { reason: body.reason.trim() } : {}) });
           log(`the user stopped ${stopped.flatMap((entry) => entry.report.stopped).join(", ") || "nothing"} (asked for ${body.session})`);
-          return send(200, { stopped });
+          return send(200, { stopped, said: said(stopLines(stopped, body.session)) });
         }
         if (req.method === "POST" && route === "halt") {
           const body = (await readBody(req)) as { session?: unknown; staff?: unknown; all?: unknown };

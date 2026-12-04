@@ -16,6 +16,8 @@ export const treeNode = z.object({
   alerts: z.array(z.string()),
   question: z.string().nullable(),
   hostSessionId: z.string(),
+  owner: z.string().nullable(),
+  acts: z.array(z.string()),
 });
 
 export const tree = z.object({
@@ -26,6 +28,7 @@ export const tree = z.object({
   supervisor: z.string().nullable(),
   nodes: z.array(treeNode),
   total: z.object({ tokens: z.number() }),
+  budget: z.object({ limit: z.number().nullable(), used: z.number(), state: z.string() }),
 });
 
 export const act = z.discriminatedUnion("kind", [
@@ -104,6 +107,25 @@ export const resume = defineRpc({ name: "resume", input: z.object({ session: z.s
 
 // `add` is what the user typed, such as "5M": tropero reads it, as it does for `tropero budget --add`.
 export const dayRaise = defineRpc({ name: "day.raise", input: z.object({ add: z.string().min(1) }), output: outcome });
+
+export const seatRenew = defineRpc({
+  name: "seat.renew",
+  input: z.object({ session: z.string(), mode: z.string().optional(), note: z.literal(false).optional() }),
+  output: outcome,
+});
+
+export const seatClose = defineRpc({ name: "seat.close", input: z.object({ session: z.string() }), output: outcome });
+
+export const agentStop = defineRpc({ name: "agent.stop", input: z.object({ session: z.string(), reason: z.string().optional() }), output: outcome });
+
+export const treeRaise = defineRpc({ name: "tree.raise", input: z.object({ session: z.string(), add: z.string().min(1) }), output: outcome });
+
+// `tropero call`: one of a session's tools, called in its place. For example `{ session: "lead-1", tool: "steer_agent", args: { agent: "scout-1", message: "Skip the tests." } }`.
+export const sessionCall = defineRpc({
+  name: "session.call",
+  input: z.object({ session: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()) }),
+  output: outcome,
+});
 
 export const attachAnswer = z.discriminatedUnion("attach", [
   z.object({ attach: z.literal(true), url: z.string(), token: z.string(), prompt: z.string() }),
