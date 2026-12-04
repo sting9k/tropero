@@ -50,9 +50,10 @@ describe("the installable build (D125)", () => {
       assert.deepEqual([loaded.status, loaded.stderr], [0, ""]);
 
       // README đi cùng gói: mọi đường dẫn nó chỉ tới đều nằm trong gói.
-      const links = [...readFileSync(path.join(dir, "README.md"), "utf8").matchAll(/\]\((?!https?:|#)([^)#]+)/g)].map((match) => match[1] as string);
-      assert.deepEqual(links.filter((link) => !existsSync(path.join(dir, link))), []);
-      assert.ok(links.length > 0);
+      const documents = filesUnder(dir).filter((file) => file.endsWith(".md") && !file.startsWith(path.join(dir, "packages/definitions") + path.sep));
+      const links = documents.flatMap((file) => [...readFileSync(file, "utf8").matchAll(/\]\((?!https?:|#|mailto:)([^)#\s]+)/g)].map((match) => path.resolve(path.dirname(file), match[1] as string)));
+      assert.deepEqual(links.filter((link) => !existsSync(link)).map((link) => path.relative(dir, link)), []);
+      assert.ok(links.some((link) => link.startsWith(path.join(dir, "docs") + path.sep)));
 
       assert.deepEqual(installed("version"), { code: 0, out: `${version}\n`, err: "" });
       assert.deepEqual(installed("help"), source("help"));

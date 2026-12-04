@@ -118,7 +118,8 @@ export function build(repo: string, outDir: string, options: { public?: boolean 
     }
   }
   chmodSync(path.join(outDir, BIN), 0o755);
-  for (const file of ["README.md", "LICENSE"]) cpSync(path.join(repo, file), path.join(outDir, file));
+  // The documents travel with the build: the README links to them, and an installed copy has no repository to read them in.
+  for (const file of ["README.md", "LICENSE", "SPEC.md", "DECISIONS.md", "ROADMAP.md", "docs"]) cpSync(path.join(repo, file), path.join(outDir, file), { recursive: true });
   const sorted = Object.fromEntries(Object.entries(dependencies).sort(([a], [b]) => a.localeCompare(b)));
   const manifest = {
     name: root.name,

@@ -25,14 +25,14 @@ Working files that are not tracked live in `.archive/` (ignored): `tools/` (scri
 | Step | State |
 | --- | --- |
 | A0 survey, tools, this log | done |
-| A1 crosswalk of the old documents (`.archive/work/crosswalk.md`) | doing, filled while writing A2-A5 |
-| A2 `DECISIONS.md` (D1-D127, numbers kept) | done; long first draft kept in `.archive/work/DECISIONS.long.md` |
-| A3 `SPEC.md` | doing |
-| A4 `docs/` | waiting |
-| A5 `README.md` short, `ROADMAP.md` one page | waiting |
-| A6 machine checks (D/B numbers, CLI commands, config keys, tools) | waiting |
-| A7 move `PROGRESS.md`, `spikes/`, `research/` to `.archive/` | waiting |
-| A8 two independent reviews of the documents | waiting |
+| A1 crosswalk of the old documents (`.archive/work/crosswalk*.md`) | doing: five subagents check every inventory row against the new documents |
+| A2 `DECISIONS.md` (D1-D127, numbers kept) | done |
+| A3 `SPEC.md` | done (sections 1-8) |
+| A4 `docs/` | done: 19 pages |
+| A5 `README.md` short, `ROADMAP.md` one page | done; `scripts/pack.ts` ships the documents |
+| A6 machine checks | done: `packages/cli/test/docs.test.ts` (settings, usage, tools, D/B numbers, links) |
+| A7 move `PROGRESS.md`, `spikes/`, `research/` to `.archive/old/` | done; the owner's section is saved in `.archive/work/cho-chu-xem.md` for the final report |
+| A8 two independent reviews of the documents | running: `.archive/work/review-1.md`, `.archive/work/review-2.md` |
 | B1 comments, one package per commit | waiting |
 | B2 SQL comments in the ledger schema, own commit | waiting |
 | B3 review of the comment diff, one real-Paseo suite, push | waiting |
@@ -40,8 +40,13 @@ Working files that are not tracked live in `.archive/` (ignored): `tools/` (scri
 
 ## Where I am
 
-A3: collecting facts from the code (CLI usage, config keys, tool table, limits), then writing `SPEC.md`.
-Old ROADMAP sections still to mine: 2, 3, 5-9 and the status blocks of G0-G12 (measurements).
+Part A is written. `npm run check` is green (787 cases). Next: judge every finding of the five crosswalk checks and the two reviews
+(keep a list of findings not accepted, with the reason, in `.archive/work/not-accepted.md`), fix the documents, then part B.
+
+For part B: the old documents are in `.archive/old/`. Comments that point at `ROADMAP.md` sections must point at `SPEC.md` or `DECISIONS.md`:
+`packages/core/test/boundaries.test.ts`, `packages/orchestrator/test/surface.test.ts`, `packages/host-paseo/src/paseo-host.ts`.
+`.github/workflows/ci.yml` has three Vietnamese comment lines. The last docs test to add: no Vietnamese-accented character in any tracked file.
+Numbers to refresh at the very end: case count in `SPEC.md` section 7, package size (the build now ships the documents).
 
 ## Measured at the start
 
