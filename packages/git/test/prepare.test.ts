@@ -16,7 +16,6 @@ after(async () => {
 });
 
 const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-/** Một thư mục trống của riêng ca kiểm; đích của repo là một tên bên trong nó. */
 function place(): string {
   const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "tropero-prepare-")));
   roots.push(root);
@@ -96,7 +95,7 @@ describe("asking a server where a repository stands", () => {
         [await effectiveUrl("corp:team.git", path.join(work, "team")), await effectiveUrl("corp:team.git", path.join(place(), "team")), await effectiveUrl("https://example.com/team.git", path.join(work, "team"))],
         [server.url("team"), "corp:team.git", "https://example.com/team.git"],
       );
-      // Lần lấy về thật gọi đúng địa chỉ đã được nêu.
+      // The real clone calls exactly the address that was shown.
       const built = await buildClone("corp:team.git", path.join(work, "team"));
       assert.equal(sh(built.temp, "ls-remote", "--get-url", "origin"), server.url("team"));
       rmSync(built.temp, { recursive: true });
@@ -129,7 +128,7 @@ describe("a new repository", () => {
     assert.equal(sh(target, "log", "--format=%H %an <%ae> %s"), `${built.head} Ada <ada@example.invalid> Start of the repository`);
     assert.deepEqual([sh(target, "symbolic-ref", "--short", "HEAD"), sh(target, "status", "--porcelain"), sh(target, "ls-tree", "HEAD")], ["main", "", ""]);
     assert.deepEqual(readdirSync(path.dirname(target)), ["shop"], "the temporary folder is gone");
-    // Thư mục có quyền của một thư mục mới, không phải quyền của một thư mục tạm.
+    // The directory has the mode of a new directory, not of a temporary one.
     assert.equal(statSync(target).mode & 0o777, 0o777 & ~process.umask());
     assert.deepEqual([await isPlaced(target, built.head), await isPlaced(target, "0".repeat(40)), await isPlaced(path.join(target, "gone"), built.head)], [true, false, false]);
     server.configure();
@@ -221,7 +220,7 @@ describe("a repository fetched from a server", () => {
     assert.deepEqual([readFileSync(path.join(target, "README.md"), "utf8"), sh(target, "status", "--porcelain"), sh(target, "remote", "get-url", "origin")], ["# Tools\n", "", server.url("tools")]);
     assert.equal(await isPlaced(target, head as string), true);
     assert.deepEqual(await loadedFiles(target, head as string), built.loaded);
-    // Người commit thêm ở đó thì nó vẫn là repo đã được đưa tới; một commit nó không có thì không.
+    // With more commits by the person it is still the placed repository; without the commit it is not.
     sh(target, "-c", "user.name=U", "-c", "user.email=u@example.invalid", "commit", "-q", "--allow-empty", "-m", "mine");
     assert.deepEqual([await isPlaced(target, head as string), await isPlaced(target, "1".repeat(40)), await isPlaced(path.dirname(target), head as string)], [true, false, false]);
   });
@@ -278,7 +277,7 @@ describe("a repository fetched from a server", () => {
     assert.match(await fetching, /was canceled$/);
     server.silent(false);
     assert.deepEqual(readdirSync(root), []);
-    // Không tiến trình con nào của Git còn giữ kết nối: máy chủ đóng được ngay ở `after`.
+    // No Git child process still holds a connection: the server can close at once in `after`.
     assert.equal(spawnSync("pgrep", ["-f", `git-remote-https.*${server.base}/plain.git`], { encoding: "utf8" }).stdout.trim(), "");
   });
 });

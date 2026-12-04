@@ -1,16 +1,12 @@
 import { execFile, spawn } from "node:child_process";
 
-/** Sàn phiên bản: `merge-tree --write-tree` có từ 2.38 (D81). */
+/** `merge-tree --write-tree` exists since 2.38 (D81). */
 export const MIN_GIT: readonly [number, number] = [2, 38];
 
 export interface GitOptions {
-  /** Hạn giờ của một lệnh. Mặc định 60 giây. */
   timeoutMs?: number;
-  /** Trần đầu ra, tính bằng byte. Mặc định 32 MiB. */
   maxBytes?: number;
-  /** Mã thoát khác 0 mà người gọi coi là một câu trả lời, không phải lỗi (ví dụ 1 của `merge-base --is-ancestor`). */
   allow?: readonly number[];
-  /** Đưa vào stdin. */
   input?: string;
 }
 
@@ -20,7 +16,6 @@ export interface GitResult {
   stderr: string;
 }
 
-/** Git thoát với mã không được chờ, hết giờ, hoặc không chạy được. */
 export class GitError extends Error {
   readonly args: readonly string[];
   readonly code: number | null;
@@ -36,20 +31,20 @@ export class GitError extends Error {
 }
 
 /**
- * Hai đường mà cấu hình của repo chạy được lệnh trong tiến trình gọi Git: hook và fsmonitor (D81). Một agent ghi được cấu hình
- * dùng chung từ worktree của nó, nên mọi lệnh của tropero tắt cả hai, bất kể repo nói gì.
+ * The two ways a repository's configuration runs commands inside the calling process: hooks and fsmonitor (D81). An agent can write
+ * the shared configuration from its worktree, so every tropero command turns both off, whatever the repository says.
  */
 const HARDENED = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"] as const;
 
-/** Môi trường của tiến trình trừ mọi biến `GIT_*`: chúng đổi repo, index hay danh tính mà lệnh nhìn thấy. */
+/** Every `GIT_*` variable is removed: they change the repository, index or identity a command sees. */
 function cleanEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) if (!key.startsWith("GIT_")) env[key] = value;
-  // Không hỏi mật khẩu, không ghi index khi chỉ đọc, và thông báo không theo ngôn ngữ của máy.
+  // No password prompt, no index write on a read, and messages not in the machine's language.
   return { ...env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" };
 }
 
-/** Chạy một lệnh Git trong `cwd`. Ném `GitError` khi mã thoát không nằm trong `allow`. Đầu ra không bị cắt khoảng trắng. */
+/** Output is not trimmed. */
 export function runGit(cwd: string, args: readonly string[], options: GitOptions = {}): Promise<GitResult> {
   return new Promise((resolve, reject) => {
     const child = execFile(
@@ -70,9 +65,8 @@ export function runGit(cwd: string, args: readonly string[], options: GitOptions
 }
 
 /**
- * Lệnh nói chuyện với một máy khác (D101): chỉ qua `https` và `ssh`, không lấy bundle từ địa chỉ máy chủ gợi ý, không đi vào
- * submodule. Git sinh tiến trình con cho việc này (`ssh`, `git-remote-https`), nên lệnh chạy trong một nhóm tiến trình riêng và
- * hết giờ hay bị huỷ thì cả nhóm bị dừng.
+ * Commands that talk to another machine (D101): `https` and `ssh` only, no bundle from a server's hint, no submodules.
+ * Git spawns children for this (`ssh`, `git-remote-https`), so the command runs in its own process group and the whole group is stopped on timeout or cancel.
  */
 const REMOTE = ["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always", "-c", "transfer.bundleURI=false", "-c", "submodule.recurse=false"] as const;
 const REMOTE_OUTPUT_MAX = 1024 * 1024;
@@ -80,7 +74,7 @@ const REMOTE_OUTPUT_MAX = 1024 * 1024;
 export function runRemoteGit(cwd: string, args: readonly string[], options: { timeoutMs: number; signal?: AbortSignal }): Promise<GitResult> {
   return new Promise((resolve, reject) => {
     if (options.signal?.aborted) return reject(new GitError(args, null, "", "was canceled"));
-    // LFS không tải gì về lúc checkout: thứ được lấy là đúng những gì nằm trong repo.
+    // LFS downloads nothing at checkout: what is fetched is exactly what is in the repository.
     const child = spawn("git", [...HARDENED, ...REMOTE, ...args], { cwd, env: { ...cleanEnv(), GIT_LFS_SKIP_SMUDGE: "1" }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
@@ -90,7 +84,7 @@ export function runRemoteGit(cwd: string, args: readonly string[], options: { ti
       try {
         if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
       } catch {
-        // Nhóm đã thoát.
+        // The group has already exited.
       }
     };
     const timer = setTimeout(() => stop("did not finish in time"), options.timeoutMs);
@@ -109,12 +103,10 @@ export function runRemoteGit(cwd: string, args: readonly string[], options: { ti
   });
 }
 
-/** stdout của một lệnh, bỏ khoảng trắng hai đầu. */
 export async function git(cwd: string, args: readonly string[], options: GitOptions = {}): Promise<string> {
   return (await runGit(cwd, args, options)).stdout.trim();
 }
 
-/** Tách một đầu ra dạng `-z`. */
 export function fields(out: string): string[] {
   return out.split("\0").filter((field) => field !== "");
 }
@@ -123,11 +115,9 @@ export interface GitVersion {
   major: number;
   minor: number;
   raw: string;
-  /** Đủ cho mọi lệnh tropero dùng. */
   supported: boolean;
 }
 
-/** Bản Git trên máy; `null` khi không chạy được `git`. */
 export async function gitVersion(): Promise<GitVersion | null> {
   try {
     const raw = await git(process.cwd(), ["--version"]);

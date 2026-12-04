@@ -4,9 +4,8 @@ import os from "node:os";
 import path from "node:path";
 
 /**
- * Đặt một `git` giả lên đầu PATH của tiến trình này cho tới khi `restore()` được gọi. `script` là một đoạn sh chạy trước Git thật
- * với đúng các tham số của lời gọi (`"$@"`); nó có `$SHIM`, một thư mục riêng để ghi trạng thái, và `$REAL`, Git thật. Đoạn đó
- * không `exit` thì Git thật chạy tiếp như thường.
+ * Puts a fake `git` first on this process's PATH until `restore()`. `script` is sh run before the real Git with the same arguments
+ * (`"$@"`); it has `$SHIM`, a directory of its own for state, and `$REAL`, the real Git. If it does not `exit`, the real Git runs.
  */
 export function gitShim(script: string): { dir: string; restore(): void } {
   const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "tropero-git-shim-")));

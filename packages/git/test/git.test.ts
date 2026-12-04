@@ -30,7 +30,7 @@ import {
 const roots: string[] = [];
 after(() => roots.forEach((root) => rmSync(root, { recursive: true, force: true })));
 
-/** Lệnh Git thường, như người dùng gõ: để dựng tình huống, không phải thứ được kiểm. */
+/** Plain Git, as a person types it: builds the situation, it is not what is tested. */
 const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
 function write(root: string, file: string, text: string): void {
@@ -45,7 +45,6 @@ function commit(root: string, message: string, files: Record<string, string> = {
   return sh(root, "rev-parse", "HEAD");
 }
 
-/** Một repo có một commit trên `main`, và thư mục cho các worktree của nó. */
 function repository(files: Record<string, string> = { "README.md": "one\n" }) {
   const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "tropero-git-")));
   roots.push(root);
@@ -67,7 +66,7 @@ describe("every Git command tropero runs", () => {
     const script = path.join(repo, "..", "script.sh");
     writeFileSync(script, `#!/bin/sh\necho ran >> "${marker}"\n`);
     chmodSync(script, 0o755);
-    // Thứ một agent có shell làm được từ worktree của nó: cấu hình dùng chung của repo.
+    // What an agent with a shell can do from its worktree: write the repository's shared configuration.
     sh(repo, "config", "core.fsmonitor", script);
     mkdirSync(path.join(repo, "hooks"));
     writeFileSync(path.join(repo, "hooks", "post-checkout"), `#!/bin/sh\necho ran >> "${marker}"\n`);
@@ -78,7 +77,7 @@ describe("every Git command tropero runs", () => {
     await addWorktree(repo, { path: at("a"), branch: "tropero/a", base, reason: "test" });
     assert.equal(existsSync(marker), false);
 
-    // Cùng hai việc bằng Git thường thì chạy cả hai: phép kiểm trên không xanh vì cấu hình bị bỏ qua ở đâu đó khác.
+    // The same two actions through plain Git do run: the check above is not green because the configuration was ignored somewhere else.
     sh(repo, "status");
     sh(repo, "worktree", "add", "-q", "-b", "plain", at("plain"), base);
     assert.ok(existsSync(marker));
@@ -111,7 +110,7 @@ describe("reading a repository while something else is changing it", () => {
   it("lists the worktrees again when the first listing died on a worktree that another command was removing", async () => {
     const { repo, base, at } = repository();
     await addWorktree(repo, { path: at("w"), branch: "tropero/w", base, reason: "tropero: lead-2" });
-    // Lỗi đo được trên Git 2.54 khi một lệnh khác đang gỡ worktree `w`; ở đây lệnh liệt kê đầu tiên chết đúng như thế.
+    // The error measured on Git 2.54 while another command removes worktree `w`; here the first listing dies exactly that way.
     const shim = gitShim(`case "$*" in *"worktree list"*) if mkdir "$SHIM/died" 2>/dev/null; then echo "fatal: failed to read '.git/worktrees/w/locked': No such file or directory" >&2; exit 128; fi;; esac`);
     try {
       assert.deepEqual((await listWorktrees(repo)).map((worktree) => worktree.path), [repo, at("w")]);
@@ -158,7 +157,7 @@ describe("the checkout where the user's commands run on a candidate commit", () 
     await checkoutDetached(repo, { path: dir, commit: base, reason: "test" });
     assert.equal(sh(dir, "rev-parse", "HEAD"), base);
     assert.equal((await worktreeAt(repo, dir))?.branch, null);
-    // Thứ một lần chạy lệnh để lại: file đã theo dõi bị sửa, file lạ, và thư mục bị ignore.
+    // What a command run leaves behind: a modified tracked file, a stray file, and an ignored directory.
     write(dir, "README.md", "changed by a command\n");
     write(dir, "left-over.txt", "x\n");
     write(dir, "node_modules/dep/index.js", "x\n");
@@ -171,7 +170,7 @@ describe("the checkout where the user's commands run on a candidate commit", () 
     assert.equal(existsSync(path.join(dir, "node_modules/dep/index.js")), true);
     assert.equal(sh(repo, "rev-parse", "main"), next, "no branch moved");
 
-    // Người cũng có một worktree mà thư mục đang vắng (ổ đĩa rời): tropero dọn mục của mình, không đụng tới mục đó.
+    // The person also has a worktree whose directory is absent (a removable disk): tropero clears its own entry and leaves that one.
     sh(repo, "worktree", "add", "-q", "-b", "mine", at("mine"));
     rmSync(at("mine"), { recursive: true, force: true });
     rmSync(dir, { recursive: true, force: true });
@@ -263,13 +262,13 @@ describe("removing a worktree", () => {
     assert.equal(await resolveCommit(repo, "refs/tropero/kept/w"), head);
     assert.equal(await fileAt(repo, "refs/tropero/kept/w", "feature.txt"), "f\n");
 
-    // Một lần gỡ dở đã để lại ref, rồi nhánh đi tiếp từ đó (agent được cho làm tiếp): ref tiến theo.
+    // A removal left a ref, then the branch went on from it (the agent was continued): the ref moves forward.
     sh(repo, "worktree", "add", "-q", "-b", "tropero/again", dir, head);
     const further = commit(dir, "went on", { "more.txt": "m\n" });
     assert.equal(await removeWorktree(repo, { path: dir, branch: "tropero/again", head: further, keepRef: "refs/tropero/kept/w", deleteBranch: true, force: false }), "refs/tropero/kept/w");
     assert.equal(await resolveCommit(repo, "refs/tropero/kept/w"), further);
 
-    // Xin giữ dưới cùng tên một commit không chứa thứ ref đang giữ: ref đứng yên, commit mới nằm ở một ref cạnh nó.
+    // Keeping, under the same name, a commit that does not contain what the ref holds: the ref stays, the new commit goes to a ref next to it.
     const main = sh(repo, "rev-parse", "main");
     assert.equal(await removeWorktree(repo, { path: dir, branch: "other", head: main, keepRef: "refs/tropero/kept/w", deleteBranch: false, force: false }), `refs/tropero/kept/w-${main.slice(0, 12)}`);
     assert.deepEqual([await resolveCommit(repo, "refs/tropero/kept/w"), await resolveCommit(repo, `refs/tropero/kept/w-${main.slice(0, 12)}`)], [further, main]);
@@ -279,7 +278,7 @@ describe("removing a worktree", () => {
     const { repo, dir, spec } = await worktree();
     const seen = sh(dir, "rev-parse", "HEAD");
     const later = commit(dir, "after the inspection", { "late.txt": "l\n" });
-    // Gỡ được thư mục, nhưng lệnh xoá nhánh so với đầu nhánh lúc xét: nhánh đã đổi thì lệnh hỏng và nhánh ở lại.
+    // The directory can be removed, but deleting the branch compares with the head seen at inspection: the branch changed, so it fails and stays.
     await assert.rejects(removeWorktree(repo, { ...spec, head: seen, keepRef: null, deleteBranch: true, force: false }));
     assert.deepEqual([existsSync(dir), await resolveCommit(repo, "refs/heads/tropero/w")], [false, later]);
   });
@@ -301,7 +300,7 @@ describe("removing a worktree", () => {
     const findings = await inspectRemoval(repo, question);
     assert.deepEqual([findings.present, findings.head, findings.unmerged], [false, head, true]);
     await removeWorktree(repo, { ...spec, head, keepRef: "refs/tropero/kept/w", deleteBranch: true, force: false });
-    // Người cũng có một worktree mà thư mục đang vắng (ổ đĩa rời): mục của nó còn nguyên.
+    // The person's worktree with an absent directory: its entry is intact.
     assert.deepEqual((await listWorktrees(repo)).map((worktree) => worktree.path), [repo, at("mine")]);
     assert.equal(await resolveCommit(repo, "refs/tropero/kept/w"), head);
   });
@@ -329,7 +328,6 @@ describe("removing a worktree", () => {
     assert.deepEqual(["node_modules/", "dist/", "packages/a/build/", ".cache"].map(validRebuildable), [true, true, true, true]);
     assert.deepEqual(["*", "", "/", "../x/", "**/tmp/", "a/./b/", "/abs/"].map(validRebuildable), [false, false, false, false, false, false, false]);
     assert.deepEqual(
-      // Tên thư mục trần khớp ở mọi độ sâu; đường dẫn có nhiều đoạn thì tính từ gốc repo.
       ["node_modules/", "packages/a/node_modules/", "build/out/", "packages/a/build/out/", "my_node_modules/", ".cache"].map((file) => isRebuildable(file, ["node_modules/", "build/out/", ".cache"])),
       [true, true, true, false, false, true],
     );
@@ -364,7 +362,7 @@ describe("the candidate commit of a submitted branch", () => {
     assert.equal(sh(repo, "rev-list", "--parents", "-n", "1", merged.commit), `${merged.commit} ${target} ${head}`);
     assert.deepEqual([await fileAt(repo, merged.commit, "a.txt"), await fileAt(repo, merged.commit, "b.txt")], ["a, changed on the branch\n", "b, changed on main\n"]);
     assert.equal(sh(repo, "log", "-1", "--format=%s", merged.commit), "Merge the work");
-    // Dựng ứng viên không đổi ref, index hay file nào.
+    // Building a candidate changes no ref, index or file.
     assert.deepEqual([refs(repo), sh(repo, "status", "--porcelain")], before);
   });
 
@@ -385,7 +383,7 @@ describe("the candidate commit of a submitted branch", () => {
 });
 
 describe("advancing the target branch to a candidate", () => {
-  /** `main` có một commit; `work` đi trước nó một commit. `elsewhere`: checkout chính đang mở một nhánh khác. */
+  /** `main` has one commit; `work` is one commit ahead. `elsewhere`: the main checkout has another branch checked out. */
   function ahead(elsewhere: boolean) {
     const made = repository({ "a.txt": "a\n" });
     sh(made.repo, "checkout", "-q", "-b", "work");
@@ -449,7 +447,7 @@ describe("the paths a branch changed", () => {
 
     const changed = (await changedPaths(repo, base, head)).map((entry) => `${entry.status} ${entry.path}`).sort();
     assert.deepEqual(changed, ["A lane/added.txt", "A lane/inside.txt", "D outside.txt", "M lane/run.sh"]);
-    // Lệnh mà người quen dùng chỉ in nơi mới của file bị dời: file ngoài làn biến mất mà không để lại dấu.
+    // The command people usually use prints only the new place of a moved file: a file outside the lane would vanish without a trace.
     assert.equal(sh(repo, "diff", "--name-only", "-M", base, head).includes("outside.txt"), false);
     assert.deepEqual(await diffStat(repo, base, head), { files: 4, insertions: 7, deletions: 5 });
   });

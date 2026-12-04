@@ -8,10 +8,9 @@ import path from "node:path";
 const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
 /**
- * Một máy chủ Git thật trên máy này, qua HTTPS, cho các ca kiểm việc lấy repo từ xa: tropero chỉ nhận `https` và `ssh`, nên một
- * repo trên đĩa không thay được nó. Chứng chỉ tự ký; Git tin nó qua `http.sslCAInfo` trong `.gitconfig` của một thư mục nhà tạm,
- * và `HOME` của tiến trình kiểm thử trỏ vào thư mục đó cho tới `close()`. Nhờ vậy cấu hình Git của người chạy không dính vào ca
- * kiểm nào: không danh tính, không `insteadOf`, trừ thứ ca kiểm tự ghi bằng `configure`.
+ * A real Git server on this machine, over HTTPS: tropero accepts only `https` and `ssh`, so a repository on disk cannot stand in.
+ * The certificate is self-signed; Git trusts it through `http.sslCAInfo` in the `.gitconfig` of a temporary home, and `HOME` points
+ * there until `close()`. So no Git configuration of the person running the tests leaks into a case: no identity, no `insteadOf`.
  */
 export async function gitServer() {
   const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "tropero-remote-")));
@@ -23,14 +22,14 @@ export async function gitServer() {
   const cert = path.join(root, "cert.pem");
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "2", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"], { stdio: "ignore" });
 
-  /** Số lần máy chủ được hỏi, theo đường dẫn: để biết một lệnh có ra mạng hay không. */
+  /** By path: shows whether a command went to the network. */
   const requests: string[] = [];
   const state = { silent: false };
   const server: Server = createServer({ key: readFileSync(key), cert: readFileSync(cert) }, (req, res) => {
     const url = new URL(req.url ?? "/", "https://localhost");
     requests.push(url.pathname);
     if (state.silent) return;
-    // `git http-backend` là một chương trình CGI: yêu cầu vào bằng biến môi trường và stdin, trả lời ra stdout kèm phần đầu.
+    // `git http-backend` is a CGI program: the request comes in through environment variables and stdin, the answer goes to stdout with headers.
     const backend = spawn("git", ["http-backend"], {
       env: {
         PATH: process.env.PATH,
@@ -69,7 +68,6 @@ export async function gitServer() {
   const base = `https://localhost:${(server.address() as AddressInfo).port}`;
 
   const before = process.env.HOME;
-  /** Ghi lại `.gitconfig` của thư mục nhà tạm: chứng chỉ của máy chủ, rồi các dòng ca kiểm thêm. */
   const configure = (extra = "") => writeFileSync(path.join(home, ".gitconfig"), `[http]\n\tsslCAInfo = ${cert}\n${extra}`);
   configure();
   process.env.HOME = home;
@@ -79,12 +77,10 @@ export async function gitServer() {
     home,
     requests,
     configure,
-    /** `true`: máy chủ nhận yêu cầu mà không trả lời, như một máy chủ treo. */
     silent: (on: boolean) => void (state.silent = on),
     url: (name: string) => `${base}/${name}.git`,
     /**
-     * Thêm một repo vào máy chủ, với một commit mang các file đã cho trên nhánh `branch`. `files` bằng `null`: repo chưa có commit
-     * nào. Trả về SHA của commit đó.
+     * `files` `null`: the repository has no commit yet. Returns the commit's SHA.
      */
     add(name: string, files: Record<string, string> | null = { "README.md": "# A project\n" }, branch = "main"): string | null {
       const bare = path.join(repos, `${name}.git`);
