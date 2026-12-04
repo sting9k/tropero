@@ -13,6 +13,20 @@ function filesUnder(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? filesUnder(path.join(dir, entry.name)) : [path.join(dir, entry.name)]));
 }
 
+/**
+ * The copy a package that declares `name` loads: its own `node_modules` first, then the root's. The root may hold another version,
+ * pulled in by an optional dependency, or none at all when optional dependencies are left out (as in CI).
+ */
+function installedCopy(name: string): string {
+  for (const pkg of readdirSync(path.join(repo, "packages"))) {
+    const manifest = JSON.parse(readFileSync(path.join(repo, "packages", pkg, "package.json"), "utf8")) as { dependencies?: Record<string, string> };
+    if (!manifest.dependencies?.[name]) continue;
+    const found = [path.join(repo, "packages", pkg, "node_modules", name), path.join(repo, "node_modules", name)].find((dir) => existsSync(dir));
+    if (found) return found;
+  }
+  throw new Error(`${name} is not installed for any package that declares it`);
+}
+
 describe("the installable build (D125)", () => {
   it("runs where it is installed, under node_modules, with only its declared dependencies: every module loads, and the CLI answers as the one in the repository does", () => {
     const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "tropero-pack-")));
@@ -22,7 +36,7 @@ describe("the installable build (D125)", () => {
       const built = build(repo, dir);
       for (const name of Object.keys(built.dependencies)) {
         mkdirSync(path.dirname(path.join(root, "node_modules", name)), { recursive: true });
-        symlinkSync(path.join(repo, "node_modules", name), path.join(root, "node_modules", name));
+        symlinkSync(installedCopy(name), path.join(root, "node_modules", name));
       }
       const home = path.join(root, "home");
       const run = (entry: string, ...args: string[]) => {
