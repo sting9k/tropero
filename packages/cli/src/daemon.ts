@@ -14,8 +14,8 @@ import { LEAD_MODES, MCP_SERVER_NAME, Orchestrator, TRIGGER_BODY_MAX, describeAn
 import { Rooms } from "@tropero/rooms";
 import { Runtime } from "@tropero/runtime";
 
-import { DEFAULT_MAX_RSS_MB, DEFAULT_PORT, loadConfig } from "./config.ts";
-import { setTrust } from "./files.ts";
+import { DEFAULT_MAX_RSS_MB, DEFAULT_PORT, changedOnScreen, loadConfig, settingsView, type Config } from "./config.ts";
+import { setSetting, setTrust } from "./files.ts";
 import { dayBudgetLines, parseTokens, remoteLines, said, saidClose, saidDayRaised, saidHalt, saidRenew, saidResume, saidSeat, stopLines, treeRaisedLines } from "./say.ts";
 import { TriggerFiles } from "./triggers.ts";
 import { VERSION } from "./version.ts";
@@ -44,6 +44,10 @@ export interface DaemonOptions {
   /** Above this resident memory the process stops in order, so the supervisor restarts it before the operating system kills it. */
   maxRssMb?: number;
   onFatal?: (reason: string) => void;
+  /** The settings this daemon started with, flags of "tropero serve" included. Left out: the settings file as it is at the start. */
+  settings?: Config["entries"];
+  /** Stops this process so that its supervisor starts it again. Left out when nothing would start it again. */
+  onRestart?: () => void;
 }
 
 export interface DaemonInfo {
@@ -237,6 +241,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const workOff = found?.supported ? null : `Git ${MIN_GIT.join(".")} or newer is needed, and this machine has ${found ? found.raw : "no git that runs"}`;
     if (workOff !== null) log(`warning: Managers cannot give work to Leads: ${workOff}`);
     const trust = new TrustStore(options.home);
+    const started = options.settings ?? loadConfig(options.home).entries;
     const triggerFiles = new TriggerFiles(options.home);
     let triggerProblem: string | null = null;
     const work: WorkOptions | null = workOff === null ? { dir: options.home } : null;
@@ -438,7 +443,55 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             moreProjects: view.moreProjects,
             unread: view.unread,
             seat: { provider: settings.get<string>("lead.provider"), mode: settings.get<string>("lead.mode"), modes: LEAD_MODES },
+            // In a folder the list does not have: what "tropero lead --cwd <dir>" and "tropero trust <dir>" do.
+            acts: ["lead", "manager", ...(chief ? [] : ["chief"]), "trust"],
           });
+        }
+        if (req.method === "GET" && route === "config") {
+          const view = settingsView(options.home, started);
+          const waiting = view.settings.filter((setting) => setting.waits).map((setting) => setting.key);
+          return send(200, {
+            ...view,
+            waiting: waiting.length,
+            said: [
+              waiting.length === 0 ? "tropero runs with the settings shown here." : `${waiting.length === 1 ? "1 change waits" : `${waiting.length} changes wait`} for a restart of tropero: ${waiting.join(", ")}.`,
+              ...(options.onRestart ? [] : ['This tropero was started with --no-supervise, so it cannot restart itself: stop it, and run "tropero serve" again.']),
+            ].join(" "),
+            acts: options.onRestart ? ["restart"] : [],
+          });
+        }
+        if (req.method === "POST" && route === "config") {
+          const body = (await readBody(req)) as { key?: unknown; value?: unknown };
+          if (typeof body.key !== "string" || (typeof body.value !== "string" && body.value !== null)) {
+            throw new TroperoError({ category: "invalid_request", operation: "control.config", message: '"key", and a text or null in "value", are required.' });
+          }
+          if (!changedOnScreen(body.key)) {
+            throw new TroperoError({
+              category: "invalid_request",
+              operation: "control.config",
+              message: `${body.key} is changed at the command line only: a wrong value would leave tropero unable to start, with no screen to put it right.`,
+              nextAction: `Run: tropero config set ${body.key} <value>`,
+            });
+          }
+          const done = setSetting(options.home, body.key, body.value);
+          log(`the user ${body.value === null ? "removed" : "changed"} the setting ${body.key}`);
+          return send(200, { said: done });
+        }
+        if (req.method === "POST" && route === "restart") {
+          const restart = options.onRestart;
+          if (!restart) {
+            throw new TroperoError({
+              category: "invalid_request",
+              operation: "control.restart",
+              message: "This tropero was started with --no-supervise, so nothing would start it again.",
+              nextAction: 'Stop it, and run "tropero serve" again.',
+            });
+          }
+          log("the user asked for a restart");
+          send(200, { said: "tropero is restarting. It reads its settings again, and every session goes on where it was. The screens read again in a few seconds." });
+          // After the answer has left: the process is about to stop listening.
+          setTimeout(restart, 100);
+          return;
         }
         if (req.method === "POST" && route === "trust") {
           const body = (await readBody(req)) as { dir?: unknown; trusted?: unknown };

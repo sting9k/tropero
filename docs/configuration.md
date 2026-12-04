@@ -12,7 +12,7 @@ A dotted name is a nested key: `limits.taskMaxTurns` is `{"limits": {"taskMaxTur
 
 ## Rules
 
-- **Read at start.** The daemon reads its settings when it starts and keeps them until it stops. After a change, restart `tropero serve`. The two `lead.*` settings are read twice: by `tropero lead` each time it runs, and by the daemon when it starts, for the Leads a Manager gives work to and the Leads the Chief opens. For those, restart `tropero serve` too.
+- **Read at start.** The daemon reads its settings when it starts and keeps them until it stops. After a change, restart `tropero serve`; the settings screen of the [plugin](plugin.md) shows what waits for that, and has a button for it. The two `lead.*` settings are read twice: by `tropero lead` each time it runs, and by the daemon when it starts, for the Leads a Manager gives work to and the Leads the Chief opens. For those, restart `tropero serve` too.
 - **Three sources.** A flag of `serve` wins over an environment variable, and a variable wins over the file. `tropero config` shows which source is in effect for each setting.
 - **No silent fallback.** A setting the daemon does not know, or a value of the wrong kind or out of range, stops it from starting, and the message names the setting. A mistyped limit never quietly becomes the default (D30).
 - **Units.** Times are in seconds. Token counts are input plus output tokens; tokens read from cache are counted apart and never against a limit.

@@ -6,6 +6,7 @@ import { Text } from "react-native";
 import { InboxScreen } from "./client/inbox-screen.tsx";
 import { OverviewScreen } from "./client/overview-screen.tsx";
 import { ProjectsScreen } from "./client/projects-screen.tsx";
+import { SettingsScreen } from "./client/settings-screen.tsx";
 import { TreeScreen } from "./client/tree-screen.tsx";
 import { treeWatch } from "./shared/contracts.ts";
 
@@ -21,6 +22,7 @@ function Rows({ theme, currentScreen, openScreen }: PluginSidebarItemProps) {
       {row("trees", "Network", "Sessions")}
       {row("projects", "Folder", "Projects")}
       {row("inbox", "Inbox", "Waiting for you", waiting > 0 ? <Text style={{ color: theme.colors.statusWarning, fontWeight: "700" }}>{waiting}</Text> : undefined)}
+      {row("settings", "SlidersHorizontal", "tropero settings")}
     </>
   );
 }
@@ -31,6 +33,7 @@ export default function contribute(client: PluginClientContext) {
   client.addScreen({ id: "trees", title: "Sessions", Component: TreeScreen });
   client.addScreen({ id: "projects", title: "Projects", Component: ProjectsScreen });
   client.addScreen({ id: "inbox", title: "Waiting for you", Component: InboxScreen });
+  client.addScreen({ id: "settings", title: "tropero settings", Component: SettingsScreen });
   client.addSidebarHeaderItem({ id: "tropero", title: "tropero", Component: Rows });
   return () => {};
 }

@@ -6,8 +6,9 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { asHostSessionId, isTroperoError, sleep } from "@tropero/core";
+import { asHostSessionId, isTroperoError, sleep, type TroperoError } from "@tropero/core";
 import { Ledger } from "@tropero/ledger";
+import { DEFAULT_LIMITS } from "@tropero/orchestrator";
 import { gitServer } from "../../git/test/remote.ts";
 import { controlRequest, readDaemonInfo, type Daemon, type StatusReport } from "../src/daemon.ts";
 import { TUNING, sandbox, textOf, until } from "./sandbox.ts";
@@ -134,7 +135,7 @@ describe("tropero daemon", () => {
       await s.start();
       await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
       const root = realpathSync(s.home);
-      type Listed = { projects: Array<{ root: string; trusted: boolean; seats: Array<{ handle: string }>; acts: string[] }>; seat: unknown };
+      type Listed = { projects: Array<{ root: string; trusted: boolean; seats: Array<{ handle: string }>; acts: string[] }>; seat: unknown; acts: string[] };
       const listed = async () => {
         const now = await controlRequest<Listed>(s.home, "GET", "projects");
         return { seat: now.seat, projects: now.projects.map((project) => [project.root, project.trusted, project.seats.map((seat) => seat.handle), project.acts]) };
@@ -142,6 +143,7 @@ describe("tropero daemon", () => {
       const post = (route: string, body: unknown) => controlRequest<{ said: string }>(s.home, "POST", route, body).then((done) => done.said, (error: Error) => `refused: ${error.message}`);
       assert.deepEqual(await listed(), { seat: { provider: "", mode: "flexible", modes: ["flexible", "orchestrate"] }, projects: [[root, false, ["lead-1"], ["trust", "lead", "manager", "chief"]]] });
 
+      assert.deepEqual((await controlRequest<Listed>(s.home, "GET", "projects")).acts, ["lead", "manager", "chief", "trust"], "in a folder that is not in the list");
       assert.equal(await post("seat", { role: "manager", cwd: root }), 'refused: A manager needs a provider and a model, for example "claude/claude-sonnet-5-5".');
       await s.cli("config", "set", "lead.provider", "fake/model");
       await s.cli("config", "set", "lead.mode", "orchestrate");
@@ -152,6 +154,7 @@ describe("tropero daemon", () => {
       assert.match(await post("seat", { role: "manager", cwd: root }), /^manager-1 is ready on fake\/model in \S+ \(it supervises: it reads, and cannot change files or run commands\)\n(.+\n)+It supervises: lead-1, lead-2, lead-3$/);
       assert.match(await post("seat", { role: "chief", cwd: root }), /^chief-1 is ready /);
       assert.deepEqual((await listed()).projects, [[root, false, ["chief-1", "manager-1", "lead-1", "lead-2", "lead-3"], ["trust", "lead"]]]);
+      assert.deepEqual((await controlRequest<Listed>(s.home, "GET", "projects")).acts, ["lead", "manager", "trust"], "there is one Chief");
       assert.equal(await post("seat", { role: "manager", cwd: root }), `refused: manager-1 is already the Manager of this project (the directory ${root}).`);
 
       assert.equal(await post("trust", { dir: root, trusted: true }), `trusted: ${root}`);
@@ -160,6 +163,46 @@ describe("tropero daemon", () => {
       assert.equal(await post("trust", { dir: root, trusted: false }), `no longer trusted: ${root}`);
       assert.equal((await listed()).projects[0]?.[1], false);
       assert.equal(await post("trust", { dir: root }), 'refused: "dir" and true or false in "trusted" are required.');
+      assert.deepEqual(s.log.filter((line) => line.startsWith("error")), []);
+    } finally {
+      await s.cleanup();
+    }
+  });
+
+  it("changes a setting over the control API in the words of \"tropero config set\", says which changes wait for a restart, and restarts only when a supervisor would start it again", async () => {
+    const s = await sandbox();
+    try {
+      let restarts = 0;
+      const first = await s.start();
+      type Shown = { file: string; settings: Array<{ key: string; value: string; running: string; waits: boolean }>; waiting: number; said: string; acts: string[] };
+      const shown = () => controlRequest<Shown>(s.home, "GET", "config");
+      const post = (route: string, body: unknown) => controlRequest<{ said: string }>(s.home, "POST", route, body).then((done) => done.said, (error: TroperoError) => `refused: ${error.message}${error.nextAction ? ` ${error.nextAction}` : ""}`);
+      const unsupervised = 'This tropero was started with --no-supervise, so it cannot restart itself: stop it, and run "tropero serve" again.';
+      assert.deepEqual([(await shown()).waiting, (await shown()).said, (await shown()).acts], [0, `tropero runs with the settings shown here. ${unsupervised}`, []]);
+
+      const file = path.join(s.home, "config.json");
+      const restartNote = 'The daemon reads the file when it starts: restart "tropero serve" to apply this.';
+      assert.equal(await post("config", { key: "limits.taskMaxTurns", value: "80" }), `limits.taskMaxTurns = 80 in ${file}\n${restartNote}`);
+      assert.equal(await post("config", { key: "limits.taskMaxTurns", value: "80" }), (await s.cli("config", "set", "limits.taskMaxTurns", "80")).out);
+      assert.equal(await post("config", { key: "attach.providers", value: "" }), `attach.providers = - in ${file}\n${restartNote}`);
+      const now = await shown();
+      assert.deepEqual(now.settings.filter((setting) => setting.waits).map(({ key, value, running }) => [key, value, running]), [["attach.providers", "-", "claude"], ["limits.taskMaxTurns", "80", String(DEFAULT_LIMITS.taskMaxTurns)]]);
+      assert.equal(now.said, `2 changes wait for a restart of tropero: attach.providers, limits.taskMaxTurns. ${unsupervised}`);
+      assert.equal(await post("config", { key: "attach.providers", value: null }), `attach.providers removed from ${file}; the default is claude\n${restartNote}`);
+      assert.equal((await shown()).waiting, 1);
+
+      assert.equal(await post("config", { key: "limits.taskMaxTurns", value: "many" }), 'refused: Setting "limits.taskMaxTurns" must be a whole number, 0 or more; got "many".');
+      assert.equal(await post("config", { key: "port", value: "7000" }), "refused: port is changed at the command line only: a wrong value would leave tropero unable to start, with no screen to put it right. Run: tropero config set port <value>");
+      assert.equal(await post("config", { key: "limits.taskMaxTurns" }), 'refused: "key", and a text or null in "value", are required.');
+      assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { limits: { taskMaxTurns: 80 } });
+
+      assert.equal(await post("restart", {}), 'refused: This tropero was started with --no-supervise, so nothing would start it again. Stop it, and run "tropero serve" again.');
+      // A new daemon, as "tropero serve" starts it under its supervisor: it reads the file, so nothing waits any more.
+      await first.close();
+      await s.start(0, { onRestart: () => void restarts++ });
+      assert.deepEqual([(await shown()).waiting, (await shown()).said, (await shown()).acts], [0, "tropero runs with the settings shown here.", ["restart"]]);
+      assert.equal(await post("restart", {}), "tropero is restarting. It reads its settings again, and every session goes on where it was. The screens read again in a few seconds.");
+      await until(() => restarts === 1, "the daemon asks its supervisor for a restart, after it has answered");
       assert.deepEqual(s.log.filter((line) => line.startsWith("error")), []);
     } finally {
       await s.cleanup();

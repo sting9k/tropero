@@ -91,6 +91,8 @@ export function Confirm({ theme, asking, pending, close }: { theme: Theme; askin
             {line}
           </Text>
         ))}
+        {input && asking.fields ? <Text style={{ color: theme.colors.foregroundMuted }}>{input.label}</Text> : null}
+        {input ? <TextInput accessibilityLabel={input.label} autoCapitalize="none" autoCorrect={false} value={typed} onChangeText={setTyped} placeholder={input.placeholder} placeholderTextColor={theme.colors.foregroundMuted} style={field(theme)} /> : null}
         {(asking.picks ?? []).map((pick, row) => (
           <View key={pick.label} style={{ gap: 6 }}>
             <Text style={{ color: theme.colors.foregroundMuted }}>{pick.label}</Text>
@@ -101,7 +103,6 @@ export function Confirm({ theme, asking, pending, close }: { theme: Theme; askin
             </View>
           </View>
         ))}
-        {input ? <TextInput accessibilityLabel={input.label} autoCapitalize="none" autoCorrect={false} value={typed} onChangeText={setTyped} placeholder={input.placeholder} placeholderTextColor={theme.colors.foregroundMuted} style={field(theme)} /> : null}
         {(asking.fields ?? []).map((entry, row) => (
           <View key={entry.label} style={{ gap: 6 }}>
             <Text style={{ color: theme.colors.foregroundMuted }}>{entry.label}</Text>

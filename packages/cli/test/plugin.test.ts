@@ -278,11 +278,12 @@ describe("tropero's Paseo plugin, against a running tropero", () => {
       await s.cli("lead", "--cwd", s.home);
       const p = await plugin(s);
       const root = realpathSync(s.home);
-      type Read = { ok: true; data: { projects: Array<{ name: string; root: string; kind: string; trusted: boolean; seats: Array<{ handle: string }>; acts: string[] }>; seat: unknown } };
+      type Read = { ok: true; data: { projects: Array<{ name: string; root: string; kind: string; trusted: boolean; seats: Array<{ handle: string }>; acts: string[] }>; seat: unknown; acts: string[] } };
       const read = async () => (await p.rpc<Read>("projects.read")).data;
       const said = (name: string, input: unknown) => p.rpc<{ ok: boolean; said: string }>(name, input);
       const first = await read();
       assert.deepEqual(first.seat, { provider: "fake/model", mode: "flexible", modes: ["flexible", "orchestrate"] });
+      assert.deepEqual(first.acts, ["lead", "manager", "chief", "trust"]);
       assert.deepEqual(first.projects.map((project) => [project.name, project.root, project.kind, project.trusted, project.seats.map((seat) => seat.handle), project.acts]), [[path.basename(root), root, "folder", false, ["lead-1"], ["trust", "lead", "manager", "chief"]]]);
 
       const opened = await said("seat.open", { role: "lead", cwd: root, mode: "orchestrate", title: "Shop", prompt: "Say hello." });
@@ -296,6 +297,42 @@ describe("tropero's Paseo plugin, against a running tropero", () => {
       assert.deepEqual(await said("project.trust", { dir: root, trusted: true }), { ok: true, said: (await s.cli("trust", root)).out });
       assert.deepEqual([(await read()).projects[0]?.trusted, (await read()).projects[0]?.acts[0]], [true, "untrust"]);
       assert.deepEqual(await said("project.trust", { dir: root, trusted: false }), { ok: true, said: `no longer trusted: ${root}` });
+      assert.deepEqual(s.log.filter((line) => line.startsWith("error")), []);
+    } finally {
+      await s.cleanup();
+    }
+  });
+
+  it("shows the settings with what waits for a restart, changes one in the words of \"tropero config set\", and passes on tropero's refusal of a wrong value, of a setting kept for the command line, and of a restart nothing would follow", async () => {
+    const s = await sandbox();
+    try {
+      const first = await s.start();
+      const p = await plugin(s);
+      type Read = { ok: true; data: { file: string; settings: Array<{ key: string; value: string; running: string; waits: boolean; choices: string[]; acts: string[] }>; waiting: number; said: string; acts: string[] } };
+      const read = async () => (await p.rpc<Read>("config.read")).data;
+      const one = async (key: string) => (await read()).settings.find((setting) => setting.key === key);
+      const said = (name: string, input: unknown) => p.rpc<{ ok: boolean; said: string }>(name, input);
+      assert.deepEqual([(await read()).file, (await read()).waiting, (await read()).acts], [path.join(s.home, "config.json"), 0, []]);
+      const { describe: _describe, ...mode } = (await one("lead.mode")) as Record<string, unknown>;
+      assert.deepEqual(mode, { key: "lead.mode", value: "flexible", text: "flexible", fallback: "flexible", running: "flexible", waits: false, note: "This is the default.", hint: "Text; empty for none", choices: ["flexible", "orchestrate"], acts: ["set"] });
+      assert.deepEqual((await one("port"))?.acts, []);
+
+      const changed = await said("config.write", { key: "lead.mode", value: "orchestrate" });
+      assert.deepEqual(changed, { ok: true, said: (await s.cli("config", "set", "lead.mode", "orchestrate")).out });
+      assert.deepEqual([(await one("lead.mode"))?.value, (await one("lead.mode"))?.running, (await one("lead.mode"))?.waits, (await one("lead.mode"))?.acts], ["orchestrate", "flexible", true, ["set", "unset"]]);
+      assert.equal((await read()).said, '1 change waits for a restart of tropero: lead.mode. This tropero was started with --no-supervise, so it cannot restart itself: stop it, and run "tropero serve" again.');
+      assert.deepEqual(await said("config.write", { key: "lead.mode", value: "solo" }), { ok: false, said: 'Setting "lead.mode" must be one of flexible, orchestrate; got "solo".' });
+      assert.deepEqual(await said("config.write", { key: "paseoUrl", value: "ws://elsewhere/ws" }), { ok: false, said: "paseoUrl is changed at the command line only: a wrong value would leave tropero unable to start, with no screen to put it right. Run: tropero config set paseoUrl <value>" });
+      assert.deepEqual(await said("config.write", { key: "lead.mode", value: null }), { ok: true, said: (await s.cli("config", "unset", "lead.mode")).out });
+      assert.equal((await read()).waiting, 0);
+
+      assert.deepEqual(await said("restart", {}), { ok: false, said: 'This tropero was started with --no-supervise, so nothing would start it again. Stop it, and run "tropero serve" again.' });
+      let restarts = 0;
+      await first.close();
+      await s.start(0, { onRestart: () => void restarts++ });
+      assert.deepEqual((await read()).acts, ["restart"]);
+      assert.deepEqual(await said("restart", {}), { ok: true, said: "tropero is restarting. It reads its settings again, and every session goes on where it was. The screens read again in a few seconds." });
+      await until(() => restarts === 1, "tropero asks its supervisor for the restart");
       assert.deepEqual(s.log.filter((line) => line.startsWith("error")), []);
     } finally {
       await s.cleanup();

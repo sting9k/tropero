@@ -316,3 +316,74 @@ export function writeSetting(home: string, key: string, text: string | null): { 
   renameSync(temporary, file);
   return { file, value: text === null ? setting.fallback : node[leaf] };
 }
+
+/** How a value is printed, by "tropero config" and on the settings screen. For example `[300, 600]` → `300,600`, `""` → `-`. */
+export const shown = (value: unknown): string => (Array.isArray(value) ? value.join(",") || "-" : value === "" ? "-" : String(value));
+
+/** A wrong value here leaves tropero unable to start, or the app unable to find it: the screen of the plugin does not change these (D128). */
+const COMMAND_LINE_ONLY = ["port", "paseoUrl"];
+
+const HINT: Record<Kind, string> = {
+  string: "Text; empty for none",
+  boolean: "true or false",
+  integer: "A whole number",
+  ratio: "A number from 0 to 1",
+  seconds: "A number of seconds",
+  secondsList: "Seconds, separated by commas, such as 300,600",
+  models: "provider/model names, separated by commas",
+};
+
+export interface SettingView {
+  key: string;
+  describe: string;
+  /** What the daemon will use after its next start, as printed; `text` is the same value as the user would type it. */
+  value: string;
+  text: string;
+  fallback: string;
+  /** What the running daemon started with. `waits`: that differs from `value`. */
+  running: string;
+  waits: boolean;
+  note: string;
+  hint: string;
+  choices: string[];
+  /** Any of `set`, `unset`. Empty for a setting the file does not decide, or that is changed at the command line only. */
+  acts: string[];
+}
+
+/**
+ * What the settings screen draws (D128): the file as it is now, next to the values the running daemon started with (D30).
+ * For example after `tropero config set limits.taskMaxTurns 80` on a daemon started with 60: `value: "80", running: "60", waits: true`.
+ */
+export function settingsView(home: string, started: Config["entries"], env: NodeJS.ProcessEnv = process.env): { file: string; settings: SettingView[] } {
+  const now = loadConfig(home, env);
+  const settings = now.entries.map((entry): SettingView => {
+    const ran = started.find((candidate) => candidate.key === entry.key) ?? entry;
+    // A flag of "tropero serve" is given again at every restart, so it goes on deciding.
+    const next = ran.source.startsWith("--") ? ran : entry;
+    const fromFile = next.source === "default" || next.source === "config.json";
+    const fixed = COMMAND_LINE_ONLY.includes(entry.key);
+    return {
+      key: entry.key,
+      describe: entry.describe,
+      value: shown(next.value),
+      text: Array.isArray(next.value) ? next.value.join(",") : String(next.value),
+      fallback: shown(entry.fallback),
+      running: shown(ran.value),
+      waits: shown(next.value) !== shown(ran.value),
+      note: !fromFile
+        ? `Set by ${next.source.replace(/^env /, "the environment variable ")}, which overrides the file: change it there.`
+        : fixed
+          ? `Changed at the command line only: tropero config set ${entry.key} <value>. A wrong value would leave tropero unable to start, with no screen to put it right.`
+          : next.source === "default"
+            ? "This is the default."
+            : `Set in config.json; the default is ${shown(entry.fallback)}.`,
+      hint: HINT[entry.kind],
+      choices: [...(entry.choices ?? (entry.kind === "boolean" ? ["true", "false"] : []))],
+      acts: !fromFile || fixed ? [] : ["set", ...(next.source === "config.json" ? ["unset"] : [])],
+    };
+  });
+  return { file: now.file, settings };
+}
+
+/** The setting may be changed from the plugin's screen. */
+export const changedOnScreen = (key: string): boolean => !COMMAND_LINE_ONLY.includes(key);

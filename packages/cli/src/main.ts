@@ -5,7 +5,7 @@ import { isTroperoError, printable } from "@tropero/core";
 import { TrustStore, keyOf, loadRoster, locateProject, projectRoot, resolveRosterDirs, troperoHome, type AgentDefinition } from "@tropero/definitions";
 import { Rooms, loginCommand } from "@tropero/rooms";
 
-import { setTrust } from "./files.ts";
+import { setSetting, setTrust } from "./files.ts";
 import { age, dayBudgetLines, parseTokens, remoteLines, stopLines, tokens, treeRaisedLines, type Stopped } from "./say.ts";
 import { VERSION } from "./version.ts";
 
@@ -333,6 +333,10 @@ function trust(args: Parsed, io: CliIo, trusted: boolean): number {
 const EXIT_FATAL = 70;
 /** The worker failed before listening: Paseo unreachable, port busy, ledger cannot open. */
 const EXIT_START = 78;
+/** The user asked for a restart from the plugin (D128). The supervisor starts the worker again at once, and counts no failure. */
+const EXIT_RESTART = 75;
+/** Set for the worker by the supervisor: without one, nothing would start a worker that stops itself. */
+const SUPERVISED = "TROPERO_SUPERVISED";
 
 /**
  * The supervisor runs the daemon as a child and restarts it when it dies unexpectedly (crash, killed, over memory). State is in the ledger,
@@ -346,6 +350,7 @@ export interface Supervision {
 
 /** For example `afterExit({ everRan: false, failures: 0 }, { code: 78, signal: null, uptimeMs: 65_000 })` → `{ stop: 1 }`. */
 export function afterExit(before: Supervision, exit: { code: number | null; signal: NodeJS.Signals | null; uptimeMs: number }): { stop: number } | { state: Supervision; delayMs: number } {
+  if (exit.code === EXIT_RESTART) return { state: { everRan: true, failures: 0 }, delayMs: 0 };
   // A failed start is not a run, however long it took: waiting for Paseo to answer can take a minute.
   const ran = exit.code !== EXIT_START;
   const everRan = before.everRan || (ran && exit.uptimeMs > 10_000);
@@ -367,7 +372,7 @@ async function supervise(argv: string[], io: CliIo): Promise<number> {
   let state: Supervision = { everRan: false, failures: 0 };
   for (;;) {
     const started = Date.now();
-    child = spawn(process.execPath, [...process.execArgv, process.argv[1] as string, "serve", "--no-supervise", ...argv], { stdio: "inherit" });
+    child = spawn(process.execPath, [...process.execArgv, process.argv[1] as string, "serve", "--no-supervise", ...argv], { stdio: "inherit", env: { ...process.env, [SUPERVISED]: "1" } });
     const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
       child?.once("exit", (code, signal) => resolve({ code, signal }));
       child?.once("error", () => resolve({ code: 1, signal: null }));
@@ -376,7 +381,8 @@ async function supervise(argv: string[], io: CliIo): Promise<number> {
     const next = afterExit(state, { ...exit, uptimeMs: Date.now() - started });
     if ("stop" in next) return next.stop;
     state = next.state;
-    io.err(`[tropero] the daemon ${exit.code === EXIT_START ? "could not start" : "stopped unexpectedly"} (${exit.signal ?? `exit code ${exit.code}`}); ${exit.code === EXIT_START ? "trying" : "restarting"} in ${Math.round(next.delayMs / 1000)}s`);
+    if (exit.code === EXIT_RESTART) io.err("[tropero] restarting the daemon, as asked from the Paseo app");
+    else io.err(`[tropero] the daemon ${exit.code === EXIT_START ? "could not start" : "stopped unexpectedly"} (${exit.signal ?? `exit code ${exit.code}`}); ${exit.code === EXIT_START ? "trying" : "restarting"} in ${Math.round(next.delayMs / 1000)}s`);
     await new Promise((resolve) => setTimeout(resolve, next.delayMs));
     if (stopping) return 0;
   }
@@ -440,6 +446,15 @@ async function serve(args: Parsed, io: CliIo, argv: string[]): Promise<number> {
       attach: config.get<string>("attach.providers").split(",").map((name) => name.trim()).filter(Boolean),
       lead: { provider: config.get<string>("lead.provider") || null, mode: config.get<import("@tropero/ledger").LeadMode>("lead.mode") },
       onFatal: fatal,
+      settings: config.entries,
+      ...(process.env[SUPERVISED] === "1"
+        ? {
+            onRestart: () => {
+              exitCode = EXIT_RESTART;
+              finish();
+            },
+          }
+        : {}),
       maxRssMb: config.get<number>("maxRssMb"),
       ...(notify !== "" ? { notifyCommand: notify } : {}),
       ...(config.get<boolean>("rooms") ? {} : { rooms: false as const }),
@@ -881,11 +896,8 @@ async function room(args: Parsed, io: CliIo): Promise<number> {
   return 0;
 }
 
-/** `[300, 600]` → `300,600`, empty string → `-`. */
-const shown = (value: unknown) => (Array.isArray(value) ? value.join(",") || "-" : value === "" ? "-" : String(value));
-
 async function config(args: Parsed, io: CliIo): Promise<number> {
-  const { loadConfig, writeSetting } = await import("./config.ts");
+  const { loadConfig, shown } = await import("./config.ts");
   const home = troperoHome();
   const action = args.positional[1];
   if (action === "set" || action === "unset") {
@@ -894,11 +906,7 @@ async function config(args: Parsed, io: CliIo): Promise<number> {
     if (!key || (action === "set" && args.positional.length < 4)) {
       throw new Error(action === "set" ? "config set needs a setting and a value, for example: tropero config set limits.taskMaxTurns 80" : "config unset needs a setting, for example: tropero config unset limits.taskMaxTurns");
     }
-    const written = writeSetting(home, key, action === "set" ? value : null);
-    const entry = loadConfig(home).entries.find((candidate) => candidate.key === key);
-    io.out(action === "set" ? `${key} = ${shown(written.value)} in ${written.file}` : `${key} removed from ${written.file}; the default is ${shown(written.value)}`);
-    if (entry && entry.source !== "config.json" && entry.source !== "default") io.out(`Note: ${entry.source} is set and overrides the file; the value in effect is ${shown(entry.value)}.`);
-    io.out(key.startsWith("lead.") ? '"tropero lead" reads this each time it runs. The daemon read it when it started, for the Leads a Manager or the Chief opens: restart "tropero serve" for those.' : 'The daemon reads the file when it starts: restart "tropero serve" to apply this.');
+    io.out(setSetting(home, key, action === "set" ? value : null));
     return 0;
   }
   if (action !== undefined) throw new Error(`unknown config command "${action}"; use "tropero config", "tropero config set <setting> <value>" or "tropero config unset <setting>"`);

@@ -190,6 +190,8 @@ describe("tropero CLI", () => {
     // It ran, then died: restart, and the wait resets after a minute of healthy running.
     assert.deepEqual(afterExit(fresh, { code: 1, signal: null, uptimeMs: 90_000 }), { state: { everRan: true, failures: 0 }, delayMs: 1_000 });
     assert.deepEqual(afterExit(fresh, { code: 70, signal: null, uptimeMs: 2_000 }), { state: { everRan: false, failures: 1 }, delayMs: 2_000 });
+    // A restart the user asked for from the plugin: at once, and no failure is counted, even right after a start.
+    assert.deepEqual(afterExit({ everRan: false, failures: 3 }, { code: 75, signal: null, uptimeMs: 500 }), { state: { everRan: true, failures: 0 }, delayMs: 0 });
     // Paseo is off while tropero restarts: each try takes a minute, and the wait still grows up to 30 seconds.
     let state = { everRan: true, failures: 0 };
     const delays: number[] = [];

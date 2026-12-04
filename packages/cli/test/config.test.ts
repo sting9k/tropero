@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { DEFAULT_LIMITS } from "@tropero/orchestrator";
-import { configFile, loadConfig, writeSetting } from "../src/config.ts";
+import { configFile, loadConfig, settingsView, writeSetting } from "../src/config.ts";
 
 function home(t: TestContext, file?: unknown): string {
   const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "tropero-config-")));
@@ -94,6 +94,32 @@ describe("settings", () => {
     writeSetting(dir, "limits.maxResumes", null);
     assert.deepEqual(JSON.parse(readFileSync(configFile(dir), "utf8")), { port: 7001, rooms: false });
     assert.equal(loadConfig(dir, {}).limits().taskMaxTurns, DEFAULT_LIMITS.taskMaxTurns);
+  });
+
+  it("shows, for the settings screen, the file as it is now next to what the daemon started with: what waits for a restart, what a flag or the environment decides, and what is changed at the command line only", (t) => {
+    const dir = home(t, { rooms: false, limits: { taskMaxTurns: 60 } });
+    const env = { TROPERO_MAX_RSS_MB: "900" };
+    const started = loadConfig(dir, env, { notifyCommand: { text: "say hi", flag: "notify" } }).entries;
+    writeSetting(dir, "limits.taskMaxTurns", "80");
+    writeSetting(dir, "limits.questionRemindAfterSeconds", "20,40");
+    writeSetting(dir, "notifyCommand", "say bye");
+    const view = settingsView(dir, started, env);
+    const of = (key: string) => {
+      const { value, text, running, waits, note, choices, acts } = view.settings.find((setting) => setting.key === key) as (typeof view.settings)[number];
+      return { value, text, running, waits, note, choices, acts };
+    };
+    assert.equal(view.file, configFile(dir));
+    assert.deepEqual(of("limits.taskMaxTurns"), { value: "80", text: "80", running: "60", waits: true, note: `Set in config.json; the default is ${DEFAULT_LIMITS.taskMaxTurns}.`, choices: [], acts: ["set", "unset"] });
+    assert.deepEqual(of("limits.questionRemindAfterSeconds").value, "20,40");
+    assert.deepEqual(of("rooms"), { value: "false", text: "false", running: "false", waits: false, note: "Set in config.json; the default is true.", choices: ["true", "false"], acts: ["set", "unset"] });
+    assert.deepEqual(of("lead.mode"), { value: "flexible", text: "flexible", running: "flexible", waits: false, note: "This is the default.", choices: ["flexible", "orchestrate"], acts: ["set"] });
+    assert.deepEqual(of("lead.provider"), { value: "-", text: "", running: "-", waits: false, note: "This is the default.", choices: [], acts: ["set"] });
+    // The flag is given again at every restart, so the file's new value never applies: nothing waits, and nothing can be changed here.
+    assert.deepEqual(of("notifyCommand"), { value: "say hi", text: "say hi", running: "say hi", waits: false, note: "Set by --notify, which overrides the file: change it there.", choices: [], acts: [] });
+    assert.deepEqual(of("maxRssMb"), { value: "900", text: "900", running: "900", waits: false, note: "Set by the environment variable TROPERO_MAX_RSS_MB, which overrides the file: change it there.", choices: [], acts: [] });
+    assert.deepEqual([of("port").acts, of("paseoUrl").acts], [[], []]);
+    assert.match(of("port").note, /^Changed at the command line only: tropero config set port <value>\. /);
+    assert.deepEqual(view.settings.map((setting) => setting.key), loadConfig(dir, {}).entries.map((entry) => entry.key), "every setting of the table is on the screen");
   });
 
   it("writes nothing when the new value or the setting's name is wrong", (t) => {

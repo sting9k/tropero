@@ -13,6 +13,7 @@ tropero serve
 - **All state is in the ledger** (`~/.tropero/ledger.db`). A new process continues where the old one stopped: results are delivered once, a half-finished stop is finished, open questions stay open.
 - **A failed first start is not retried.** It is a configuration error you need to see: wrong Paseo address, port taken, bad setting. `serve` exits with 1 (78 with `--no-supervise`).
 - **`serve --no-supervise`** runs the daemon directly, for use under a service manager of your own.
+- **A restart you ask for** with the plugin's **Restart tropero** button is at once, and is not counted as a failure. It needs `serve` without `--no-supervise`.
 - **The daemon stops itself**, to be restarted clean, when it loses its lock on the ledger to another process, or when its memory passes `maxRssMb`.
 - **Calls to Paseo time out** after 60 seconds instead of hanging.
 - **The data directory is yours alone.** tropero creates it readable by your user only (D126).

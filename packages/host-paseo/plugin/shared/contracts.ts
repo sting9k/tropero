@@ -145,6 +145,7 @@ export const projects = z.object({
   moreProjects: z.number(),
   unread: z.array(z.string()),
   seat: z.object({ provider: z.string(), mode: z.string(), modes: z.array(z.string()) }),
+  acts: z.array(z.string()),
 });
 
 export const projectsRead = defineRpc({ name: "projects.read", input: z.object({}), output: reading(projects) });
@@ -158,6 +159,32 @@ export const seatOpen = defineRpc({
   output: outcome,
 });
 
+/** The settings screen: `GET /control/config`. Every value is text as tropero prints it; the screen compares and converts nothing. */
+export const setting = z.object({
+  key: z.string(),
+  describe: z.string(),
+  value: z.string(),
+  text: z.string(),
+  fallback: z.string(),
+  running: z.string(),
+  waits: z.boolean(),
+  note: z.string(),
+  hint: z.string(),
+  choices: z.array(z.string()),
+  acts: z.array(z.string()),
+});
+
+export const configRead = defineRpc({
+  name: "config.read",
+  input: z.object({}),
+  output: reading(z.object({ file: z.string(), settings: z.array(setting), waiting: z.number(), said: z.string(), acts: z.array(z.string()) })),
+});
+
+// `tropero config set <key> <value>`; `value: null` is `tropero config unset <key>`.
+export const configWrite = defineRpc({ name: "config.write", input: z.object({ key: z.string(), value: z.string().nullable() }), output: outcome });
+
+export const restart = defineRpc({ name: "restart", input: z.object({}), output: outcome });
+
 export const attachAnswer = z.discriminatedUnion("attach", [
   z.object({ attach: z.literal(true), url: z.string(), token: z.string(), prompt: z.string() }),
   z.object({ attach: z.literal(false), why: z.string() }),
@@ -169,5 +196,6 @@ export type InboxItem = z.infer<typeof inboxItem>;
 export type Overview = z.infer<typeof overview>;
 export type Project = z.infer<typeof project>;
 export type Projects = z.infer<typeof projects>;
+export type Setting = z.infer<typeof setting>;
 export type Said = z.infer<typeof outcome>;
 export type TreeEvent = z.infer<(typeof treeWatch)["event"]>;
