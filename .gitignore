@@ -9,3 +9,4 @@ spikes/g0/*.log
 .tropero-test/
 .idea/
 research/reference-inventory.md
+.archive/
