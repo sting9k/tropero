@@ -15,10 +15,9 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      # Bỏ optional để không tải Paseo CLI (~700 MB); job này chỉ chạy trên host giả.
+      # Skips optional dependencies so the Paseo CLI (~700 MB) is not downloaded: this job runs on the fake host only.
       - run: npm ci --omit=optional --no-audit --no-fund
       - run: npm run typecheck
       - run: npm test
 
-  # Bộ hợp đồng trên daemon Paseo thật cần tài khoản agent nên chưa chạy ở CI.
-  # Chạy tay: xem mục "Tests" trong README.md.
+  # The real-Paseo suite needs agent accounts, so it does not run in CI. To run it by hand: docs/testing.md.
