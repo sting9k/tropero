@@ -333,7 +333,9 @@ export function commit(cwd: string, file: string, text: string): string {
   mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
   writeFileSync(path.join(cwd, file), text);
   sh(cwd, "add", "-A");
-  sh(cwd, "commit", "-q", "-m", `write ${file}`);
+  // A repository tropero created has no identity of its own, and a CI runner has none either: Git would refuse the commit.
+  const identity = { GIT_AUTHOR_NAME: "Test", GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_NAME: "Test", GIT_COMMITTER_EMAIL: "test@example.invalid" };
+  execFileSync("git", ["commit", "-q", "-m", `write ${file}`], { cwd, env: { ...process.env, ...identity }, stdio: ["ignore", "pipe", "pipe"] });
   return sh(cwd, "rev-parse", "HEAD");
 }
 
