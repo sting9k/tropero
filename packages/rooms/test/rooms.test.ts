@@ -74,7 +74,7 @@ describe("rooms", () => {
     assert.equal(room?.env.CLAUDE_SECURESTORAGE_CONFIG_DIR, "");
     assert.equal(room?.env.CLAUDE_CONFIG_DIR, room?.dir);
     assert.match(room?.notes.join(" ") ?? "", /tropero room login claude/);
-    // Kết quả dò được dùng lại: lần chuẩn bị thứ hai không hỏi lại.
+    // The result of the check is reused: the second prepare does not ask again.
     await rooms.prepare("claude");
     assert.equal(asked.length, 2);
   });
@@ -114,7 +114,7 @@ describe("rooms", () => {
     assert.equal(room?.mcpTokenEnv, "TROPERO_MCP_TOKEN");
     assert.deepEqual(await rooms.launchFor("pi/zai/some-model"), { env: { PI_CODING_AGENT_DIR: dir }, mcpTokenEnv: "TROPERO_MCP_TOKEN" });
     assert.deepEqual(room?.notes.filter((note) => note.includes("mcp.json")), []);
-    // Claude Code nhận tool qua cấu hình phiên của host: room của nó không đọc biến nào.
+    // Claude Code gets its tools through the host's session configuration: its room reads no variable.
     assert.equal((await rooms.prepare("claude"))?.mcpTokenEnv, undefined);
     assert.equal((await rooms.launchFor("claude/some-model"))?.mcpTokenEnv, undefined);
   });

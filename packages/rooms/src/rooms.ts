@@ -4,46 +4,36 @@ import os from "node:os";
 import path from "node:path";
 import { TroperoError } from "@tropero/core";
 
-/** Provider có room. Provider khác chạy với cấu hình mặc định của máy. */
+/** Providers that have a room. Any other provider runs with the machine's default configuration. */
 export const ROOM_PROVIDERS = ["claude", "pi"] as const;
 export type RoomProvider = (typeof ROOM_PROVIDERS)[number];
 
 /**
- * - `room`: room có đăng nhập riêng.
- * - `shared`: room mượn đăng nhập của máy; mọi thứ khác vẫn tách riêng.
- * - `missing`: không có đăng nhập nào dùng được; agent sẽ lỗi ở lượt đầu.
+ * - `room`: the room has its own login.
+ * - `shared`: the room borrows the machine's login; everything else stays separate.
+ * - `missing`: no usable login; an agent will fail on its first turn.
  */
 export type RoomLogin = "room" | "shared" | "missing";
 
-/** Biến môi trường mà mục `tropero` trong `mcp.json` của room Pi đọc token của phiên từ đó (D109). */
 export const MCP_TOKEN_ENV = "TROPERO_MCP_TOKEN";
 
 export interface Room {
   provider: RoomProvider;
-  /** Thư mục cấu hình của agent, ví dụ `~/.tropero/rooms/claude`. */
   dir: string;
-  /** Biến môi trường gắn vào mọi phiên của provider này. Chỉ chứa đường dẫn và cờ, không bao giờ chứa bí mật. */
+  /** Paths and flags only, never a secret. */
   env: Record<string, string>;
-  /** Cấu hình gốc của provider áp cho mọi phiên trong room (`SessionSpec.providerSettings`). */
   settings?: Record<string, unknown>;
-  /** Room đọc token MCP của từng phiên từ biến môi trường này; không có: token chỉ đi theo cấu hình phiên của host. */
   mcpTokenEnv?: string;
   login: RoomLogin;
-  /** Điều người dùng nên biết về room này. */
   notes: string[];
 }
 
 export interface RoomsOptions {
-  /** Thư mục dữ liệu của tropero; room nằm ở `<home>/rooms/<provider>`. */
   home: string;
   env?: NodeJS.ProcessEnv;
-  /** Server MCP của tropero. Có thì room Pi khai nó trong `mcp.json` để model thấy tool mà không phải tìm (D109). */
   mcp?: { name: string; url: string };
-  /** Thư mục nhà của người dùng; kiểm thử thay bằng thư mục tạm. */
   userHome?: string;
-  /** Hỏi `claude auth status` trong room. Kiểm thử thay bằng hàm giả. */
   claudeLoggedIn?: (env: Record<string, string>) => boolean | null | Promise<boolean | null>;
-  /** Kết quả dò đăng nhập của Claude được dùng lại trong chừng này. */
   cacheMs?: number;
   now?: () => number;
 }
@@ -54,14 +44,14 @@ export function isRoomProvider(provider: string): provider is RoomProvider {
   return (ROOM_PROVIDERS as readonly string[]).includes(provider);
 }
 
-/** `true`/`false` theo `claude auth status`; `null` nếu không chạy được lệnh. Không chặn vòng sự kiện. */
+/** `null`: `claude auth status` could not run. */
 function askClaude(env: Record<string, string>): Promise<boolean | null> {
   const merged: NodeJS.ProcessEnv = { ...process.env };
-  // Không để biến của tiến trình này lẫn vào phép dò: chỉ `env` quyết định Claude Code đọc đăng nhập ở đâu.
+  // Keep this process's own variable out of the check: only `env` decides where Claude Code reads the login.
   delete merged.CLAUDE_SECURESTORAGE_CONFIG_DIR;
   return new Promise((resolve) => {
     execFile("claude", ["auth", "status"], { env: { ...merged, ...env }, encoding: "utf8", timeout: 10_000 }, (_error, stdout) => {
-      // `claude auth status` thoát với mã khác 0 khi chưa đăng nhập nhưng vẫn in JSON: đọc stdout trước.
+      // `claude auth status` exits non-zero when not logged in but still prints JSON: read stdout first.
       try {
         resolve((JSON.parse(stdout) as { loggedIn?: unknown }).loggedIn === true);
       } catch {
@@ -80,19 +70,15 @@ const isSymlink = (file: string): boolean => {
 };
 
 /**
- * Room của từng provider: thư mục cấu hình riêng cho các agent do tropero khởi chạy, tách khỏi
- * `~/.claude` và `~/.pi/agent` của người dùng. `CLAUDE.md`, hook, skill, plugin, extension, MCP server
- * và bộ nhớ của người dùng không vào room; thứ duy nhất có thể mượn từ máy là đăng nhập.
+ * A configuration directory of its own for the agents tropero starts, apart from the user's `~/.claude` and `~/.pi/agent` (D14).
+ * Nothing of the user's configuration enters a room; only the login can be borrowed from the machine.
  *
- * Người dùng được sửa mọi thứ trong room (ví dụ thêm `CLAUDE.md` áp cho mọi agent của tropero);
- * lớp này chỉ tạo thư mục và liên kết đăng nhập, không ghi đè gì. Thứ tropero tự ghi vào room chỉ có:
- * các playbook `skills/tropero-*`, do daemon ghi lại ở mỗi lần khởi động, và mục của chính nó trong
- * `mcp.json` của room Pi (D109).
+ * The user may edit anything in a room, and this class overwrites nothing. tropero writes only the `skills/tropero-*`
+ * playbooks, at each start of the daemon, and its own entry in the `mcp.json` of the Pi room (D109).
  */
 export class Rooms {
   private readonly options: RoomsOptions;
   private readonly userHome: string;
-  /** Giữ cả phép dò đang chạy: nhiều phiên tạo cùng lúc dùng chung một lần gọi `claude auth status`. */
   private readonly cache = new Map<string, { at: number; value: Promise<boolean | null> }>();
 
   constructor(options: RoomsOptions) {
@@ -100,7 +86,7 @@ export class Rooms {
     this.userHome = options.userHome ?? os.homedir();
   }
 
-  /** Room của một provider, tạo nếu chưa có. `provider` có thể kèm model: `claude/claude-haiku-5-5`. */
+  /** `provider` may carry a model: `claude/claude-haiku-5-5`. */
   async prepare(provider: string): Promise<Room | null> {
     const family = provider.split("/")[0] ?? "";
     if (!isRoomProvider(family)) return null;
@@ -109,12 +95,11 @@ export class Rooms {
     return family === "claude" ? this.claude(dir) : this.pi(dir);
   }
 
-  /** Mọi room, để hiển thị. */
   async all(): Promise<Room[]> {
     return Promise.all(ROOM_PROVIDERS.map(async (provider) => (await this.prepare(provider)) as Room));
   }
 
-  /** Phần của room gắn vào một phiên sắp tạo; `null` nếu provider không có room. */
+  /** `null`: the provider has no room. */
   async launchFor(provider: string): Promise<{ env: Record<string, string>; providerSettings?: Record<string, unknown>; mcpTokenEnv?: string } | null> {
     const room = await this.prepare(provider);
     if (!room) return null;
@@ -122,15 +107,15 @@ export class Rooms {
   }
 
   /**
-   * Claude Code cất đăng nhập theo thư mục cấu hình, nên room mới chưa có đăng nhập.
-   * Room đã `claude auth login` thì dùng đăng nhập đó. Chưa thì đặt `CLAUDE_SECURESTORAGE_CONFIG_DIR` rỗng,
-   * để Claude Code đọc đăng nhập mặc định của máy trong khi mọi cấu hình khác vẫn nằm ở room.
-   * Biến này không có trong tài liệu của Claude Code: đo trên 2.1.317 (macOS); bản khác có thể bỏ nó.
+   * Claude Code keeps the login per configuration directory, so a new room has none.
+   * A room where `claude auth login` was run uses that login. Otherwise `CLAUDE_SECURESTORAGE_CONFIG_DIR` is set to empty,
+   * so Claude Code reads the machine's default login while all other configuration stays in the room.
+   * The variable is not in Claude Code's documentation: measured on 2.1.317 (macOS); another version may drop it.
    */
   private async claude(dir: string): Promise<Room> {
     const base = { CLAUDE_CONFIG_DIR: dir, CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" };
-    // Claude Code đọc `.claude/CLAUDE.md` của mọi thư mục cha của dự án. Dự án nằm dưới thư mục nhà
-    // thì `~/.claude/CLAUDE.md` và `~/.claude/rules/` của người dùng lọt vào theo đường đó: loại hẳn ra.
+    // Claude Code reads `.claude/CLAUDE.md` of every parent directory of the project. For a project under the home directory,
+    // the user's `~/.claude/CLAUDE.md` and `~/.claude/rules/` would come in that way: exclude them outright.
     const userDir = path.resolve((this.options.env ?? process.env).CLAUDE_CONFIG_DIR ?? path.join(this.userHome, ".claude"));
     const settings = userDir === path.resolve(dir) ? undefined : { claudeMdExcludes: [`${userDir}/**`] };
     const room = (env: Record<string, string>, login: RoomLogin, notes: string[]): Room => ({ provider: "claude", dir, env, login, notes, ...(settings ? { settings } : {}) });
@@ -158,9 +143,9 @@ export class Rooms {
   }
 
   /**
-   * Pi cất khoá trong `<agent-dir>/auth.json` và endpoint tự khai trong `models.json`.
-   * Room chưa có file riêng thì liên kết tới file của người dùng (Pi hỗ trợ `auth.json` là symlink);
-   * `settings.json`, extension, skill, prompt và phiên thì luôn là của room.
+   * Pi keeps keys in `<agent-dir>/auth.json` and self-declared endpoints in `models.json`.
+   * A room without its own file links to the user's (Pi accepts `auth.json` as a symlink);
+   * `settings.json`, extensions, skills, prompts and sessions are always the room's own.
    */
   private pi(dir: string): Room {
     const env = this.options.env ?? process.env;
@@ -189,10 +174,10 @@ export class Rooms {
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
- * Ghi mục của tropero vào `mcp.json` của room Pi, giữ nguyên mọi thứ khác trong file.
- * Pi mặc định không khai tool MCP cho model (`codemode`); mục có `exposure: "direct"` trong file thắng bản
- * host đăng ký cho phiên, và token của phiên được đọc từ môi trường (đo trên Pi 1.7.0 và Paseo 0.18.2).
- * Trả `false` khi file đang có không đọc được: không ghi đè thứ người đã sửa.
+ * Writes tropero's entry into the `mcp.json` of the Pi room and keeps everything else in the file.
+ * By default Pi does not declare MCP tools to the model (`codemode`); an entry with `exposure: "direct"` in the file wins over
+ * the one the host registers for the session, and the session's token is read from the environment (measured on Pi 1.7.0 and Paseo 0.18.2).
+ * Returns `false` when the existing file cannot be read: what the person edited is not overwritten.
  */
 function declareMcp(dir: string, mcp: { name: string; url: string }, notes: string[]): boolean {
   const file = path.join(dir, "mcp.json");
@@ -213,7 +198,7 @@ function declareMcp(dir: string, mcp: { name: string; url: string }, notes: stri
   const after = `${JSON.stringify({ ...config, mcpServers: { ...(isRecord(config.mcpServers) ? config.mcpServers : {}), [mcp.name]: entry } }, null, 2)}\n`;
   if (after === before) return true;
   try {
-    // Ghi qua file tạm: một phiên Pi đang khởi động không đọc phải nửa file.
+    // Written through a temporary file: a Pi session that is starting never reads half a file.
     writeFileSync(`${file}.tmp`, after, { mode: 0o600 });
     renameSync(`${file}.tmp`, file);
     return true;
@@ -223,11 +208,7 @@ function declareMcp(dir: string, mcp: { name: string; url: string }, notes: stri
   }
 }
 
-/**
- * Lệnh đăng nhập của chính agent, chạy trong room. tropero không chạm vào thông tin đăng nhập:
- * người dùng hoàn tất đăng nhập trong chương trình của agent.
- * Ví dụ `loginCommand(home, "pi", ["zai"])` → `pi auth login zai` với `PI_CODING_AGENT_DIR` trỏ vào room.
- */
+/** tropero does not touch credentials: the user completes the login in the agent's own program, run in the room. */
 export function loginCommand(home: string, provider: string, extra: string[] = []): { command: string; args: string[]; env: Record<string, string>; dir: string } {
   if (!isRoomProvider(provider)) {
     throw new TroperoError({
@@ -248,7 +229,7 @@ export function loginCommand(home: string, provider: string, extra: string[] = [
       nextAction: 'For example: "tropero room login pi zai".',
     });
   }
-  // Gỡ liên kết tới file của người dùng, để lần đăng nhập này ghi vào room chứ không ghi đè file gốc.
+  // Remove the link to the user's file, so this login writes into the room and does not overwrite the original.
   const auth = path.join(dir, "auth.json");
   if (isSymlink(auth)) unlinkSync(auth);
   return { command: "pi", args: ["auth", "login", ...extra], env: { PI_CODING_AGENT_DIR: dir }, dir };
