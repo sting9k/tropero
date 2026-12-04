@@ -4,7 +4,6 @@ import { Pressable, Text, View } from "react-native";
 
 type Theme = PluginHostProps["theme"];
 
-/** Một câu đứng một mình giữa màn hình: chưa có gì để vẽ, hoặc vì sao không vẽ được. */
 export function Notice({ theme, children }: { theme: Theme; children: string }) {
   return (
     <View style={{ flex: 1, padding: 24, justifyContent: "center", backgroundColor: theme.colors.surface0 }}>
@@ -15,7 +14,6 @@ export function Notice({ theme, children }: { theme: Theme; children: string }) 
   );
 }
 
-/** Nút có chữ. `tone` chọn màu theo việc nó làm: việc chính, việc nguy hiểm, hay việc phụ. */
 export function Button({ theme, label, tone, disabled, onPress }: { theme: Theme; label: string; tone: "main" | "danger" | "plain"; disabled?: boolean; onPress(): void }) {
   const fill = tone === "main" ? theme.colors.accent : tone === "danger" ? theme.colors.statusDanger : theme.colors.surface2;
   const ink = tone === "plain" ? theme.colors.foreground : theme.colors.accentForeground;
@@ -33,7 +31,6 @@ export function Button({ theme, label, tone, disabled, onPress }: { theme: Theme
   );
 }
 
-/** Một khối có viền trên nền của màn hình. */
 export function Card({ theme, children }: { theme: Theme; children: ReactNode }) {
   return <View style={{ borderWidth: 1, borderColor: theme.colors.border, borderRadius: 10, backgroundColor: theme.colors.surface1, padding: 14, gap: 8 }}>{children}</View>;
 }

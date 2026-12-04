@@ -4,10 +4,9 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 
-/** MCP server cho kiểm thử: tool `slow_wait` giữ lượt chạy lâu. Agent gọi được nhận diện bằng token trong URL (`/mcp/<token>`). */
+/** An MCP server for tests: the tool `slow_wait` keeps a turn running. The calling agent is identified by the token in the URL (`/mcp/<token>`). */
 export interface SlowToolServer {
   urlFor(token: string): string;
-  /** Số lần `slow_wait` đã bắt đầu với token này. */
   starts(token: string): number;
   close(): Promise<void>;
 }

@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 
 /**
- * Thư mục plugin Paseo của tropero (D120), nằm ngay trong bản cài: plugin và đường `/control/*` nó gọi luôn cùng một bản. Người cài
- * nó bằng lệnh của Paseo, ví dụ `paseo plugin install "$(tropero plugin path)"`.
+ * The directory of tropero's Paseo plugin (D120), inside the build itself: the plugin and the `/control/*` routes it calls are always
+ * the same version. A person installs it with Paseo's command, for example `paseo plugin install "$(tropero plugin path)"`.
  */
 export const PLUGIN_DIR = fileURLToPath(new URL("../plugin", import.meta.url));

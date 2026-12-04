@@ -1,5 +1,5 @@
 /**
- * Bản của tropero mà thư mục plugin này thuộc về. Plugin không nạp gì của tropero, nên số này được chép vào đây; một ca kiểm giữ nó
- * bằng với `version` của `package.json` gốc. Nửa server so nó với bản của daemon đang chạy trước mỗi lời hỏi (D125).
+ * The tropero version this plugin directory belongs to. The plugin imports nothing of tropero, so the number is copied here; a test
+ * keeps it equal to `version` in the root `package.json`. The server half compares it with the running daemon's version before each request (D125).
  */
 export const VERSION = "1.0.0-rc.1";

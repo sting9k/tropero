@@ -2,8 +2,8 @@ import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 
 /**
- * Thứ hai màn hình đọc trong câu trả lời của tropero. Chỉ khai trường được vẽ: zod bỏ phần còn lại, nên tropero thêm trường thì
- * plugin không hỏng, còn một trường plugin cần mà tropero đổi tên thì hỏng ngay ở đây, có tên trường.
+ * What the two screens read in tropero's answers. Only drawn fields are declared: zod drops the rest, so a field tropero adds
+ * does not break the plugin, while a field the plugin needs and tropero renames fails right here, with the field's name.
  */
 export const treeNode = z.object({
   handle: z.string(),
@@ -28,7 +28,6 @@ export const tree = z.object({
   total: z.object({ tokens: z.number() }),
 });
 
-/** Việc làm được ngay trên một mục: duyệt hay từ chối, hoặc trả lời. `confirm`: chuỗi người phải gõ lại để duyệt. */
 export const act = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("decide"), id: z.number().int(), confirm: z.string().nullable() }),
   z.object({ kind: z.literal("answer"), agent: z.string() }),
@@ -46,9 +45,8 @@ export const inboxItem = z.object({
   act: act.nullable(),
 });
 
-/** Tropero không trả lời được: `why` là câu người đọc. */
 const down = z.object({ ok: z.literal(false), why: z.string() });
-/** Kết cục một việc người vừa làm: `said` là đúng câu dòng lệnh in ra. */
+/** The outcome of what the person just did: `said` is the exact sentence the command line prints. */
 const outcome = z.object({ ok: z.boolean(), said: z.string() });
 
 export const treeWatch = defineSubscription({
@@ -71,12 +69,11 @@ export const inboxDecide = defineRpc({
 
 export const inboxAnswer = defineRpc({
   name: "inbox.answer",
-  // `item`: khoá của mục người đang đọc. Tropero từ chối khi câu hỏi đó đã đóng, để lời này không rơi vào một câu hỏi khác.
+  // `item`: the key of the item the person is reading. tropero refuses when that question is closed, so the answer cannot land on another question.
   input: z.object({ agent: z.string(), answer: z.string().min(1), item: z.string() }),
   output: outcome,
 });
 
-/** Câu trả lời của `POST /control/attach`: gắn với gì, hoặc không gắn. */
 export const attachAnswer = z.discriminatedUnion("attach", [
   z.object({ attach: z.literal(true), url: z.string(), token: z.string(), prompt: z.string() }),
   z.object({ attach: z.literal(false), why: z.string() }),

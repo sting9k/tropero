@@ -7,7 +7,6 @@ import { InboxScreen } from "./client/inbox-screen.tsx";
 import { TreeScreen } from "./client/tree-screen.tsx";
 import { treeWatch } from "./shared/contracts.ts";
 
-/** Hai dòng trên thanh bên: cây, và những gì đang chờ người kèm số mục. */
 function Rows({ theme, currentScreen, openScreen }: PluginSidebarItemProps) {
   const [waiting, setWaiting] = useState(0);
   useSubscription(treeWatch, {}, (event) => setWaiting(event.ok ? event.waiting : 0));
@@ -26,7 +25,7 @@ function Rows({ theme, currentScreen, openScreen }: PluginSidebarItemProps) {
   );
 }
 
-/** Nửa chạy trong app (D120): hai màn hình và hai dòng thanh bên. Mọi dữ liệu và mọi việc đi qua nửa server của plugin. */
+/** The half that runs in the app (D120): two screens and two sidebar rows. All data and every action go through the plugin's server half. */
 export default function contribute(client: PluginClientContext) {
   client.addScreen({ id: "trees", title: "tropero", Component: TreeScreen });
   client.addScreen({ id: "inbox", title: "Waiting for you", Component: InboxScreen });

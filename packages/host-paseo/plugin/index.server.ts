@@ -9,14 +9,13 @@ const inbox = z.object({ inbox: z.array(inboxItem) });
 const said = z.object({ said: z.string() });
 
 /**
- * Một quyết định hay một câu trả lời được chờ lâu hơn hẳn quãng tropero tự chờ việc của một lần duyệt (20 giây): hết giờ ở đây
- * trước tropero thì người đọc "không trả lời" đúng lúc việc đã được duyệt.
+ * A decision or an answer is waited for much longer than tropero itself waits for the work of an approval (20 seconds): timing
+ * out here before tropero does would show "no answer" at the very moment the thing was approved.
  */
 const ACT_TIMEOUT_MS = 120_000;
 
-/** Kết cục một việc người vừa làm: câu của tropero, dù được hay bị từ chối. */
 function outcome(reply: Reply): { ok: boolean; said: string } {
-  // Hết giờ không có nghĩa là không có gì xảy ra: tropero có thể đã nhận và đang làm.
+  // A timeout does not mean nothing happened: tropero may have taken the request and be working on it.
   if (!reply.ok && reply.late) return { ok: false, said: `tropero did not answer within ${ACT_TIMEOUT_MS / 1000} s. What you decided may have taken effect all the same: read the list again before you decide a second time.` };
   if (!reply.ok) return { ok: false, said: reply.why };
   const read = said.safeParse(reply.body);
@@ -24,8 +23,8 @@ function outcome(reply: Reply): { ok: boolean; said: string } {
 }
 
 /**
- * Nửa chạy trong daemon Paseo (D120): một trạm chuyển. Nó không giữ trạng thái điều phối nào và không quyết gì: mỗi lời gọi từ app
- * thành đúng một lời hỏi tới tropero, và câu trả lời đi nguyên về app.
+ * The half that runs in the Paseo daemon (D120): a relay. It keeps no orchestration state and decides nothing: each call from the
+ * app becomes exactly one request to tropero, and the answer goes back to the app unchanged.
  */
 export default function contribute(server: PluginServerContext) {
   const home = troperoHome();

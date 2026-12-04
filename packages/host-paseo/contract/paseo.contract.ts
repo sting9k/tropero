@@ -1,11 +1,11 @@
 /**
- * Bộ hợp đồng chạy trên daemon Paseo thật. Không nằm trong `npm test`: cần daemon và tài khoản agent.
+ * The contract run against a real Paseo daemon. Not part of `npm test`: it needs a daemon and agent accounts.
  *
- *   TROPERO_PASEO_URL        ws://127.0.0.1:6790/ws (thiếu thì bỏ qua toàn bộ)
- *   TROPERO_PASEO_PROVIDERS  ví dụ: claude/claude-haiku-5-5,pi/zai/glm-5.3-flash
- *   TROPERO_PASEO_HOME       home của daemon; có thì chạy thêm các ca khởi động lại
- *   TROPERO_PASEO_PEER_URL   một daemon thứ hai mà daemon trên đã đăng ký (`paseo host add`); có thì chạy thêm ca hai host
- *   TROPERO_PASEO_BIN        lệnh `paseo` (mặc định: node_modules/.bin/paseo)
+ *   TROPERO_PASEO_URL        ws://127.0.0.1:6790/ws (without it everything is skipped)
+ *   TROPERO_PASEO_PROVIDERS  for example: claude/claude-haiku-5-5,pi/zai/glm-5.3-flash
+ *   TROPERO_PASEO_HOME       the daemon's home; with it the restart cases run too
+ *   TROPERO_PASEO_PEER_URL   a second daemon that the first one has registered (`paseo host add`); with it the two-host cases run too
+ *   TROPERO_PASEO_BIN        the `paseo` command (default: node_modules/.bin/paseo)
  */
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -48,7 +48,7 @@ function scratchRepo(): { root: string; repoPath: string; worktree: string } {
   writeFileSync(path.join(repoPath, "README.md"), "# contract test repository\n");
   git(repoPath, ["add", "README.md"]);
   git(repoPath, ["-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "init"]);
-  // Một worktree của cùng repo: thư mục mà một agent làm việc cách ly được giao (D78).
+  // A worktree of the same repository: the kind of directory an isolated agent is given (D78).
   const worktree = path.join(root, "worktree");
   git(repoPath, ["worktree", "add", "-q", "-b", "apart", worktree]);
   return { root, repoPath, worktree };
@@ -83,7 +83,6 @@ function busySessionFor(host: PaseoHost, provider: string, tools: SlowToolServer
   };
 }
 
-/** Mô tả phiên đang dùng token này, để biết vì sao agent không gọi tool. */
 async function describeSessions(host: PaseoHost, token: string): Promise<string> {
   try {
     const session = (await host.listSessions()).find((s) => s.labels["tropero.test.token"] === token);
@@ -235,7 +234,7 @@ describe("Paseo specifics", { skip }, () => {
       assert.equal(ledger.getSession(working.id)?.attention, null);
 
       await restartDaemon();
-      // Từ đây, mọi lượt kết thúc của phiên này phải còn được báo: trần token của provider báo theo lượt đếm bằng chính sự kiện đó.
+      // From here on, every turn end of this session must still be announced: the token limit of a provider that reports per turn counts by that very event.
       const announced: string[] = [];
       const stopListening = host.subscribe((event) => {
         if (event.type === "turn_ended" && event.sessionId === working.hostSessionId) announced.push(event.outcome.kind);
@@ -249,7 +248,7 @@ describe("Paseo specifics", { skip }, () => {
       await runtime.settled();
       await runtime.reconcile();
 
-      // Claude: phiên đóng không kèm sự kiện (turn_lost). Pi: host báo lượt thất bại (turn_failed).
+      // Claude: the session closes without an event (turn_lost). Pi: the host reports a failed turn (turn_failed).
       const attention = ledger.getSession(working.id)?.attention;
       assert.ok(attention === "turn_lost" || attention === "turn_failed", `the running turn must be flagged lost or failed, got ${attention}`);
       assert.equal(ledger.getSession(idle.id)?.attention, null);

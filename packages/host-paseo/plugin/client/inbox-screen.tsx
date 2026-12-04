@@ -11,11 +11,10 @@ import { Button, Card, Notice } from "./parts.tsx";
 type Theme = PluginScreenProps["theme"];
 const INBOX = ["tropero", "inbox"];
 
-/** Việc người sắp làm trên một mục, đang chờ họ gõ nốt rồi xác nhận. */
-/** Mục người đang quyết, theo khoá: nội dung luôn đọc từ hàng chờ mới nhất, và hộp thoại đóng khi mục đó rời hàng chờ. */
+/** The item the person is deciding on, by key: its content is always read from the newest queue, and the dialog closes when the item leaves the queue. */
 type Draft = { key: string; approve: boolean } | null;
 
-/** Kết cục một việc, bằng đúng câu của tropero; rồi đọc lại hàng chờ. */
+/** The outcome of an action, in tropero's own sentence; then the queue is read again. */
 function useOutcome() {
   const toast = useToast();
   const queries = useQueryClient();
@@ -29,7 +28,6 @@ function field(theme: Theme) {
   return { borderWidth: 1, borderColor: theme.colors.border, borderRadius: 8, padding: 10, color: theme.colors.foreground, backgroundColor: theme.colors.surface0 } as const;
 }
 
-/** Trả lời một câu hỏi đang chờ người, ngay dưới câu hỏi. */
 function Answer({ theme, agent, item }: { theme: Theme; agent: string; item: string }) {
   const [text, setText] = useState("");
   const outcome = useOutcome();
@@ -44,7 +42,7 @@ function Answer({ theme, agent, item }: { theme: Theme; agent: string; item: str
   );
 }
 
-/** Bước xác nhận của một lần duyệt hay từ chối: gõ lại chuỗi tropero yêu cầu khi duyệt, hoặc lý do (không bắt buộc) khi từ chối. */
+/** The confirming step of an approval or a denial: retype the string tropero asks for to approve, or give a reason (optional) to deny. */
 function Decide({ theme, item, approve, close }: { theme: Theme; item: InboxItem; approve: boolean; close(): void }) {
   const [typed, setTyped] = useState("");
   const outcome = useOutcome();
@@ -96,7 +94,7 @@ function Item({ theme, item, decide }: { theme: Theme; item: InboxItem; decide(a
       ) : item.act?.kind === "answer" ? (
         <Answer theme={theme} agent={item.act.agent} item={item.key} />
       ) : (
-        // Việc còn lại làm ở dòng lệnh: trang này chỉ nói lệnh nào, và chép nó khi được bấm.
+        // The rest is done at the command line: this page only says which command, and copies it when pressed.
         item.next.map((command, position) => (
           <Pressable key={command} accessibilityRole="button" accessibilityLabel={`Copy the command ${command}`} onPress={() => void copyText(command).then(() => toast.show("Copied. Run it in a terminal."), () => {})}>
             <Text selectable style={{ color: theme.colors.accent, fontFamily: "monospace" }}>{`${position === 0 ? "Next:" : "  or:"} ${command}`}</Text>
@@ -108,8 +106,8 @@ function Item({ theme, item, decide }: { theme: Theme; item: InboxItem; decide(a
 }
 
 /**
- * Trang "đang chờ người" (D123): đúng hàng chờ mà `tropero inbox` in, không có hàng chờ thứ hai. Duyệt, từ chối và trả lời làm được
- * ngay ở đây; việc khác thì trang nói lệnh phải gõ.
+ * The "waiting for you" page (D123): the very queue `tropero inbox` prints, with no second queue. Approving, denying and answering
+ * can be done here; for anything else the page names the command to type.
  */
 export function InboxScreen({ theme, layout }: PluginScreenProps) {
   const list = useRpc(inboxList);

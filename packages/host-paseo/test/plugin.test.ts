@@ -20,11 +20,9 @@ after(async () => {
   for (const cleanup of cleanups) await cleanup();
 });
 
-/** Một lần mở phiên như Paseo đưa cho hook: phiên người vừa mở trong app, trừ khi `over` nói khác. */
 const opening = (over: Partial<Opening> = {}): Opening => ({ agentId: "agent-1", provider: "claude", cwd: "/work/shop", purpose: "interactive", background: false, labels: {}, mcpServers: {}, ...over });
 const YES: Reply = { ok: true, body: { attach: true, url: "http://127.0.0.1:7/mcp", token: "trp_abc", prompt: "Rules." } };
 
-/** Một tropero giả: một cổng HTTP trả lời bằng `answer`, và `daemon.json` trỏ vào nó. */
 async function door(answer: (req: http.IncomingMessage, res: http.ServerResponse) => void, token = "admin-1", version: string | null = VERSION) {
   const home = mkdtempSync(path.join(os.tmpdir(), "tropero-plugin-"));
   const server = http.createServer(answer);
@@ -91,7 +89,7 @@ describe("the plugin asking tropero", () => {
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ inbox: [] }));
     });
     assert.deepEqual(await ask(d.home, "GET", "inbox"), { ok: false, why: "Missing or invalid admin token." });
-    // Tropero khởi động lại: token mới trong file, và lời hỏi kế tiếp dùng nó.
+    // tropero restarts: a new token in the file, and the next request uses it.
     d.write("admin-2");
     assert.deepEqual(await ask(d.home, "GET", "inbox"), { ok: true, body: { inbox: [] } });
     assert.deepEqual(await ask(d.home, "POST", "decide", { body: { id: 9, approve: true } }), { ok: false, why: 'Item 9 does not exist. Run "tropero inbox".' });
@@ -210,7 +208,6 @@ describe("the plugin's watch on the trees", () => {
 describe("the plugin is thin (D120)", () => {
   const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? files(path.join(dir, entry.name)) : /\.tsx?$/.test(entry.name) ? [path.join(dir, entry.name)] : []));
   const sources = files(PLUGIN_DIR).map((file) => ({ file: path.relative(PLUGIN_DIR, file), text: readFileSync(file, "utf8") }));
-  /** Mọi thứ một file nạp: `import … from "x"`, `export … from "x"`, `import "x"` và `import("x")`. */
   const imports = (text: string) => [...text.matchAll(/^\s*(?:import|export)\b[^;"']*?\bfrom\s+["']([^"']+)["']|^\s*import\s+["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']/gm)].map((match) => (match[1] ?? match[2] ?? match[3]) as string);
   const serverHalf = (file: string) => file === "index.server.ts" || file.startsWith(`server${path.sep}`);
 
@@ -225,7 +222,7 @@ describe("the plugin is thin (D120)", () => {
         if (name.startsWith(".")) {
           const target = path.resolve(PLUGIN_DIR, path.dirname(file), name);
           assert.ok(target.startsWith(PLUGIN_DIR + path.sep), `${file} imports ${name}, a file outside the plugin`);
-          // Token quản trị chỉ nửa server đọc: nửa chạy trong app không nạp gì của nửa kia.
+          // Only the server half reads the admin token: the half that runs in the app imports nothing of the other half.
           if (!serverHalf(file)) assert.ok(!serverHalf(path.relative(PLUGIN_DIR, target)), `${file} runs in the app and imports ${name} from the server half`);
         } else if (name.startsWith("node:")) assert.ok(serverHalf(file), `${file} runs in the app and imports ${name}`);
         else assert.match(name, allowed, `${file} imports ${name}`);
@@ -234,7 +231,7 @@ describe("the plugin is thin (D120)", () => {
   });
 
   it("keeps no data of its own and adds no second way to tools: it writes no file, registers no settings, no metadata, no timeline entry and no agent tool", () => {
-    // `require(` và `import(` với tên không phải chuỗi: hai đường nạp mà phép kiểm ở trên không đọc được.
+    // `require(` and `import(` with a name that is not a string: two ways of loading that the check above cannot read.
     const forbidden = /\b(writeFile(Sync)?|appendFile(Sync)?|mkdir(Sync)?|rm(Sync)?|rename(Sync)?|createWriteStream|registerSettings|setMetadata|defineAgentTool|localStorage|AsyncStorage)\b|timeline\s*\.\s*append|\brequire\s*\(|\bimport\s*\(\s*[^"\s]/;
     for (const { file, text } of sources) assert.doesNotMatch(text, forbidden, file);
   });

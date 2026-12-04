@@ -3,21 +3,19 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { VERSION } from "../shared/version.ts";
 
-/** Câu trả lời của tropero cho một lời hỏi: thân JSON, hoặc vì sao không có, bằng câu người đọc được. */
 export type Reply = { ok: true; body: unknown } | { ok: false; why: string; late?: true };
 
-/** Không tìm thấy tropero ở thư mục dữ liệu này: nó chưa chạy, hoặc nó chạy với một thư mục khác. */
 const notRunning = (home: string) => `No tropero daemon is running with its data in ${home}. Start it with "tropero serve"; if one runs with another data directory, give the Paseo daemon the same TROPERO_HOME.`;
 
-/** Thư mục dữ liệu của tropero, theo đúng luật của dòng lệnh: `$TROPERO_HOME`, mặc định `~/.tropero`. */
+/** tropero's data directory, by the command line's own rule: `$TROPERO_HOME`, by default `~/.tropero`. */
 export function troperoHome(env: NodeJS.ProcessEnv = process.env): string {
   return env.TROPERO_HOME ? path.resolve(env.TROPERO_HOME) : path.join(homedir(), ".tropero");
 }
 
 /**
- * Hỏi API điều khiển của tropero. Cổng và token được đọc lại từ `daemon.json` ở mỗi lời hỏi: tropero sinh token mới mỗi lần khởi
- * động, và plugin không nhớ gì giữa hai lời hỏi. Không bao giờ ném lỗi.
- * Ví dụ `ask(home, "GET", "inbox")` → `{ ok: true, body: { inbox: [...] } }`.
+ * Asks tropero's control API. The port and the token are read again from `daemon.json` on every request: tropero makes a new
+ * token at each start, and the plugin remembers nothing between two requests. Never throws.
+ * For example `ask(home, "GET", "inbox")` → `{ ok: true, body: { inbox: [...] } }`.
  */
 export async function ask(home: string, method: "GET" | "POST", route: string, options: { body?: unknown; timeoutMs?: number } = {}): Promise<Reply> {
   let door: { port?: unknown; adminToken?: unknown; version?: unknown };
@@ -27,13 +25,13 @@ export async function ask(home: string, method: "GET" | "POST", route: string, o
     return { ok: false, why: notRunning(home) };
   }
   if (typeof door.port !== "number" || typeof door.adminToken !== "string") return { ok: false, why: notRunning(home) };
-  // Như dòng lệnh (D125): không nói chuyện nửa chừng với một daemon của bản khác.
+  // As the command line does (D125): no half-understood conversation with a daemon of another version.
   if (door.version !== VERSION) {
     const theirs = typeof door.version === "string" && door.version !== "" ? `tropero ${door.version}` : "an earlier tropero";
     return { ok: false, why: `This plugin belongs to tropero ${VERSION}, and the running daemon is ${theirs}. If "tropero serve" was left running through an upgrade, restart it; then run "paseo plugin reload tropero".` };
   }
   const timeoutMs = options.timeoutMs ?? 20_000;
-  // Tự đếm giờ: lời hỏi không bao giờ treo lâu hơn `timeoutMs`, kể cả khi tropero nhận nối rồi im.
+  // Its own timer: a request never hangs longer than `timeoutMs`, even when tropero accepts the connection and then stays silent.
   const limit = new AbortController();
   const timer = setTimeout(() => limit.abort(), timeoutMs);
   let response: Response;
@@ -48,7 +46,7 @@ export async function ask(home: string, method: "GET" | "POST", route: string, o
     payload = await response.json();
   } catch {
     if (limit.signal.aborted) return { ok: false, late: true, why: `tropero did not answer within ${Math.round(timeoutMs / 1000)} s. Run "tropero status" to see whether it is busy.` };
-    // File của một tropero đã chết còn nằm lại: cổng không ai nghe.
+    // The file of a dead tropero is still there: nobody listens on the port.
     return { ok: false, why: notRunning(home) };
   } finally {
     clearTimeout(timer);

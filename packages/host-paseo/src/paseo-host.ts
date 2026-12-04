@@ -27,32 +27,27 @@ import {
   type WorkspaceNotes,
 } from "@tropero/host";
 
-/** Bản Paseo thấp nhất được hỗ trợ (ROADMAP.md, D3). */
 export const MINIMUM_PASEO_VERSION = "0.18.2";
 
 const PARENT_LABEL = "paseo.parent-agent-id";
 const STATUSES: readonly HostSessionStatus[] = ["initializing", "idle", "running", "error", "closed"];
-/** Lỗi của Paseo khi gửi tin cho một agent mà tiến trình đã thoát, ví dụ `Pi process exited. Reload agent before sending another message.` */
+/** Paseo's error when a message is sent to an agent whose process has exited, for example `Pi process exited. Reload agent before sending another message.` */
 const RUNTIME_EXITED = /process exited\. Reload agent/i;
 
 export interface PaseoHostOptions {
-  /** Ví dụ `ws://127.0.0.1:6767/ws`. */
   url: string;
   password?: string;
   clientId?: string;
-  /** Chu kỳ thăm dò kết nối; SDK công khai không có sự kiện cho việc này. */
   connectionPollMs?: number;
   deliverTimeoutMs?: number;
-  /** Hạn chờ một lời gọi tới daemon. Quá hạn thì coi như daemon không trả lời; lời gọi không bao giờ treo vô hạn. */
   callTimeoutMs?: number;
-  /** Hạn chờ riêng cho việc tạo phiên và tạo worktree, vốn chậm hơn. */
   createTimeoutMs?: number;
 }
 
-/** Chỉ gồm provider đã đo trên daemon thật. Provider khác rơi vào `UNKNOWN_PROVIDER` và không chạy không người trực được. */
+/** Only providers measured on a real daemon. Any other falls to `UNKNOWN_PROVIDER` and cannot run unattended. */
 const CAPABILITIES: Record<string, ProviderCapabilities> = {
   claude: { mcpServers: true, preapproveMcpTools: true, permissionRequests: true, restrictCapabilities: true, replaceSystemPrompt: false, unattended: true, usage: "turn" },
-  // Pi không có hệ thống hỏi quyền và chỉ có 4 tool gốc; Paseo không giới hạn được tool của Pi theo từng agent.
+  // Pi has no permission system and only four native tools; Paseo cannot limit Pi's tools per agent.
   pi: { mcpServers: true, preapproveMcpTools: false, permissionRequests: false, restrictCapabilities: false, replaceSystemPrompt: false, unattended: true, usage: "session" },
 };
 const UNKNOWN_PROVIDER: ProviderCapabilities = {
@@ -65,7 +60,6 @@ const UNKNOWN_PROVIDER: ProviderCapabilities = {
   usage: "none",
 };
 
-/** Tool gốc của Claude Code theo từng nhóm. */
 const CLAUDE_TOOLS: Record<AgentCapability, string[]> = {
   read: ["Read"],
   search: ["Glob", "Grep"],
@@ -74,11 +68,11 @@ const CLAUDE_TOOLS: Record<AgentCapability, string[]> = {
   web: ["WebFetch", "WebSearch"],
   skills: ["Skill"],
 };
-/** Luôn có: Claude cần `ToolSearch` để nạp tool MCP bị hoãn. */
+/** Always present: Claude needs `ToolSearch` to load deferred MCP tools. */
 const CLAUDE_ALWAYS = ["ToolSearch"];
 /**
- * Tool cần người, tự lên lịch, hoặc đi vòng qua tropero. Cấm cả khi đã có allowlist,
- * phòng khi allowlist không được áp dụng.
+ * Tools that need a person, schedule things themselves, or go around tropero. Denied even with an allowlist,
+ * in case the allowlist is not applied.
  */
 const CLAUDE_UNATTENDED_DENY = [
   "AskUserQuestion",
@@ -105,13 +99,13 @@ const CLAUDE_UNATTENDED_DENY = [
 type ClaudeOptions = { allowedTools?: string[]; disallowedTools?: string[]; extraArgs?: Record<string, string | null> };
 
 /**
- * Ví dụ `["read", "search"]`, không người trực → `--tools Read,Glob,Grep,ToolSearch --strict-mcp-config`.
- * `--tools` là allowlist tool gốc; `--strict-mcp-config` bỏ mọi MCP server cấu hình sẵn trên máy.
+ * For example `["read", "search"]`, unattended → `--tools Read,Glob,Grep,ToolSearch --strict-mcp-config`.
+ * `--tools` is the allowlist of native tools; `--strict-mcp-config` drops every MCP server configured on the machine.
  */
 function claudeOptions(spec: SessionSpec): ClaudeOptions | null {
   const tools = spec.capabilities || spec.unattended ? claudeToolOptions(spec.capabilities, spec.unattended === true) : null;
   if (!tools && !spec.providerSettings) return null;
-  // `--settings` nhận JSON và đứng trên mọi file cấu hình của người dùng lẫn dự án.
+  // `--settings` takes JSON and ranks above every configuration file of the user and the project.
   const extraArgs: Record<string, string | null> = { ...tools?.extraArgs };
   if (spec.providerSettings) extraArgs.settings = JSON.stringify(spec.providerSettings);
   return { ...tools, extraArgs };
@@ -129,15 +123,14 @@ function claudeToolOptions(capabilities: AgentCapability[] | undefined, unattend
 }
 
 /**
- * Tắt tác vụ nền của Claude Code. Agent chạy lệnh ở nền sẽ kết thúc lượt ngay với một câu "đang chờ",
- * và câu đó bị nhận làm kết quả của nhiệm vụ.
+ * Turns off Claude Code's background tasks. An agent that runs a command in the background would end its turn at once with a
+ * "waiting" sentence, and that sentence would be taken as the task's result.
  */
 const CLAUDE_UNATTENDED_ENV = { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" };
 
-/** Chế độ không hỏi quyền của từng provider. Pi không có chế độ nào: luôn không hỏi. */
 const UNATTENDED_MODE: Record<string, string | null> = { claude: "bypassPermissions", pi: null };
 
-/** Âm nếu `a` cũ hơn `b`. Bỏ qua hậu tố prerelease: `0.18.2-beta.1` coi như `0.18.2`. */
+/** Negative when `a` is older than `b`. A prerelease suffix is ignored: `0.18.2-beta.1` counts as `0.18.2`. */
 export function compareVersions(a: string, b: string): number {
   const parse = (v: string) => (v.split("-")[0] ?? "").split(".").map((part) => Number.parseInt(part, 10) || 0);
   const [x, y] = [parse(a), parse(b)];
@@ -177,8 +170,8 @@ function toUsage(raw: unknown): TurnUsage | null {
 }
 
 /**
- * HostAdapter cho Paseo. Dùng SDK công khai cộng hai cổng HTTP của daemon:
- * `/api/status` (đọc phiên bản) và `/mcp/agents` (huỷ lượt mà giữ agent).
+ * The HostAdapter for Paseo. It uses the public SDK plus two HTTP doors of the daemon:
+ * `/api/status` (to read the version) and `/mcp/agents` (to cancel a turn and keep the agent).
  */
 export class PaseoHost implements HostAdapter {
   private readonly options: PaseoHostOptions;
@@ -190,7 +183,6 @@ export class PaseoHost implements HostAdapter {
   private releaseDirectory: (() => void) | null = null;
   private readonly listeners = new Set<(event: HostEvent) => void>();
   private readonly tracked = new Map<string, () => void>();
-  /** Client tới từng host đã đăng ký, theo `serverId`. Một lời gọi qua nó hỏng thì bỏ: route đã đóng không dùng lại được. */
   private readonly routes = new Map<string, Promise<PaseoApi>>();
   private readonly callTimeoutMs: number;
   private readonly createTimeoutMs: number;
@@ -240,7 +232,7 @@ export class PaseoHost implements HostAdapter {
       const agent = (update as unknown as { agent?: PaseoAgent }).agent;
       if (!agent) return;
       const session = toSession(agent);
-      // Phiên đã dừng hẳn không còn lượt nào để nghe: nhả đăng ký timeline của nó.
+      // A session stopped for good has no turn left to listen to: release its timeline registration.
       if (session.archived) this.untrack(session.id);
       this.emit({ type: "session", session });
     });
@@ -359,10 +351,10 @@ export class PaseoHost implements HostAdapter {
       ...(env ? { env } : {}),
       ...(spec.prompt !== undefined ? { prompt: spec.prompt } : {}),
     };
-    // Đo trên 0.18.2: agent có cha được Paseo đặt vào thư mục và workspace của cha, `cwd` xin kèm bị bỏ qua không báo gì.
-    // Phiên con ở thư mục khác thì mở một workspace của thư mục đó rồi tạo agent trong đó: nó chạy ở đó và vẫn giữ cha.
-    // Không dùng cách này cho phiên con cùng thư mục: mỗi phiên gốc có workspace riêng, và `workspaces.open` trả về workspace
-    // đầu tiên của thư mục, chưa chắc là của cha; phiên con lạc workspace thì không bị dừng theo cha.
+    // Measured on 0.18.2: Paseo puts an agent that has a parent into the parent's directory and workspace, and silently ignores the `cwd` asked for.
+    // For a child in another directory, a workspace of that directory is opened first and the agent is created in it: it runs there and keeps its parent.
+    // This is not done for a child in the same directory: each root session has its own workspace, and `workspaces.open` returns the
+    // first workspace of the directory, not necessarily the parent's; a child in the wrong workspace is not stopped with its parent.
     const parent = spec.parentId ? await this.getSession(spec.parentId) : null;
     const apart = parent !== null && path.resolve(parent.cwd) !== path.resolve(spec.cwd);
     const { workspaceId } = spec;
@@ -373,7 +365,7 @@ export class PaseoHost implements HostAdapter {
         try {
           return await client.workspaces.ref(workspaceId).agents.create(shared);
         } catch (error) {
-          // Đo trên 0.18.2: workspace không tồn tại hoặc đã archive thì Paseo trả đúng câu này.
+          // Measured on 0.18.2: for a missing or archived workspace Paseo answers with exactly this sentence.
           if (error instanceof Error && /has no available directory/i.test(error.message)) {
             throw new TroperoError({ category: "target_not_found", operation, message: `Paseo cannot create an agent in workspace ${workspaceId}: ${error.message}.`, cause: error });
           }
@@ -397,7 +389,7 @@ export class PaseoHost implements HostAdapter {
       const result = await this.withTimeout("host.getSession", client.agents.ref(id).refresh(), this.callTimeoutMs);
       if (!result?.agent) return null;
       const session = toSession(result.agent);
-      // Chỉ nghe timeline của phiên còn sống; phiên đã dừng hẳn thì nhả ra, để số đăng ký không tăng mãi.
+      // Listen only to the timeline of a live session; one stopped for good is released, so the number of registrations does not keep growing.
       if (session.archived) this.untrack(id);
       else this.track(client.agents.ref(id));
       return session;
@@ -468,7 +460,7 @@ export class PaseoHost implements HostAdapter {
     const listed = await this.guard(operation, () => client.hosts.list());
     return {
       self: { serverId: listed.self.serverId },
-      // Host chưa nối được lần nào thì chưa có `serverId`: chưa gọi sang được, nên chưa kể.
+      // A host that never connected has no `serverId` yet: it cannot be called, so it is not listed.
       hosts: listed.hosts.flatMap((host) => (host.enabled && host.serverId ? [{ serverId: host.serverId, label: host.label ?? "", online: host.status === "online" }] : [])),
     };
   }
@@ -482,8 +474,8 @@ export class PaseoHost implements HostAdapter {
   }
 
   /**
-   * Chạy một lời gọi trên host này, hoặc trên một host đã đăng ký. Mọi lỗi qua route làm route bị bỏ: lần gọi sau mở route mới.
-   * Đo trên 0.18.2: host đích tắt thì lời gọi hỏng ngay với `DAEMON_CONNECTION_LOST`, và Paseo tự nối lại sau khoảng nửa phút.
+   * Runs a call on this host, or on a registered host. Any error through a route drops the route: the next call opens a new one.
+   * Measured on 0.18.2: when the target host is down the call fails at once with `DAEMON_CONNECTION_LOST`, and Paseo reconnects by itself after about half a minute.
    */
   private async across<T>(operation: string, server: string | undefined, run: (api: PaseoApi) => Promise<T>): Promise<T> {
     const client = this.requireClient(operation);
@@ -503,17 +495,17 @@ export class PaseoHost implements HostAdapter {
         this.routes.delete(server);
         throw new TroperoError({ category: "target_not_found", operation, message: `This Paseo daemon has no host ${server} registered.`, cause: error });
       }
-      // Host kia trả lời "không có": đường vẫn tốt.
+      // The other host answered "not there": the route is fine.
       if (this.isNotFound(error)) throw new TroperoError({ category: "target_not_found", operation, message: error instanceof Error ? error.message : String(error), cause: error });
       if (this.routes.get(server) === route) this.routes.delete(server);
       void route.then((api) => api.dispose()).catch(() => {});
-      // Lỗi nào khác trên đường sang host kia cũng là "không nối được": phép ghi có thể đã áp.
+      // Any other error on the way to the other host is "could not be reached": a write may have been applied.
       throw new TroperoError({ category: "host_unavailable", operation, message: `Paseo host ${server} could not be reached: ${error instanceof Error ? error.message : String(error)}`, cause: error });
     }
   }
 
   async readWorkspace(id: string, server?: string): Promise<WorkspaceNotes | null> {
-    // Đo trên 0.18.2: workspace không có, hay đã bị archive, thì `refresh` trả `null`.
+    // Measured on 0.18.2: for a missing or archived workspace `refresh` returns `null`.
     const workspace = await this.across("host.readWorkspace", server, (api) => api.workspaces.ref(id).refresh());
     return workspace ? { id: workspace.id, directory: workspace.workspaceDirectory ?? workspace.projectRootPath, notes: workspace.metadata ?? {} } : null;
   }
@@ -546,7 +538,7 @@ export class PaseoHost implements HostAdapter {
     this.track(agent);
     const timeoutMs = options.timeoutMs ?? this.options.deliverTimeoutMs ?? 10_000;
     const send = async (): Promise<DeliveryAck> => {
-      // `send` với messageId đã dùng treo tới khi tin gốc được giao, nên luôn chạy đua với hạn chờ.
+      // `send` with a messageId already used hangs until the original message is delivered, so it always races a timeout.
       const sending = agent.send(delivery.text, { activeTurnBehavior: delivery.behavior, messageId: delivery.messageId });
       sending.catch(() => {});
       let timer: NodeJS.Timeout | undefined;
@@ -563,7 +555,7 @@ export class PaseoHost implements HostAdapter {
     try {
       return await send();
     } catch (error) {
-      // Tiến trình Pi chết lúc rảnh không phát sự kiện nào; nó chỉ lộ ra ở lần gửi kế tiếp. Mở lại phiên rồi gửi lại một lần.
+      // A Pi process that dies while idle emits no event; it shows only at the next send. Reload the session and send once more.
       if (!RUNTIME_EXITED.test(error instanceof Error ? error.message : String(error))) throw this.translate(operation, error, { hostSessionId: id });
     }
     try {
@@ -620,7 +612,7 @@ export class PaseoHost implements HostAdapter {
     return this.readTimeline("host.readLastTurn", id, { direction: "tail", limit: 1, wholeTurns: true });
   }
 
-  /** Ví dụ `"e3f1:42"`: epoch của timeline và số thứ tự kế tiếp. Epoch đổi khi timeline bị thay (ví dụ sau khi nén). */
+  /** For example `"e3f1:42"`: the timeline's epoch and the next sequence number. The epoch changes when the timeline is replaced (for example after a compaction). */
   async progressMark(id: HostSessionId): Promise<string | null> {
     const operation = "host.progressMark";
     const client = this.requireClient(operation);
@@ -632,7 +624,6 @@ export class PaseoHost implements HostAdapter {
     return next === 0 ? null : `${page.epoch ?? ""}:${next}`;
   }
 
-  // --- Nội bộ ---
 
   private async probeVersion(): Promise<void> {
     try {
@@ -644,7 +635,7 @@ export class PaseoHost implements HostAdapter {
       this.version = typeof body.version === "string" ? body.version : null;
     } catch (error) {
       this.version = null;
-      // Không ai nghe ở địa chỉ đó: lần nối WebSocket cũng sẽ bị từ chối, và SDK sẽ thử lại tới hết giờ. Nói ngay.
+      // Nobody listens at that address: the WebSocket connection would be refused too, and the SDK would retry until its timeout. Say so now.
       if (((error as { cause?: { code?: unknown } }).cause?.code ?? null) === "ECONNREFUSED") {
         throw new TroperoError({
           category: "host_unavailable",
@@ -677,14 +668,14 @@ export class PaseoHost implements HostAdapter {
       try {
         listener(event);
       } catch {
-        // Lỗi của một người nghe không được làm hỏng luồng sự kiện.
+        // An error in one listener must not break the event stream.
       }
     }
   }
 
   /**
-   * Nghe timeline của agent để phát `turn_ended`. Gọi lại nhiều lần là vô hại. Mất kết nối thì SDK tự đăng ký lại (đo trên 0.18.2);
-   * đăng ký hỏng vì lý do khác thì SDK nhả nó và báo `agent.timeline.error`: phiên được quên ở đây để lần đọc kế tiếp nghe lại.
+   * Listens to the agent's timeline to emit `turn_ended`. Calling it again is harmless. After a lost connection the SDK registers again
+   * by itself (measured on 0.18.2); when a registration fails for another reason the SDK drops it and reports `agent.timeline.error`: the session is forgotten here so the next read listens again.
    */
   private track(agent: PaseoAgentHandle): void {
     if (this.tracked.has(agent.id)) return;
@@ -693,10 +684,10 @@ export class PaseoHost implements HostAdapter {
       try {
         subscription();
       } catch {
-        // Đã huỷ từ trước.
+        // Already cancelled.
       }
     };
-    // Ghi trước khi đăng ký: lời báo hỏng tới sớm cỡ nào cũng tìm thấy mục để bỏ.
+    // Recorded before registering: however early a failure report arrives, it finds the entry to drop.
     this.tracked.set(agent.id, stop);
     const subscription = agent.timeline.subscribe((payload) => {
       if ((payload as { type?: unknown }).type === "agent.timeline.error") {
@@ -725,7 +716,7 @@ export class PaseoHost implements HostAdapter {
     for (const raw of (page.entries ?? []) as unknown as Array<{ item?: { type?: string; text?: unknown; name?: unknown; agentMessage?: { text?: unknown } }; turnId?: string | null }>) {
       const type = raw.item?.type;
       if (type === "tool_call") {
-        // Tin từ agent khác (kể cả prompt đầu của phiên tạo kèm `parent`) được Paseo ghi thành tool_call `agent_message`.
+        // A message from another agent (including the first prompt of a session created with `parent`) is recorded by Paseo as an `agent_message` tool_call.
         const fromAgent = raw.item?.name === "agent_message" ? raw.item.agentMessage?.text : undefined;
         if (typeof fromAgent === "string") entries.push({ role: "user", text: fromAgent, turnId: raw.turnId ?? null, viaAgent: true });
         else entries.push({ role: "tool", text: typeof raw.item?.name === "string" ? raw.item.name : "", turnId: raw.turnId ?? null });
@@ -757,8 +748,8 @@ export class PaseoHost implements HostAdapter {
   }
 
   /**
-   * Chạy đua một lời gọi với hạn chờ. SDK không có hạn chờ riêng: một daemon treo sẽ giữ lời gọi mãi,
-   * và mọi vòng xử lý xếp sau nó đứng theo. Quá hạn thì báo `host_unavailable`; vòng sau thử lại.
+   * Races a call against a time limit. The SDK has none of its own: a hanging daemon would hold the call for ever,
+   * and every processing pass queued behind it would stand still. Past the limit it reports `host_unavailable`; the next pass tries again.
    */
   private async withTimeout<T>(operation: string, call: Promise<T>, timeoutMs: number): Promise<T> {
     let timer: NodeJS.Timeout | undefined;
@@ -768,7 +759,7 @@ export class PaseoHost implements HostAdapter {
         reject(new TroperoError({ category: "host_unavailable", operation, message: `The Paseo daemon did not answer within ${Math.round(timeoutMs / 1000)} seconds.` }));
       }, timeoutMs);
     });
-    // Lời gọi thua cuộc vẫn chạy tiếp ở nền; nuốt lỗi của nó để không thành unhandled rejection.
+    // The losing call keeps running in the background; swallow its error so it does not become an unhandled rejection.
     call.catch(() => {});
     try {
       return await Promise.race([call, expired]);

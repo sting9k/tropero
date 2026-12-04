@@ -4,7 +4,7 @@ import type { Reply } from "./tropero.ts";
 
 const status = z.object({ trees: z.array(tree), inbox: z.array(inboxItem) });
 
-/** Thứ màn hình cây vẽ, từ câu trả lời của `GET /control/status`. Câu trả lời không đúng dạng là một lý do người đọc được. */
+/** What the tree screen draws, from the answer of `GET /control/status`. An answer in the wrong shape becomes a reason a person can read. */
 export function treeEvent(reply: Reply): TreeEvent {
   if (!reply.ok) return { ok: false, why: reply.why };
   const read = status.safeParse(reply.body);
@@ -17,18 +17,18 @@ export function treeEvent(reply: Reply): TreeEvent {
 
 type Push = (event: TreeEvent) => unknown;
 
-/** Đưa một bức tranh cho một người xem. App của họ đã đi mất thì lỗi dừng ở đây: nó không được chặn những người xem khác. */
+/** Gives one picture to one viewer. If their app is gone the error stops here: it must not block the other viewers. */
 function send(push: Push, event: TreeEvent): void {
   try {
     void Promise.resolve(push(event)).catch(() => {});
   } catch {
-    // Người xem này tự rời khi `signal` của nó tắt.
+    // This viewer leaves by itself when its `signal` fires.
   }
 }
 
 /**
- * Một vòng đọc cho mọi người đang xem: tropero được hỏi một lần mỗi nhịp dù có mấy app đang mở, và không được hỏi khi không ai xem.
- * Chỉ đẩy khi điều được vẽ đổi. Người mới vào nhận ngay bản đang có.
+ * One reading loop for everyone watching: tropero is asked once per tick however many apps are open, and not at all when nobody watches.
+ * It pushes only when what is drawn changed. A newcomer gets the current picture at once.
  */
 export function watcher(read: () => Promise<TreeEvent>, everyMs = 3_000) {
   const watching = new Set<Push>();
@@ -41,7 +41,7 @@ export function watcher(read: () => Promise<TreeEvent>, everyMs = 3_000) {
     reading = true;
     try {
       const event = await read();
-      // Người xem cuối đã rời trong lúc đọc: bản này sẽ cũ đi trước khi có ai nhìn, nên không giữ.
+      // The last viewer left during the read: this picture would be stale before anyone sees it, so it is not kept.
       if (watching.size === 0) return;
       const text = JSON.stringify(event);
       if (text !== shown?.text) {
@@ -49,7 +49,7 @@ export function watcher(read: () => Promise<TreeEvent>, everyMs = 3_000) {
         for (const push of watching) send(push, event);
       }
     } catch {
-      // Một lần đọc hỏng không dừng vòng: nhịp sau đọc lại.
+      // One failed read does not stop the loop: the next tick reads again.
     } finally {
       reading = false;
       if (watching.size > 0) timer = setTimeout(() => void tick(), everyMs);
@@ -57,7 +57,6 @@ export function watcher(read: () => Promise<TreeEvent>, everyMs = 3_000) {
   };
 
   return {
-    /** Thêm một người xem cho tới khi `signal` tắt. */
     watch(push: Push, signal: AbortSignal): void {
       if (signal.aborted) return;
       watching.add(push);
@@ -70,7 +69,7 @@ export function watcher(read: () => Promise<TreeEvent>, everyMs = 3_000) {
           if (watching.size > 0) return;
           if (timer !== null) clearTimeout(timer);
           timer = null;
-          // Không ai xem: bản đang có sẽ cũ đi, nên người kế tiếp chờ một lần đọc mới.
+          // Nobody watches: the current picture will go stale, so the next viewer waits for a fresh read.
           shown = null;
         },
         { once: true },

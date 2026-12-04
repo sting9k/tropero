@@ -1,12 +1,11 @@
 import { attachAnswer } from "../shared/contracts.ts";
 import type { Reply } from "./tropero.ts";
 
-/** Tên MCP server của tropero trong một phiên; trùng với tên tropero dùng cho phiên nó tự mở. */
+/** The name of tropero's MCP server in a session; the same name tropero uses for sessions it opens itself. */
 const SERVER = "tropero";
-/** Lần mở phiên của người chờ hook này: tropero không trả lời trong chừng này thì phiên mở như chưa có plugin. */
+/** The person's session open waits for this hook: if tropero does not answer within this time, the session opens as if there were no plugin. */
 export const ATTACH_TIMEOUT_MS = 2_500;
 
-/** Phần của một lần mở phiên mà hook đọc và được đổi. */
 export interface Opening {
   agentId: string;
   provider: string;
@@ -19,8 +18,9 @@ export interface Opening {
 }
 
 /**
- * Phiên mà hook không đụng tới, biết được mà không cần hỏi ai: phiên chỉ mở để đọc lịch sử, phiên phụ ẩn, phiên tropero tự mở
- * (đã mang MCP của tropero: gắn lần nữa là trùng tên, và Paseo từ chối lần mở), phiên con và phiên theo lịch của Paseo.
+ * Sessions the hook leaves alone, known without asking anyone: a session opened only to read history, a hidden helper session,
+ * a session tropero opened itself (it already carries tropero's MCP server: attaching again is a duplicate name, and Paseo refuses
+ * the open), child sessions and Paseo's scheduled sessions.
  */
 export function skips(opening: Opening): boolean {
   if (opening.purpose !== "interactive" || opening.background) return true;
@@ -29,8 +29,8 @@ export function skips(opening: Opening): boolean {
 }
 
 /**
- * Hook `agent.open.before` (D121): hỏi tropero có gắn tool cho phiên này không, và gắn đúng thứ tropero trả về. Mọi đường hỏng đều
- * trả về `undefined`, tức phiên mở như chưa có plugin: plugin không bao giờ là lý do một phiên không mở được.
+ * The `agent.open.before` hook (D121): asks tropero whether this session gets the tools, and attaches exactly what tropero returns.
+ * Every failing path returns `undefined`, so the session opens as if there were no plugin: the plugin is never the reason a session cannot open.
  */
 export async function attach<Request extends Opening>(request: Request, ask: (body: unknown) => Promise<Reply>): Promise<Request | undefined> {
   try {
@@ -46,7 +46,7 @@ export async function attach<Request extends Opening>(request: Request, ask: (bo
       appendSystemPrompt: [...(request.appendSystemPrompt ?? []), prompt],
     };
   } catch {
-    // Một lần mở mang dạng hook này không biết (một bản Paseo mới hơn): Paseo coi lỗi của hook là lỗi của lần mở phiên.
+    // An open in a shape this hook does not know (a newer Paseo): Paseo treats an error of the hook as an error of the session open.
     return undefined;
   }
 }

@@ -9,7 +9,6 @@ import { Card, Notice } from "./parts.tsx";
 
 type Theme = PluginScreenProps["theme"];
 
-/** Màu của một trạng thái: đỏ khi cần người xem, vàng khi đang chờ ai đó, xanh khi đang chạy. */
 function tint(theme: Theme, node: TreeNode): string {
   if (node.alerts.length > 0 || node.state === "failed" || node.state === "lost") return theme.colors.statusDanger;
   if (node.question !== null || node.state === "halted" || node.state === "waiting") return theme.colors.statusWarning;
@@ -59,7 +58,7 @@ function TreeCard({ theme, tree, onOpen }: { theme: Theme; tree: Tree; onOpen: (
   );
 }
 
-/** Màn hình cây (D120): mọi Lead, Manager, Chief và các agent của chúng, đúng như sổ cái của tropero nói. Bấm một phiên để mở nó. */
+/** The tree screen (D120): every Lead, Manager, Chief and their agents, exactly as tropero's ledger says. Press a session to open it. */
 export function TreeScreen({ theme, layout, navigation }: PluginScreenProps) {
   const [event, setEvent] = useState<TreeEvent | null>(null);
   const link = useSubscription(treeWatch, {}, setEvent);

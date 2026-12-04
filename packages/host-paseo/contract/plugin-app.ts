@@ -1,6 +1,6 @@
 /**
- * Phía app của Paseo với một plugin, cho các bộ kiểm trên daemon thật: đọc danh mục plugin, gọi RPC và nghe subscription như app
- * làm. Dùng client nội bộ của SDK, vì bề mặt công khai của `@getpaseo/client` chưa có lời gọi plugin; mã của tropero không dùng nó.
+ * The Paseo app's side of a plugin, for the suites on a real daemon: reads the plugin catalogue, calls RPCs and listens to
+ * subscriptions as the app does. It uses the SDK's internal client, because the public surface of `@getpaseo/client` has no plugin calls yet; tropero's own code does not use it.
  */
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 
@@ -8,17 +8,17 @@ export async function connectApp(url: string, pluginId: string) {
   const client = new DaemonClient({ url, clientId: `tropero-plugin-contract-${Math.random().toString(36).slice(2, 8)}`, clientType: "cli" });
   await client.connect();
   return {
-    /** Plugin như daemon phát cho app: kích thước nửa client đã biên dịch. `null`: daemon không phát plugin này. */
+    /** The plugin as the daemon serves it to the app: the size of the compiled client half. `null`: the daemon does not serve this plugin. */
     async listed(): Promise<{ clientBundleChars: number } | null> {
       const entry = (await client.getPluginCatalog()).find((candidate) => candidate.id === pluginId);
       return entry ? { clientBundleChars: entry.clientBundle.length } : null;
     },
-    /** Trạng thái của plugin trong daemon, ví dụ `running`. `null`: chưa cài. */
+    /** The plugin's state in the daemon, for example `running`. `null`: not installed. */
     async status(): Promise<string | null> {
       return (await client.listPlugins()).find((candidate) => candidate.id === pluginId)?.status ?? null;
     },
     rpc: <T>(method: string, input: unknown = {}) => client.invokePluginRpc(pluginId, method, input) as Promise<T>,
-    /** Một màn hình bắt đầu nghe; `stop()`: người rời màn hình. */
+    /** A screen starts listening; `stop()`: the person leaves the screen. */
     watch<T>(method: string) {
       const events: T[] = [];
       const subscription = client.observePluginRpc(pluginId, method, {});
