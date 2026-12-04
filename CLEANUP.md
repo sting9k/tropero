@@ -17,6 +17,8 @@ Working files that are not tracked live in `.archive/` (ignored): `tools/` (scri
   SQL comments in `packages/ledger/src/schema.ts`; the Vietnamese user message in `packages/orchestrator/test/tree.test.ts`.
 - Nothing is deleted: `PROGRESS.md`, `spikes/`, raw `research/` move to `.archive/`.
 - Subagents review and bring knowledge back; they do not write the documents or the comments.
+- Owner's instruction during the work: write short and plain. Anything long or hard to follow is rewritten, with a few examples.
+  `DECISIONS.md` keeps what was chosen, why, and what was rejected; the detailed rule lives in `SPEC.md`.
 
 ## Board
 
@@ -24,8 +26,8 @@ Working files that are not tracked live in `.archive/` (ignored): `tools/` (scri
 | --- | --- |
 | A0 survey, tools, this log | done |
 | A1 crosswalk of the old documents (`.archive/work/crosswalk.md`) | doing, filled while writing A2-A5 |
-| A2 `DECISIONS.md` (D1-D127, numbers kept) | waiting |
-| A3 `SPEC.md` | waiting |
+| A2 `DECISIONS.md` (D1-D127, numbers kept) | done; long first draft kept in `.archive/work/DECISIONS.long.md` |
+| A3 `SPEC.md` | doing |
 | A4 `docs/` | waiting |
 | A5 `README.md` short, `ROADMAP.md` one page | waiting |
 | A6 machine checks (D/B numbers, CLI commands, config keys, tools) | waiting |
@@ -38,7 +40,8 @@ Working files that are not tracked live in `.archive/` (ignored): `tools/` (scri
 
 ## Where I am
 
-Starting A2: reading section 1 of the old `ROADMAP.md` (a table of 127 rows) in order.
+A3: collecting facts from the code (CLI usage, config keys, tool table, limits), then writing `SPEC.md`.
+Old ROADMAP sections still to mine: 2, 3, 5-9 and the status blocks of G0-G12 (measurements).
 
 ## Measured at the start
 
