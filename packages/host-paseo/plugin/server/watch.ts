@@ -1,5 +1,6 @@
 import { tree, inboxItem, type TreeEvent } from "../shared/contracts.ts";
 import { z } from "zod";
+import { otherVersion } from "./relay.ts";
 import type { Reply } from "./tropero.ts";
 
 const status = z.object({ trees: z.array(tree), inbox: z.array(inboxItem) });
@@ -8,10 +9,7 @@ const status = z.object({ trees: z.array(tree), inbox: z.array(inboxItem) });
 export function treeEvent(reply: Reply): TreeEvent {
   if (!reply.ok) return { ok: false, why: reply.why };
   const read = status.safeParse(reply.body);
-  if (!read.success) {
-    const issue = read.error.issues[0];
-    return { ok: false, why: `This plugin and tropero are of different versions: tropero's answer has no usable "${issue?.path.join(".") ?? ""}". If "tropero serve" was left running through an upgrade, restart it; then run "paseo plugin reload tropero".` };
-  }
+  if (!read.success) return { ok: false, why: otherVersion(read.error.issues[0]?.path.join(".") ?? "") };
   return { ok: true, trees: read.data.trees, waiting: read.data.inbox.filter((item) => item.needsYou).length };
 }
 

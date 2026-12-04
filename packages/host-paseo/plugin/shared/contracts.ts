@@ -46,6 +46,8 @@ export const inboxItem = z.object({
 });
 
 const down = z.object({ ok: z.literal(false), why: z.string() });
+/** What a screen reads: tropero's answer under `data`, or the reason there is none. */
+const reading = <Data extends z.ZodType>(data: Data) => z.discriminatedUnion("ok", [z.object({ ok: z.literal(true), data }), down]);
 /** The outcome of what the user just did: `said` is the exact sentence the command line prints. */
 const outcome = z.object({ ok: z.boolean(), said: z.string() });
 
@@ -58,7 +60,7 @@ export const treeWatch = defineSubscription({
 export const inboxList = defineRpc({
   name: "inbox.list",
   input: z.object({}),
-  output: z.discriminatedUnion("ok", [z.object({ ok: z.literal(true), items: z.array(inboxItem) }), down]),
+  output: reading(z.object({ inbox: z.array(inboxItem) })),
 });
 
 export const inboxDecide = defineRpc({

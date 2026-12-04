@@ -116,9 +116,9 @@ export function InboxScreen({ theme, layout }: PluginScreenProps) {
   if (inbox.isError) return <Notice theme={theme}>{`The tropero plugin stopped answering: ${inbox.error.message}. Reload it with "paseo plugin reload tropero".`}</Notice>;
   if (inbox.data === undefined) return <Loading />;
   if (!inbox.data.ok) return <Notice theme={theme}>{inbox.data.why}</Notice>;
-  const mine = inbox.data.items.filter((item) => item.needsYou);
+  const mine = inbox.data.data.inbox.filter((item) => item.needsYou);
   const deciding = draft ? mine.find((item) => item.key === draft.key) : undefined;
-  const below = inbox.data.items.length - mine.length;
+  const below = inbox.data.data.inbox.length - mine.length;
   const more = below > 0 ? `${below} open question(s) or alert(s) are with the agents' owners, not yours yet: "tropero inbox --all" shows them.` : "";
   if (mine.length === 0) return <Notice theme={theme}>{more === "" ? "Nothing is waiting for you, and no question or alert is open." : `Nothing is waiting for you. ${more}`}</Notice>;
   return (

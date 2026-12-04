@@ -43,6 +43,7 @@ async function plugin(s: Sandbox) {
     dir,
     rpc: async <T>(name: string, input: unknown = {}): Promise<T> => {
       const { contract, handler } = entry(name);
+      called.add(name);
       return (contract.output as Schema).parse(await handler(contract.input.parse(input), {})) as T;
     },
     /** `stop()`: the person leaves the screen. */
@@ -62,7 +63,11 @@ async function plugin(s: Sandbox) {
   };
 }
 
-type Listed = { ok: true; items: Array<{ what: string; text: string; needsYou: boolean; next: string[]; act: unknown }> } | { ok: false; why: string };
+type Item = { key: string; what: string; text: string; needsYou: boolean; next: string[]; act: { kind: string } | null };
+/** Every call of the plugin this file made against a running tropero; the last case compares it with the plugin's table. */
+const called = new Set<string>();
+
+type Listed = { ok: true; data: { inbox: Item[] } } | { ok: false; why: string };
 type Trees = { ok: true; trees: Array<{ root: string; nodes: Array<{ handle: string; hostSessionId: string }> }>; waiting: number } | { ok: false; why: string };
 const notRunning = (home: string) => `No tropero daemon is running with its data in ${home}. Start it with "tropero serve"; if one runs with another data directory, give the Paseo daemon the same TROPERO_HOME.`;
 
@@ -134,7 +139,7 @@ describe("tropero's Paseo plugin, against a running tropero", () => {
       await manager.callTool({ name: "ask_user", arguments: { question: "Staging or production first?" } });
       const listed = await p.rpc<Listed>("inbox.list");
       assert.equal(listed.ok, true);
-      const items = (listed as Extract<Listed, { ok: true }>).items;
+      const items = (listed as Extract<Listed, { ok: true }>).data.inbox;
       const told = (await s.cli("inbox")).out;
       for (const item of items) assert.ok(told.includes(item.what), `the command line shows "${item.what}" too`);
       assert.deepEqual(
@@ -157,7 +162,7 @@ describe("tropero's Paseo plugin, against a running tropero", () => {
       assert.equal(existsSync(worktree), false);
       assert.deepEqual(await p.rpc("inbox.decide", { id: 1, approve: false, note: "Too late." }), { ok: false, said: 'Item 1 was already approved. Run "tropero inbox" to see what is still waiting.' });
 
-      const asking = (await p.rpc<{ items: Array<{ key: string; act: { kind: string } | null }> }>("inbox.list")).items.find((item) => item.act?.kind === "answer");
+      const asking = (await p.rpc<Extract<Listed, { ok: true }>>("inbox.list")).data.inbox.find((item) => item.act?.kind === "answer");
       assert.ok(asking, "the Manager's question is in the list");
       // The question the person is reading was closed elsewhere: this answer does not land on a question they have not read.
       assert.deepEqual(await p.rpc("inbox.answer", { agent: "manager-1", answer: "Staging first.", item: "ask:0" }), {
@@ -166,7 +171,7 @@ describe("tropero's Paseo plugin, against a running tropero", () => {
       });
       assert.deepEqual(await p.rpc("inbox.answer", { agent: "manager-1", answer: "Staging first.", item: asking.key }), { ok: true, said: "Answer sent to manager-1: it reads it at the start of its next turn. Its question is closed." });
       await until(async () => (await s.received("fake_1")).some((text) => text.includes("<user-answer>\nStaging first.\n</user-answer>")), "the answer reaches the Manager in the user's words");
-      assert.deepEqual(await p.rpc("inbox.list"), { ok: true, items: [] });
+      assert.deepEqual(await p.rpc("inbox.list"), { ok: true, data: { inbox: [] } });
 
       // The person leaves the tree screen and comes back: the picture is read again from tropero, not the old copy.
       first.stop();
@@ -257,5 +262,10 @@ describe("tropero's Paseo plugin, against a running tropero", () => {
     } finally {
       await s.cleanup();
     }
+  });
+
+  it("has run every call of the plugin's table against a running tropero in the cases above", async () => {
+    const { RELAYS } = (await import("../../host-paseo/plugin/server/relays.ts")) as { RELAYS: ReadonlyArray<{ name: string }> };
+    assert.deepEqual(RELAYS.map((relay) => relay.name).filter((name) => !called.has(name)), []);
   });
 });

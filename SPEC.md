@@ -435,7 +435,7 @@ The caps live in `orchestrator/test/surface.test.ts`. Raising one is a decision:
 | Memory check against `maxRssMb` | every 60 s | `cli/src/daemon.ts` |
 | The notify command | 30 s | `cli/src/daemon.ts` |
 | The plugin's hook waits for tropero | 2.5 s, then the session opens without tools (D121) | `host-paseo/plugin/server/attach.ts` |
-| An action from the plugin's inbox screen | 120 s; the call answers within the plugin's RPC limit and the action finishes in the background | `host-paseo/plugin/index.server.ts` |
+| An action from a screen of the plugin | 120 s; the call answers within the plugin's RPC limit and the action finishes in the background | `host-paseo/plugin/server/relay.ts` |
 
 The worker exits with 70 on a fatal error, passing its memory limit included, and 78 when it could not start. The supervisor starts it again after 70. When the first start fails it stops, and `tropero serve` exits with 1 (78 with `--no-supervise`).
 
@@ -551,7 +551,7 @@ Totals for version `1.0.0-rc.1` (ledger format 32):
 
 | Suite | Result |
 | --- | --- |
-| Fake host (`npm run check`) | 788 cases, green |
+| Fake host (`npm run check`) | 791 cases, green |
 | Real Paseo (`npm run test:paseo`) | 13 suites, 98 cases, green on Paseo 0.18.2 and on 0.19.1, with Claude Code 2.1.317 and Pi 1.7.0 |
 | Simulated long run | 44 days, 163 sessions, 88 tasks: every in-memory table back to zero or to the number of open sessions; ledger grows 40 kB a day in outline rows, and all text leaves after the retention time |
 | Real long run | 3 hours, 45 tasks, 0 reminders, 0 error lines; daemon memory 126 MB at minute 15 and 142 MB at the end; ledger 644 kB to 1 104 kB, about 10 kB a task |

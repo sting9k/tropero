@@ -317,7 +317,7 @@ The first turn can fail (no quota, login lost) before `create` has returned, so 
 
 **54. Plugins are off by default (`pluginsEnabled`), run as an unsandboxed forked child, are not restarted automatically, have a 30 s RPC timeout, and `plugin.*` needs `daemon.manage`.** *Measured and read.*
 
-- Code: `packages/host-paseo/plugin/index.server.ts` (`ACT_TIMEOUT_MS = 120 000` for decisions); `server/tropero.ts` `ask` (own timeout, never throws).
+- Code: `packages/host-paseo/plugin/server/relay.ts` (`ACT_TIMEOUT_MS = 120 000` for actions); `server/tropero.ts` `ask` (own timeout, never throws).
 - If it changes: long decisions could be cut at the RPC timeout. Note: the 120 s plugin timeout is longer than the 30 s RPC timeout read in source; no measurement in the sources reconciles the two.
 
 **55. A manual session becomes `lead-1` after 5 s (6 s on 0.19.1); Paseo compiles the plugin client half to 17 478 chars; a session with the tools carries about 1 000 tokens of rules plus about 2 300 of tool descriptions on every turn; 3 h soak RSS 126→142 MB.** *Measured.*

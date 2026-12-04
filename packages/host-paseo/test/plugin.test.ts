@@ -7,6 +7,7 @@ import path from "node:path";
 import { after, describe, it } from "node:test";
 import { PLUGIN_DIR } from "../src/plugin.ts";
 import { attach, type Opening } from "../plugin/server/attach.ts";
+import { RELAYS } from "../plugin/server/relays.ts";
 import { ask, type Reply } from "../plugin/server/tropero.ts";
 import { watcher } from "../plugin/server/watch.ts";
 import type { TreeEvent } from "../plugin/shared/contracts.ts";
@@ -205,7 +206,7 @@ describe("the plugin's watch on the trees", () => {
   });
 });
 
-describe("the plugin is thin (D120)", () => {
+describe("the plugin is thin (D120, D128)", () => {
   const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? files(path.join(dir, entry.name)) : /\.tsx?$/.test(entry.name) ? [path.join(dir, entry.name)] : []));
   const sources = files(PLUGIN_DIR).map((file) => ({ file: path.relative(PLUGIN_DIR, file), text: readFileSync(file, "utf8") }));
   const imports = (text: string) => [...text.matchAll(/^\s*(?:import|export)\b[^;"']*?\bfrom\s+["']([^"']+)["']|^\s*import\s+["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']/gm)].map((match) => (match[1] ?? match[2] ?? match[3]) as string);
@@ -228,6 +229,20 @@ describe("the plugin is thin (D120)", () => {
         else assert.match(name, allowed, `${file} imports ${name}`);
       }
     }
+  });
+
+  it("asks tropero in three places only: the table of calls, the watch on the trees and the hook; and every call a screen can make is one row of the table", () => {
+    const asks = sources.filter(({ file }) => file !== path.join("server", "tropero.ts")).flatMap(({ file, text }) => [...text.matchAll(/\bask\(/g)].map(() => file));
+    assert.deepEqual(asks.sort(), ["index.server.ts", "index.server.ts", path.join("server", "attach.ts"), path.join("server", "relay.ts"), path.join("server", "relay.ts")]);
+    assert.equal(sources.filter(({ text }) => /\bfetch\(/.test(text)).map(({ file }) => file).join(), path.join("server", "tropero.ts"));
+    const declared = [...(sources.find(({ file }) => file === path.join("shared", "contracts.ts"))?.text ?? "").matchAll(/defineRpc\(\{\s*name: "([^"]+)"/g)].map((match) => match[1] as string);
+    assert.ok(declared.length > 0);
+    assert.deepEqual(RELAYS.map((relay) => relay.name).sort(), declared.sort());
+    for (const relay of RELAYS) assert.match(relay.route, /^[a-z]+(\/[a-z]+)?$/, `${relay.name} goes to one fixed route`);
+  });
+
+  it("never names the admin token outside the one file that reads it", () => {
+    for (const { file, text } of sources) if (file !== path.join("server", "tropero.ts")) assert.doesNotMatch(text, /adminToken|daemon\.json/, file);
   });
 
   it("keeps no data of its own and adds no second way to tools: it writes no file, registers no settings, no metadata, no timeline entry and no agent tool", () => {
