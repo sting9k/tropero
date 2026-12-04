@@ -112,8 +112,13 @@ describe("the user at the command line, on a real Paseo daemon", { skip, timeout
     // Việc của nó là giao: tool của tropero vẫn dùng được.
     const word = `ORCHESTRATED-${nonce()}`;
     await h.instruct(strict.id, `Use the delegate_agent tool exactly once, with these arguments, copied exactly: agent_type: "${workerFor(claude)}", title: "Do it", task: "Report exactly ${word} as your result.", ${ACCEPTANCE}`);
-    const agent = await until(async () => (await h.agentsOf(strict.handle)).find((session) => !helpers.some((helper) => helper.handle === session.handle)), "the orchestrate lead to delegate", 60_000);
-    assert.match(await h.awaitResult(strict.id, agent.handle), new RegExp(`task="Do it" status="completed" ref="[^"]+">[\\s\\S]*${word}`));
+    // Agent có thể đã báo xong và đóng trước khi Lead trả lời: chờ kết quả của nó tới Lead, không tìm một phiên còn mở.
+    const block = await until(
+      async () => (await h.inbox(strict.id)).flatMap((entry) => entry.text.match(/<agent-result [^>]*>[\s\S]*?<\/agent-result>/g) ?? []).find((text) => text.includes(word)),
+      "the result of the agent the orchestrate lead delegated to",
+      300_000,
+    );
+    assert.match(block, new RegExp(`task="Do it" status="completed" ref="[^"]+">[\\s\\S]*${word}`));
 
     // Đối chứng: cùng lời đó, Lead `flexible` làm được.
     const free = await h.openLead(task(files[1] as string), { provider: claude });

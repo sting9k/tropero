@@ -518,9 +518,9 @@ tropero never reads, copies or stores a credential. It runs the unmodified `clau
 tropero runs agents with full permissions and puts no fence around them. If you want one for Claude Code agents, put it in the room's own `settings.json` (`~/.tropero/rooms/claude/settings.json`); it then applies to every Claude Code agent tropero starts. Two settings were measured on Claude Code 2.1.317 on macOS, with agents running unattended:
 
 - `{"permissions": {"blockWritesOutsideWorkingDirectories": true}}` stops the file tools from writing outside the working directory. Shell commands still can.
-- `{"sandbox": {"enabled": true, "allowUnsandboxedCommands": false}}` stops shell commands from writing outside the working directory (committing in a git worktree still works), and cuts their network access: `npm install` and `git fetch` fail, and listing a domain under `sandbox.network.allowedDomains` did not bring it back. The file tools still can write outside.
+- `{"sandbox": {"enabled": true, "allowUnsandboxedCommands": false}}` stops shell commands from writing outside the working directory and the sandbox's own temporary directory, `/tmp/claude-<your user id>` (committing in a git worktree still works), and cuts their network access: `npm install` and `git fetch` fail, and listing a domain under `sandbox.network.allowedDomains` did not bring it back. The file tools still can write outside.
 
-Both together keep an agent's writes inside its working directory. Neither can narrow an agent to its lane inside that directory, and Pi has no equivalent.
+Both together keep an agent's writes inside its working directory and that temporary directory; a project checked out under that temporary directory is therefore not fenced from its neighbours there. Neither can narrow an agent to its lane inside that directory, and Pi has no equivalent.
 
 `tropero serve --no-rooms` turns rooms off: agents then run with your own configuration. tropero then writes nothing into it, so Pi agents reach tropero's tools the slower way, by searching from a script.
 

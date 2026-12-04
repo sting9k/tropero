@@ -47,12 +47,13 @@ describe("what keeps an unattended Claude Code agent inside its working director
   let serial = 0;
 
   before(async () => {
-    // Một checkout nằm dưới thư mục tạm làm hàng rào shell trông như thủng: nói ra điều đó thay vì đo sai.
+    // Đo trên Claude Code 2.1.317: shell trong sandbox ghi được vào `/tmp/claude-<uid>` (TMPDIR của nó), không vào thư mục tạm nào khác.
+    // Một checkout nằm dưới đó làm hàng rào shell trông như thủng; chặn rộng hơn điều đã đo, vì chỗ đó có thể đổi theo bản.
     const temporary = ["/tmp", "/private/tmp", realpathSync(os.tmpdir())].find((dir) => realpathSync(repoRoot).startsWith(`${dir}${path.sep}`));
-    assert.equal(temporary, undefined, `run this suite from a checkout outside ${temporary}: Claude Code's shell sandbox lets the shell write under temporary directories, so nothing measured there is "outside"`);
+    assert.equal(temporary, undefined, `run this suite from a checkout outside ${temporary}: Claude Code's shell sandbox lets the shell write to a temporary directory of its own, so a checkout there may measure nothing`);
     host = new PaseoHost({ url: url as string, clientId: "tropero-contract-sandbox" });
     await host.connect();
-    // Không đặt dưới thư mục tạm: sandbox của Claude Code cho ghi vào thư mục tạm.
+    // Không đặt dưới thư mục tạm của hệ thống: sandbox của Claude Code cho shell ghi vào thư mục tạm riêng của nó.
     const base = path.join(repoRoot, ".tropero-test");
     mkdirSync(base, { recursive: true });
     root = mkdtempSync(path.join(base, "sandbox-"));
