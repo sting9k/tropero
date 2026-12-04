@@ -69,15 +69,17 @@ When you ask the Chief for work, it can open the session that does it, in a proj
 - a **Manager**, in a Git repository, for work that splits into pieces;
 - a **Lead**, for one piece of work, or in a folder that is not a Git repository.
 
-The new session is opened with your messages to the Chief, unchanged, followed by a few sentences in which the Chief says which part is for this session. Where the two disagree, yours count (D100). The new session answers to the Chief. You find it in the Paseo app in the workspace that carries its name, and what you say to it there counts over what the Chief wrote.
+The new session is opened with your messages to the Chief, unchanged, followed by a few sentences in which the Chief says which part is for this session. Where the two disagree, yours count (D100). The new session answers to the Chief. You find it in the Paseo app in the workspace that carries its name, and what you say to it there counts over what the Chief wrote. A Lead the Chief opened that needs your decision asks you there, in its own session, and tells the Chief it is waiting.
 
 Nothing is opened:
 
-- where a session already holds the place: a project has one Manager, and no second Lead is opened beside a Lead that works there without a Manager. The Chief is told the name of that session, and nothing is sent to it;
+- where a session already holds the place: a project has one Manager, and no second Lead is opened beside a Lead that works there without a Manager. The Chief gets an answer, not an error, that starts with `Already open:` and names that session; nothing is sent to it;
 - in a project you have not trusted, or in a worktree tropero made for one piece of work;
 - before you asked the Chief for anything;
 - at the daily token limit;
-- once `limits.maxOpenSeats` Leads, Managers and Chiefs are open. Your own `tropero lead`, `tropero manager` and `tropero chief` are not limited by this.
+- once `limits.maxOpenSeats` Leads, Managers and Chiefs are open, counting sessions still being opened; a second call for the same project meanwhile is refused as busy. Your own `tropero lead`, `tropero manager` and `tropero chief` are not limited by this.
+
+With `limits.intentMaxChars` at 0 the session opens with the Chief's part alone, and the answer says so. A session half opened when tropero dies is discarded at the next start, not taken over.
 
 A Lead the Chief opens runs on `lead.provider` in `lead.mode` when you set them, otherwise on the Chief's provider in `flexible` mode. A Manager runs on the Chief's provider.
 
@@ -100,16 +102,16 @@ What you get:
 
 | | A new repository | A fetched repository |
 | --- | --- | --- |
-| Content | One empty commit on `main`, under your Git identity | Fetched over `https` or `ssh` only, within 10 minutes; no hook is run, no submodule and no LFS file is fetched |
+| Content | One empty commit on `main`, not signed, under your Git identity, or under `tropero` when the machine has none | Fetched over `https` or `ssh` only, within 10 minutes; no hook is run, no submodule and no LFS file is fetched |
 | Trusted | Yes, unless it lies inside a project you have not trusted (D110) | No, even if you once trusted another repository at that path |
 | Next | Sessions can be opened in it | The Chief is told which files in it a session would load (`.claude/`, `.mcp.json`, `CLAUDE.md`, `AGENTS.md`, `.gitmodules`, a Git filter, `.tropero/`). No session opens there until you run `tropero trust` |
 
 Safety rules:
 
 - The repository is built in a folder beside its place and moved there in one step. The path holds the whole repository or is not touched.
-- The place must be free, or an empty folder, when you approve. If it was taken meanwhile, or the path now leads somewhere else than the item said, nothing is done and the Chief is told why.
-- An address is plain ASCII and carries no user name, token or password over `https`. Git's credential helper is the place for those.
-- Some places are refused: tropero's own folder; anything inside a `.git` or `.tropero` folder or inside the folder where Git keeps a repository; and, when a session asks, a folder whose name starts with a dot, or a path the item could not show exactly as it is (an invisible character, a space at an end, a space that is not a single plain one) (D97).
+- The folder that holds the place must exist: tropero creates no chain of folders on a model's word. The place must be free, or an empty folder, when you approve. If it was taken meanwhile, or the path now leads somewhere else than the item said, nothing is done and the Chief is told why.
+- An address is plain ASCII and carries no user name, token or password over `https`. Git's credential helper is the place for those. An address that your `insteadOf` rules turn into a form tropero does not fetch is refused.
+- Some places are refused: tropero's own folder; anything inside a `.git` or `.tropero` folder or inside the folder where Git keeps a repository; and, when a session asks, a folder whose name starts with a dot, or a path the item could not show exactly as it is (an invisible character, a space at an end, a space that is not a single plain one) (D101, D103).
 
 ## Closing a session
 
@@ -119,4 +121,4 @@ tropero close manager-1
 
 retires a Lead, a Manager or the Chief. Its session is stopped, the sessions it supervised are shown with whom they answer to now, and whatever had not reached it is listed. A Lead can be closed only when none of its agents is working.
 
-`tropero renew` gives any of them a fresh session instead; see [usage.md](usage.md#giving-a-lead-a-fresh-session).
+`tropero renew` gives any of them a fresh session instead; see [usage.md](usage.md#giving-a-seat-a-fresh-session).

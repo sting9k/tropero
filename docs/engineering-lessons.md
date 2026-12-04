@@ -35,7 +35,7 @@ Example: `tropero halt` relied on "a message queued after a cancelled turn does 
 
 **Real suites are not part of `npm run check`, so they drift.** When you change the shape of an answer of the daemon, search `packages/*/contract/` for it before you commit.
 
-**Keep real test trees out of temporary directories.** Claude Code's shell sandbox may write to its own temporary directory, so a tree placed there makes "the write was blocked" assertions fail.
+**Keep real test trees out of temporary directories.** The reason is in [testing.md](testing.md#the-real-paseo-suite).
 
 **Keep test processes apart.** One `clientId` per test process (two with the same id overwrite each other's routes). One real suite at a time per test daemon. Do not edit `orchestrator`, `ledger` or `cli` while a real suite runs: the daemon is started from source for each case.
 
@@ -63,7 +63,7 @@ Example: "an event came back to the person" relied on a random close landing ins
 **Wait for background work explicitly.** After a task moves to the background, await `settled()` before asserting on the ledger. For something in a transcript, also wait for the receipt: a message marked sent may not be in a turn yet.
 
 **Do not look for a just-delegated agent among open sessions.** It may have reported and closed already. Wait for its result instead.
-Still open: the contract suites of `packages/cli` look for the agent right after a delegation in 48 places. If one is red with "timed out waiting for … to delegate", read the ledger first.
+Still open: the contract suites of `packages/cli` still do this in many places. If one is red with "timed out waiting for … to delegate", read the ledger first.
 
 **Write down an unexplained flake with what was ruled out.** The next person starts from there, not from zero.
 
@@ -72,7 +72,7 @@ Still open: the contract suites of `packages/cli` look for the agent right after
 **The fake host must do what the real host does to other sessions.**
 Example: `tropero renew` once killed every running agent of a Lead. Paseo stops all sessions whose parent is a stopped session; the fake host did not. Now renewal detaches the agents first (D54), the fake host cascades like Paseo, and the host contract has a case for it.
 
-**Add each host behaviour you rely on to the host contract first, and run it on both hosts.** The contract is in `packages/host/README.md`.
+**Add each host behaviour you rely on to the host contract first, and run it on both hosts.** The contract is `packages/host/src/contract.ts`; `packages/host/README.md` explains how to run it.
 
 **Real runs show wording bugs the fake host cannot.**
 Example: an agent in the middle of a tree read the user's words, which were addressed to the Lead, as addressed to itself. It saw a contradiction with its own brief and stopped to ask. The brief now says who the user was talking to.
@@ -161,18 +161,18 @@ Example: the 44-day run showed that the text of approval items was the only thin
 
 **`git clone` and `git ls-remote` read your configuration differently.** `clone` applies your `includeIf "gitdir:…"` rules for the place the repository will live. So, to show the URL a clone will really use, tropero makes an empty repository next to the target before asking you.
 
-**A fast-forward of a checked-out branch is not compare-and-set.** If you move the branch in the same milliseconds, your change is overwritten. Accepted as B23.
+**A fast-forward of a checked-out branch is not compare-and-set.** If you move the branch back in the same milliseconds, your move can be lost. Accepted as B23.
 
 ## Scope
 
 **No mechanism for a problem that was not measured.**
-Example: no stop hook for reminding agents to report. Reminders measured across every real suite: 0.
+Example: no stop hook for reminding agents to report. Reminders measured in the real suites: 0 when this was decided, about 1 in 54 tasks later.
 
 **A rule written only in a document gets broken quietly.** Make it a test.
-Example: "split `orchestrator.ts` above 3 000 lines" was a sentence. The file reached 3 940 lines. See [ROADMAP.md](../ROADMAP.md).
+Example: "split `orchestrator.ts` above 3 000 lines" was a sentence. The file grew far past it. See [ROADMAP.md](../ROADMAP.md).
 
 **Before a release, prefer a known small defect to a new untested path.**
-Example: B44 leaves an empty directory after a crash at one exact moment. Cleaning it would mean deleting by name pattern in your directory.
+Example: B44: a hard kill while tropero asks the server about a repository can leave a folder with an empty repository beside the target. Cleaning it would mean deleting by name pattern in your directory.
 
 **An accepted defect is written down with the condition for looking again.** They are in [SPEC.md](../SPEC.md), section 8.
 

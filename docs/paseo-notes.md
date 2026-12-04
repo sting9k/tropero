@@ -25,12 +25,17 @@ Not tested: Paseo versions between 0.18.2 and 0.19.1; the SDK 0.19.x; routes thr
 1. Install it apart and run the real suite against it, as [testing.md](testing.md#testing-a-newer-paseo) describes.
 2. For every red case, find the entry below that names the fact it rests on.
 3. Change only `packages/host-paseo`. If a fix is needed elsewhere, the boundary of `HostAdapter` leaked.
+4. If you raise the floor (D3), add an entry below for each Paseo feature tropero starts to use.
+
+Paseo promises compatibility between its app and its daemon. tropero talks to the daemon through the SDK `@getpaseo/client`, and that promise may not cover an outside SDK, so test the SDK too.
 
 File names below are short: `paseo-host.ts` is `packages/host-paseo/src/paseo-host.ts`, `adapter.ts` is `packages/host/src/adapter.ts`, `rooms.ts` is `packages/rooms/src/rooms.ts`.
 
 ## Sessions and turns
 
 **1. Create returns fast and the session is already running.** `agents.create` returns in 0.2–1 s with status `running` when a prompt is given. *Measured.*
+
+The first turn can fail (no quota, login lost) before `create` has returned, so the failure event arrives before tropero has a session row for it. `packages/runtime/src/sessions.ts` keeps such failures until the row is written.
 
 - Code: `paseo-host.ts` `createSession` (create timeout 180 000 ms; status mapped by `toSession`).
 - If it changes: the create timeout and first-status handling would need review.
@@ -40,7 +45,7 @@ File names below are short: `paseo-host.ts` is `packages/host-paseo/src/paseo-ho
 - Code: `adapter.ts` `HostSessionStatus`; `paseo-host.ts` `toSession`.
 - If it changes: status mapping in `toSession` would mislabel sessions.
 
-**3. A root session (no parent) always gets a new workspace, even with the same cwd.** Two root sessions in one directory give two workspaces. *Measured.*
+**3. A root session (no parent) always gets a new workspace, even with the same cwd.** Two root sessions in one directory give two workspaces. When a root session is stopped, its workspace stays, with status `done`; Paseo does not archive it. *Measured.*
 
 - Code: `paseo-host.ts` `createSession` (optional `workspaceId` path, D99); `adapter.ts` `SessionSpec.workspaceId`.
 - If it changes: the explicit-workspace path may become unnecessary, or sessions may merge unexpectedly.
@@ -87,10 +92,13 @@ File names below are short: `paseo-host.ts` is `packages/host-paseo/src/paseo-ho
 
 **12. A stopped (archived) session comes back when it receives a message**: `send()` gives no error, `archivedAt` is cleared after the turn, history is kept, old items have `turnId` null, the new turn has a `turnId`. Both providers. *Measured.*
 
-- Code: `packages/host/src/contract.ts` case "a terminated session comes back when it receives a message, with its history intact" ; `paseo-host.ts` `deliver`.
-- If it changes: messages to stopped sessions would fail or be lost; resume-by-message would need a new call. Untested: long-archived sessions and sessions archived mid-turn.
+- Code: `packages/host/src/contract.ts` case "a terminated session comes back when it receives a message, with its history intact"; `paseo-host.ts` `deliver`.
+- A session stopped in the middle of a turn also comes back and remembers that turn (`packages/cli/contract/tree.contract.ts`).
+- Paseo also takes a message for a stopped session whose directory was removed, and opens a turn there without an error. tropero refuses this itself: `orchestrator.ts` does not continue an agent whose worktree tropero has removed.
+- If it changes: messages to stopped sessions would fail or be lost; resume-by-message would need a new call.
+- Untested: sessions archived long ago, and sessions that Paseo closed by itself after an idle hour.
 
-**13. A session started by an agent with `paseo run` is seen by tropero's reconcile** (68/292/93 s in three runs) when listing with background sessions. *Measured.*
+**13. A session started by an agent with `paseo run` is seen by tropero's reconcile** (49 to 292 s over four runs) when listing with background sessions. *Measured.*
 
 - Code: `paseo-host.ts` `listSessions` (`includeBackground: true`, `includeArchived: false`, 200 per page, up to 50 pages).
 - If it changes: agent-made sessions would go unnoticed or listing would truncate.
@@ -129,12 +137,12 @@ File names below are short: `paseo-host.ts` is `packages/host-paseo/src/paseo-ho
 
 **20. Paseo's queue is lost on restart.** Claude: the queued message is gone. Pi: it is written to the timeline but never processed (empty `turnId`). The directory `agent-queues/` did not exist on disk. **Documentation disagrees:** Paseo's documentation says the queue is kept in `$PASEO_HOME/agent-queues/`, survives a restart, and holds at most 100 messages per reader. The 100 limit was not tested. *Measured.*
 
-- Code: `packages/runtime/src/outbox.ts` (tropero keeps its own outbox and resends, D11).
+- Code: `packages/runtime/src/outbox.ts` (tropero keeps its own outbox and resends, D6).
 - If it changes: if Paseo starts persisting the queue, resends could double-deliver unless ids still dedupe.
 
 **21. A message queued behind a canceled turn does not open a new turn; it stays and is read with the next message, before it.** Both providers (0.18.2 and 0.19.1). *Measured.*
 
-- Code: `packages/orchestrator/src/halts.ts` (halt cancels turns,); contract case in `packages/host/src/contract.ts`.
+- Code: `packages/orchestrator/src/halts.ts` (halt cancels turns); contract case in `packages/host/src/contract.ts`.
 - If it changes: halted seats could start a turn from a queued message.
 
 ## Transcripts and receipts
@@ -149,7 +157,7 @@ File names below are short: `paseo-host.ts` is `packages/host-paseo/src/paseo-ho
 - Code: outbox receipt checks (`packages/runtime/src/outbox.ts`).
 - If it changes: receipts would be declared missing too early.
 
-**24. tropero marks its messages in the transcript with `<tropero-message id="…"/>`.** Paseo stores the text verbatim. / *Measured and read.*
+**24. tropero marks its messages in the transcript with `<tropero-message id="…"/>`.** Paseo stores the text verbatim. *Measured and read.*
 
 - Code: `packages/runtime/src/outbox.ts` `wrapMessage`; `packages/orchestrator/src/intent.ts` (`TROPERO_MARK`).
 - If it changes: if Paseo rewrote message text, receipts would fail.
@@ -201,7 +209,7 @@ File names below are short: `paseo-host.ts` is `packages/host-paseo/src/paseo-ho
 - Code: `adapter.ts` `terminate` comment ("Paseo 0.18.2 leaves it alive"); tropero stops children itself (`stopTree`).
 - If it changes: children might be stopped twice (harmless) or tropero could rely on Paseo.
 
-**34. The parent link is only a label (`paseo.parent-agent-id`); labels cannot be changed through the public SDK; the parent is not notified when a child finishes.** + *Measured and read.*
+**34. The parent link is only a label (`paseo.parent-agent-id`); labels cannot be changed through the public SDK; the parent is not notified when a child finishes.** *Measured and read.*
 
 - Code: `paseo-host.ts` `toSession` (parentId from label), `detach`; plugin `server/attach.ts` `skips`.
 - If it changes: parent detection and plugin skip rules would break.
@@ -287,7 +295,7 @@ File names below are short: `paseo-host.ts` is `packages/host-paseo/src/paseo-ho
 
 ## Plugins
 
-**50. Plugin API surface: `addScreen`, `addSidebarHeaderItem`, `defineRpc`, `defineSubscription`, `addHook("agent.open.before")` — the same in 0.18.2 and 0.19.1. Paseo makes no stability promise for the plugin API.** + *Measured and read.*
+**50. Plugin API surface: `addScreen`, `addSidebarHeaderItem`, `defineRpc`, `defineSubscription`, `addHook("agent.open.before")` — the same in 0.18.2 and 0.19.1. Paseo makes no stability promise for the plugin API.** *Measured and read.*
 
 - Code: `packages/host-paseo/plugin/index.server.ts` (`server.handle`, `server.addHook("agent.open.before")`); client files under `packages/host-paseo/plugin/`.
 - If it changes: the plugin would fail to load.
@@ -312,14 +320,14 @@ File names below are short: `paseo-host.ts` is `packages/host-paseo/src/paseo-ho
 - Code: `packages/host-paseo/plugin/index.server.ts` (`ACT_TIMEOUT_MS = 120 000` for decisions); `server/tropero.ts` `ask` (own timeout, never throws).
 - If it changes: long decisions could be cut at the RPC timeout. Note: the 120 s plugin timeout is longer than the 30 s RPC timeout read in source; no measurement in the sources reconciles the two.
 
-**55. A manual session becomes `lead-1` after 5 s (6 s on 0.19.1); Paseo compiles the plugin client half to 17 478 chars; attaching costs ~1000 tokens once plus ~2300 per turn; 3 h soak RSS 126→142 MB.** *Measured.*
+**55. A manual session becomes `lead-1` after 5 s (6 s on 0.19.1); Paseo compiles the plugin client half to 17 478 chars; a session with the tools carries about 1 000 tokens of rules plus about 2 300 of tool descriptions on every turn; 3 h soak RSS 126→142 MB.** *Measured.*
 
 - Code: `packages/host-paseo/plugin/server/attach.ts`.
 - If it changes: cost figures in docs would be stale.
 
 ## Models, usage and context
 
-**56. `lastUsage` covers only the latest turn and is not persisted; `usage_updated` replaces it, `turn_completed` merges into it.** + *Measured and read.*
+**56. `lastUsage` covers only the latest turn and is not persisted; `usage_updated` replaces it, `turn_completed` merges into it.** *Measured and read.*
 
 - Code: `paseo-host.ts` `toSession` (usage keys `inputTokens`, `cachedInputTokens`, `outputTokens`, `totalCostUsd`, `contextWindowUsedTokens`, `contextWindowMaxTokens`); `adapter.ts` `TurnUsage`, `HostSession.usage`.
 - If it changes: usage figures could be double-counted or missing.
@@ -331,7 +339,14 @@ File names below are short: `paseo-host.ts` is `packages/host-paseo/src/paseo-ho
 
 **58. Claude reports context size (~8000 tokens for a small task); Pi does not report it per turn.** *Measured.*
 
-- Code: `packages/orchestrator/src/orchestrator.ts` (`contextWindowUsedTokens`); `packages/orchestrator/src/root-health.ts` `adviseRenew` (threshold `retireContextTokens`, D50).
+A one-turn task counts far more tokens on Pi than on Claude (input plus output, cache reads not counted). Keep this in mind when you set `limits.taskMaxTokens` and `limits.treeMaxTokens`:
+
+| Provider | Tasks | Most tokens | Average |
+| --- | --- | --- | --- |
+| Claude Haiku | 29 | 2 257 | 675 |
+| Pi | 25 | 30 839 | 13 487 |
+
+- Code: `packages/orchestrator/src/orchestrator.ts` (`contextWindowUsedTokens`); `packages/orchestrator/src/root-health.ts` `adviseRenew` (threshold `retireContextTokens`, D32).
 - If it changes: renew advice would start or stop working for Pi.
 
 **59. There is no pre-compaction hook; compaction must be inferred from context size.** Two compactions were seen in one real run, and the assignment was sent again each time. Pi keeps 16 384 tokens in reserve for a compaction. *Measured and read.*
@@ -366,7 +381,7 @@ File names below are short: `paseo-host.ts` is `packages/host-paseo/src/paseo-ho
 - Code: `paseo-host.ts` `CLAUDE_TOOLS`, `CLAUDE_ALWAYS = ["ToolSearch"]`, `claudeToolOptions`; `packages/orchestrator/src/orchestrator.ts` (refuses orchestrate mode when `restrictCapabilities` is false).
 - If it changes: restricted seats could gain tools or lose MCP.
 
-**65. The native subagent tool (`Agent`, formerly `Task`) and other human-in-the-loop or self-scheduling tools are banned in unattended sessions.** + *Measured and read.*
+**65. The native subagent tool (`Agent`, formerly `Task`) and other human-in-the-loop or self-scheduling tools are banned in unattended sessions.** *Measured and read.*
 
 - Code: `paseo-host.ts` `CLAUDE_UNATTENDED_DENY`.
 - If it changes: renamed tools would slip through the deny list.
@@ -376,7 +391,7 @@ File names below are short: `paseo-host.ts` is `packages/host-paseo/src/paseo-ho
 - Code: `paseo-host.ts` `CLAUDE_ALWAYS` and capability groups.
 - If it changes: group mapping may need new tools.
 
-**67. Paseo only appends to the system prompt (preset `claude_code` append); `systemPromptMode: replace` is unsupported.** + *Measured and read.*
+**67. Paseo only appends to the system prompt (preset `claude_code` append); `systemPromptMode: replace` is unsupported.** *Measured and read.*
 
 - Code: `paseo-host.ts` `CAPABILITIES.claude.replaceSystemPrompt = false`.
 - If it changes: replace mode could be enabled.
@@ -411,12 +426,12 @@ File names below are short: `paseo-host.ts` is `packages/host-paseo/src/paseo-ho
 - Code: `rooms.ts` `Room.env` (paths and flags only); `adapter.ts` `SessionSpec.env` comment (only exception: the session's own MCP token, D109).
 - If it changes: no break; the restriction stays prudent.
 
-**74. Sandbox (Claude Code 2.1.317): the shell's writable temp is `/tmp/claude-<uid>` (its TMPDIR); it cannot write `/tmp`, `/private/tmp`, `/var/tmp`, the user temp dir or home. Four sandbox configs measured ; none enabled by default. Sandbox covers Bash only. `blockWritesOutsideWorkingDirectories` needs ≥ 2.1.314; `denyInsteadOfPrompting` needs ≥ 2.1.319 (not on 2.1.317).** *Measured and read.*
+**74. Sandbox (Claude Code 2.1.317): the shell's writable temp is `/tmp/claude-<uid>` (its TMPDIR); it cannot write `/tmp`, `/private/tmp`, `/var/tmp`, the user temp dir or home. Four sandbox configs measured; none enabled by default. Sandbox covers Bash only. `blockWritesOutsideWorkingDirectories` needs ≥ 2.1.314; `denyInsteadOfPrompting` needs ≥ 2.1.319 (not on 2.1.317).** *Measured and read.*
 
 - Code: nothing at run time; `packages/cli/contract/sandbox.contract.ts` keeps the measurement, and tests that write temporary files in a sandboxed agent use that directory.
 - If it changes: sandboxed tests writing temp files would fail.
 
-**75. `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` is set in the room env.** Source of the fact: not found in the research documents read; from code only. *Read.*
+**75. `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` is set in the room env.** Source: the room code only (`rooms.ts`). *Read.*
 
 - Code: `rooms.ts` `claude`.
 - If it changes: agents may write memory into the room.
@@ -428,7 +443,7 @@ File names below are short: `paseo-host.ts` is `packages/host-paseo/src/paseo-ho
 - Code: `paseo-host.ts` `CAPABILITIES.pi` (`preapproveMcpTools: false`, `permissionRequests: false`), `createSession` (rejects preapproved tools for Pi), `UNATTENDED_MODE.pi = null`; `adapter.ts` `preapprovedTools` comment.
 - If it changes: Pi creation would fail or gain prompts.
 
-**77. Pi declares exactly 4 native tools (read, bash, edit, write) even with extensions, and has no per-agent option to restrict them through Paseo** (Pi itself has `--tools` flags,). (Pi 1.7.0) *Measured and read.*
+**77. Pi declares exactly 4 native tools (read, bash, edit, write) even with extensions, and has no per-agent option to restrict them through Paseo** (Pi itself has `--tools` flags). (Pi 1.7.0) *Measured and read.*
 
 - Code: `paseo-host.ts` `CAPABILITIES.pi.restrictCapabilities = false`, `createSession` (rejects `capabilities` for Pi); `packages/orchestrator/src/orchestrator.ts` (orchestrate/supervisor seats refused on Pi).
 - If it changes: Pi could host restricted seats.
@@ -440,7 +455,7 @@ File names below are short: `paseo-host.ts` is `packages/host-paseo/src/paseo-ho
 
 **79. Pi asks for the MCP tool list ~50 ms after process start, before tropero writes the session row; Pi connects to MCP servers only at startup (an agent created just before tropero died loses its tools until restart).** *Measured.*
 
-- Code: tropero keys the served tool list by token (D109, D66), in the MCP server code; `orchestrator.ts`.
+- Code: tropero keys the served tool list by token (D66), in the MCP server code; `orchestrator.ts`.
 - If it changes: the token-keyed record could be simplified.
 
 **80. Neither Claude Code nor Pi re-fetches the tool list between turns.** *Measured.*
@@ -460,12 +475,12 @@ File names below are short: `paseo-host.ts` is `packages/host-paseo/src/paseo-ho
 
 ## Git specifics
 
-**83. `merge-tree --write-tree` exists from Git 2.38; exit code 1 does not only mean conflict.** + *Measured and read.*
+**83. `merge-tree --write-tree` exists from Git 2.38; exit code 1 does not only mean conflict.** *Measured and read.*
 
 - Code: `packages/git/src/run.ts` `MIN_GIT = [2, 38]`; `packages/git/src/integrate.ts` (`merge-tree --write-tree --name-only -z`, `allow: [1]`).
 - If it changes: candidate commits for submissions could not be built.
 
-**84. An agent can write the shared repo config (`core.hooksPath`, `core.fsmonitor`), which would run code inside tropero's Git calls; tropero disables both on every call.**. *Read.*
+**84. An agent can write the shared repo config (`core.hooksPath`, `core.fsmonitor`), which would run code inside tropero's Git calls; tropero disables both on every call.** *Read.*
 
 - Code: `packages/git/src/run.ts` `HARDENED = ["-c","core.hooksPath=/dev/null","-c","core.fsmonitor=false"]`; `packages/git/src/prepare.ts` (hooks, fsmonitor, bundle URI, submodules off on clone).
 - If it changes: if Git renamed these keys, hardening would silently lapse.

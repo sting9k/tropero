@@ -2,14 +2,14 @@
 
 The tools tropero gives to sessions, grouped by who uses them. A session calls them over MCP; the full text and the fields of each tool are what the session sees in its tool list.
 
-Which role has which tool, and under what condition, is one table: [tool-table.md](../packages/orchestrator/tool-table.md). That table is printed from the code. A tool a session does not have is not in its list, and a call by name is refused (D36, D106).
+Which role has which tool, and under what condition, is one table: [tool-table.md](../packages/orchestrator/tool-table.md). That table is printed from the code. A tool a session does not have is not in its list, and a call by name is refused (D106).
 
 ## Rules that hold for all tools
 
-- **Nothing blocks.** A tool that starts work returns at once. The outcome arrives later as a message that starts a new turn. A session never polls (D11, D16).
+- **Nothing blocks.** A tool that starts work returns at once. The outcome arrives later as a message that starts a new turn. A session never polls.
 - **Refs, not copies.** A result is named by a ref such as `result:scout-1#4`. The user's messages are named `intent:3`. To pass a result on, give its ref; tropero attaches the text (D21).
 - **A refusal says what to do next.** Every error carries a category, a sentence, and a next step the caller can take.
-- **The user can call most of them.** `tropero call <tool>` runs a tool on behalf of a Lead, a Manager or the Chief, with the same checks. The table says which tools allow it.
+- **The user can call most of them.** `tropero call <session> <tool> [json]` runs a tool on behalf of a Lead, a Manager or the Chief, with the same checks. The table says which tools allow it.
 
 ## Example
 
@@ -31,15 +31,15 @@ The call returns `scout-1` at once. Later the Lead receives a message with the s
 
 | Tool | What it does |
 | --- | --- |
-| `report_result` | Delivers the final report and ends the task: a status (`completed`, `partial`, `not_done`), one answer with evidence for every acceptance criterion, the gaps, the report. It is the only thing that reaches the owner. |
+| `report_result` | Delivers the final report and ends the task: a status (`completed`, `partial`, `not_done`), one answer with evidence for every acceptance criterion, the gaps, the report. It is the only way to end the task. |
 | `await_owner` | Asks the owner one question. The agent ends its turn; the answer arrives as a new message. |
 | `notify_owner` | Sends the owner a one-way note while the agent keeps working. |
-| `attach_handoff` | Chooses which results travel with the report, by ref. |
+| `attach_handoff` | Chooses which results travel with the report, by ref. Each call replaces the previous choice. |
 | `read_evidence` | Reads the full text behind a ref, in pages of lines. Every role has it. |
 
 ## For an owner of agents
 
-A Lead always has these. An agent has them when its definition lets it start agents and it is not at the deepest level.
+A Lead always has these, in either mode. An agent has them when its definition lets it start agents and it is not at the deepest level, and also while it still owns agents, so that it can answer, read and stop them.
 
 | Tool | What it does |
 | --- | --- |
@@ -62,7 +62,7 @@ A Manager and the Chief have these for the sessions directly under them.
 | `list_staff` | Lists the supervised sessions, one line each. |
 | `inspect_staff` | Shows tropero's records of one session: the user's words, its agents and tasks, its results, tokens, what is waiting. |
 | `read_staff_transcript` | Reads a supervised session's latest steps. |
-| `message_staff` | Sends a message to a supervised session. It is information, not an order (D58). |
+| `message_staff` | Sends a message to a supervised session. It is information, not an order (D59). |
 | `ask_user` | Puts a question in the user's inbox; the answer comes back in the user's words. |
 
 A supervised session answers, or raises something, with `message_supervisor`.

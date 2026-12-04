@@ -5,8 +5,8 @@ tropero comes with one plugin for Paseo. It changes nothing about how sessions a
 ## What it does
 
 - **The trees.** A screen named "tropero" with the trees of `tropero status`: who works for whom, the state and tokens of each session, whether it has asked a question. Press a session to open it in the app.
-- **Waiting for you.** A screen with the items of `tropero inbox`. You approve, deny and answer there, and the screen shows the sentence the command line would print. An approval that deletes something asks you to type the same text `tropero approve` asks for. For every other item the screen shows the command to run (D123).
-- **tropero's tools in a session you open yourself.** A Claude session you start in the app gets tropero's tools and the rules of a Lead. The first time it calls one of the tools, it becomes a Lead: it gets a name, such as `lead-3`, and from then on it is in `tropero status` and behaves like a Lead opened with `tropero lead` (D122).
+- **Waiting for you.** A screen with the items of `tropero inbox`. You approve, deny and answer there, and the screen shows the sentence the command line would print. An answer goes to the item you were reading, and is refused if that item was closed meanwhile. An approval that deletes something asks you to type the same text `tropero approve` asks for. For every other item the screen shows the command to run (D123).
+- **tropero's tools in a session you open yourself.** A Claude session you start in the app gets tropero's tools and the rules of a Lead. The first time it calls one of the tools, it becomes a Lead: it gets a name, such as `lead-3`, and from then on it is in `tropero status` and behaves like a Lead opened with `tropero lead` (D122). It is a `flexible` Lead: `orchestrate` is not available, because the plugin cannot limit a session's built-in tools. Tokens it used before it became a Lead are not charged to it.
 
 ## Installing
 
@@ -16,7 +16,7 @@ Paseo keeps plugins off until its own `config.json` (in `$PASEO_HOME`, by defaul
 paseo plugin install "$(tropero plugin path)"
 ```
 
-Paseo runs the server half of a plugin without a sandbox, and says so when you install one. The plugin is a folder of the tropero you installed, and the two are of one version. After an upgrade of tropero, see [operations.md](operations.md#upgrading).
+Paseo runs the server half of a plugin without a sandbox, and says so when you install one. The plugin is a folder of the tropero you installed, and the two are of one version. When they differ, the plugin says so, and relays and attaches nothing until `tropero serve` is restarted and the plugin reloaded. After an upgrade of tropero, see [operations.md](operations.md#upgrading).
 
 The plugin finds tropero through its data directory: `TROPERO_HOME` in the environment of the Paseo daemon, or `~/.tropero`. While tropero is not running, both screens say so and every session opens as if the plugin were not there. The plugin keeps no data of its own.
 

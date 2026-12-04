@@ -11,6 +11,8 @@ Agents started by tropero do not run with your own agent configuration. Each kin
 
 Your `CLAUDE.md`, rules, hooks, skills, plugins, extensions, MCP servers and memory stay out of the room. Anything you put in a room applies to every tropero agent of that kind: for example `~/.tropero/rooms/claude/CLAUDE.md` or `~/.tropero/rooms/pi/AGENTS.md`.
 
+A room separates configuration, not the machine. An agent can still read every file your user can read, `~/.claude` included. And the project's own `CLAUDE.md` and `.claude/` are still loaded: they are the project's configuration, not yours.
+
 ## What tropero puts in a room
 
 tropero keeps its own playbooks in each room, as skills named `tropero-...` under the room's `skills` directory: short guides a Lead loads when it needs one, for example before splitting work between agents that edit at the same time. The daemon writes them again at every start, so change a copy under another name if you want your own version. Your other skills in the room are left alone.

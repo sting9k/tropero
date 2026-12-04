@@ -44,16 +44,16 @@ Thirteen suites in `packages/*/contract/*.contract.ts`. They create real agents,
    npm install
    ```
 
-2. Start a daemon in a home of its own, so the suite never touches your own Paseo. The address is `daemon.listen` in that home's `config.json`:
+2. Start a daemon in a home of its own, so the suite never touches your own Paseo. Give it no password: the suites connect without one. The address is `daemon.listen` in that home's `config.json`:
 
    ```bash
-   node_modules/.bin/paseo daemon start --home "$PWD/.g0/home"
+   node_modules/.bin/paseo daemon start --home "$PWD/.paseo-test/home"
    ```
 
 3. Run:
 
    ```bash
-   TROPERO_PASEO_URL=ws://127.0.0.1:6790/ws TROPERO_PASEO_PROVIDERS=claude/claude-haiku-5-5,pi/zai/glm-5.3-flash TROPERO_PASEO_HOME="$PWD/.g0/home" npm run test:paseo
+   TROPERO_PASEO_URL=ws://127.0.0.1:6790/ws TROPERO_PASEO_PROVIDERS=claude/claude-haiku-5-5,pi/zai/glm-5.3-flash TROPERO_PASEO_HOME="$PWD/.paseo-test/home" npm run test:paseo
    ```
 
 Without `TROPERO_PASEO_URL` and `TROPERO_PASEO_PROVIDERS` every case is skipped, so the command is safe to run by accident.
@@ -63,28 +63,35 @@ Without `TROPERO_PASEO_URL` and `TROPERO_PASEO_PROVIDERS` every case is skipped,
 | `TROPERO_PASEO_URL` | Address of the daemon under test. |
 | `TROPERO_PASEO_PROVIDERS` | `provider/model` values, separated by commas. The first one plays the Lead. |
 | `TROPERO_PASEO_HOME` | Home of that daemon. With it, the cases that stop and start the daemon run; without it they are skipped. |
-| `TROPERO_PASEO_PASSWORD` | Password of the daemon, when it has one. |
 | `TROPERO_PASEO_PEER_URL`, `TROPERO_PASEO_PEER_HOME` | A second daemon that the first is connected with (`paseo host add`). Needed by the `remote` suite. |
 | `TROPERO_PASEO_PLUGIN_URL`, `TROPERO_PASEO_PLUGIN_TROPERO_HOME` | A third daemon whose `config.json` has `"pluginsEnabled": true`, started with `TROPERO_HOME` set to an empty folder; the second variable is that folder, which the suite empties. Needed by the `plugin` suite. |
 | `TROPERO_PASEO_BIN` | The `paseo` program the restart cases use. Default: the one in `node_modules`. |
 | `TROPERO_PASEO_CLI` | The tropero program under test. Default: the source. Set it to `packages/cli/src/main.js` of an installed build to test that build. |
 | `TROPERO_ASK_WAIT_MS` | How long an agent is left waiting for an answer in the control cases. Default 45 seconds. |
 
-Keep the checkout outside a temporary directory. Claude Code's shell sandbox may always write to its own temporary directory (`/tmp/claude-<uid>`), so a test tree placed there cannot show that a write was blocked. The `sandbox` suite refuses to run from such a place.
+Keep the checkout outside a temporary directory. Claude Code's shell sandbox may always write to its own temporary directory (`/tmp/claude-<uid>`), so a test tree placed there cannot show that a write was blocked ([paseo-notes.md](paseo-notes.md) entry 74). The `sandbox` suite refuses to run from such a place.
 
 ## Testing a newer Paseo
 
 The floor is fixed (D3). To check a newer daemon, install it apart and point the suite at it:
 
 ```bash
-npm install --prefix .g0/paseo-latest @getpaseo/cli@latest
+npm install --prefix .paseo-test/paseo-latest @getpaseo/cli@latest
 ```
 
-Start a daemon from that install in a new home, then run the suite with `TROPERO_PASEO_BIN` set to `.g0/paseo-latest/node_modules/.bin/paseo`. What was measured on each version is in [paseo-notes.md](paseo-notes.md).
+Start a daemon from that install in a new home, then run the suite with `TROPERO_PASEO_BIN` set to `.paseo-test/paseo-latest/node_modules/.bin/paseo`. What was measured on each version is in [paseo-notes.md](paseo-notes.md).
 
 ## The long run
 
-`packages/cli/contract/soak.ts` keeps tropero running for hours on real Paseo: a small task every few minutes, and every hour a renewal of the Lead's session and a halt and resume. It samples the daemon's memory and the ledger's size, and exits with 1 when a ceiling of D124 is passed. It is not part of `npm run test:paseo`.
+`packages/cli/contract/soak.ts` keeps tropero running for hours on real Paseo: a small task every few minutes, and every hour a renewal of the Lead's session and a halt and resume. It is not part of `npm run test:paseo`.
+
+It samples the daemon's memory and the ledger's size, and exits with 1 when (D124):
+
+- the daemon's memory at the end is more than 25 % above its mark (taken after 15 minutes, or after a fifth of a short run);
+- the daemon log has an error line;
+- a task is still open, or its result never reached the Lead's session.
+
+The ledger's size is printed, not checked.
 
 ```bash
 TROPERO_PASEO_URL=ws://127.0.0.1:6790/ws TROPERO_PASEO_PROVIDERS=claude/claude-haiku-5-5 TROPERO_SOAK_MINUTES=180 node packages/cli/contract/soak.ts

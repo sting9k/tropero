@@ -20,6 +20,8 @@ tropero lead --provider claude/claude-sonnet-5-5 --cwd /path/to/project
 
 Then talk to the Lead in the Paseo app. Results, questions and notes from its agents come back to it as messages that start with `[tropero]`.
 
+`--provider` can be left out once `lead.provider` is set. Text after the options is sent as your first message, and `--title` sets the session's title on the agent host (the default is its name, `lead-1`). `tropero manager` and `tropero chief` take the same options.
+
 Things to know:
 
 - **Mode.** A Lead runs in one of two modes, fixed when it is opened (D31).
@@ -104,7 +106,7 @@ tropero budget --environment --add 20M
 
 When work is taken again, at midnight or because you allowed more, each Lead, Manager or Chief that was refused is told once. What was refused is not kept: the session gives it again if it is still needed.
 
-## Giving a Lead a fresh session
+## Giving a seat a fresh session
 
 A Lead that has worked for a long time carries a large context: it loses track of what it was told early on, and each turn costs more. When a Lead's context passes `limits.retireContextTokens`, an entry appears in `tropero inbox`. tropero never replaces a Lead's session on its own; you do (D32, D50):
 
@@ -112,17 +114,17 @@ A Lead that has worked for a long time carries a large context: it loses track o
 tropero renew lead-1
 ```
 
-`lead-1` stays the same Lead, with the same agents, results and counters. Only the session on the agent host is new.
+The same command renews a Manager or the Chief (`tropero renew manager-1`). `lead-1` stays the same Lead, with the same agents, results and counters. Only the session on the agent host is new.
 
 - **It starts from tropero's records**, not from the earlier session's memory: your messages word for word, the agents still working, the references of the latest results, and its recent messages with other sessions.
-- **The earlier session is asked once for a handoff note**: its plan, what you decided in conversation, what it found out. The note is passed on marked as that session's own account.
+- **The earlier session is asked once for a handoff note**: its plan, what you decided in conversation, what it found out. The request cuts the turn it is in. The note is passed on marked as that session's own account.
 - **Agents keep working**, and their results arrive in the new session. On the agent host they are cut loose from the earlier session before it is stopped, so in the Paseo app they no longer appear under the Lead (D54).
 
 `--mode orchestrate` or `--mode flexible` changes the Lead's mode at the same time. `--no-note` skips the note, for a session that is stuck; tropero also goes on without one when the earlier session does not answer within `limits.renewNoteWaitSeconds`.
 
 ### When a Lead's session breaks
 
-The same command is the way out (D51). If the agent host cuts short a turn in which the Lead was reading a message from tropero (an API error, a host restart), tropero delivers that message again, once, and says so in its first line. A turn you stopped yourself is left alone. If the second reading is cut short too, or the Lead's session is gone from the host, tropero does not send that message a third time, and puts a `renew` entry in `tropero inbox` (`renew: failing` or `renew: gone`); its agents keep working and their results are kept for the fresh session.
+The same command is the way out (D51). If the agent host cuts short a turn in which the Lead was reading a message from tropero (an API error, a host restart), tropero delivers that message again, once, and says so in its first line. A turn you stopped yourself is left alone. If the second reading is cut short too, or the Lead's session is gone from the host, tropero does not send that message a third time, and puts a `renew` entry in `tropero inbox` (`renew: failing` or `renew: gone`); its agents keep working and their results are kept for the fresh session. The entry goes away when the session completes a turn or is renewed; `renew: gone` also when the host sees the session again. An entry for a large context goes when the context falls below the limit or the session is renewed.
 
 ## Passing results on
 
@@ -149,7 +151,7 @@ The same check covers `thinking` in an agent definition file: a level its model 
 
 In a Git repository, `delegate_agent` takes `isolation: "worktree"`. The agent then works in a worktree of its own, on a branch `tropero/<agent>` that starts from the commit its owner is at; the owner's uncommitted changes are not in it. It cannot disturb its owner's files or another agent's, so two such agents may be given the same paths.
 
-- Its result says what tropero read on the branch, apart from the agent's own account: the commits, the files they change, and those outside the paths it was given (`out_of_lane`). An agent cannot report its task as completed while its worktree holds work that is not committed.
+- Its result says what tropero read on the branch, apart from the agent's own account: the commits, the files they change, and those outside the paths it was given (`out_of_lane`). An agent cannot report `completed` or `partial` while its worktree holds work that is not committed; `not_done` is recorded with a warning.
 - Nothing reaches the owner's directory until the owner merges the branch. Once it is merged, tropero removes the worktree and the branch, within ten minutes. If the owner is closed first, the worktree is removed and its commits are kept under `refs/tropero/kept/<agent>`.
 
 ## Several candidates for one task
@@ -169,5 +171,6 @@ tropero config set delegate.candidates 3
 
 - A candidate that fails a required gate, commits nothing, or commits exactly what another one did is named below the table with the reason (for a failed gate, also the file that holds the command's output), and its worktree is removed; its commits are kept under `refs/tropero/kept/`.
 - The owner chooses by merging a branch. tropero sees the merge in Git and removes the worktrees of the others, keeping their commits the same way. A squash or a cherry-pick is not recognised as a choice: the other worktrees then stay until their owner is closed.
-- It needs at least one required gate in a trusted project, and is refused without one: with no gate there is nothing but the agents' own accounts to compare. The gates are read where the work will land, never on a candidate's branch.
+- It needs at least one required gate in a trusted project, and is refused without one: with no gate there is nothing but the agents' own accounts to compare. The gates are read where the work will land, never on a candidate's branch: for a Lead working on a Manager's assignment, at the tip of the target branch; for any other Lead, at the commit the candidates grew from, where a gate only filters for that Lead and opens no way to integration.
+- Each candidate counts as one agent against every limit; without room for all of them the call is refused. A candidate that cannot be opened is named in the answer, and the group runs with the rest.
 - With `delegate.candidates` at 1, the default, the parameter does not exist and nothing about candidates is added to any agent's context.

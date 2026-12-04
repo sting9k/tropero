@@ -39,7 +39,7 @@ In tropero: D22, D23.
 
 - Most agent systems surveyed use an explicit finish tool. Their known failures: forgetting to call it, endless reminder loops, and reading a reminder as the owner's approval.
 - MAST (arXiv:2503.13657): "unaware of stopping condition" 12.4% of failures, "premature termination" 6.2%.
-- Measured: 0 reminders across every real suite, so no stop hook was built.
+- Measured: 0 reminders in the real suites when this was decided, and about 1 in 54 tasks in later runs. That is too few to need a stop hook, so none was built.
 
 In tropero: D18, D26.
 
@@ -50,21 +50,21 @@ A reviewer that reads the worker's explanation tends to agree with it.
 - *Who Verifies the Agent's Success Claim?* (arXiv:2610.29609): hiding the agent's own report raised detection of false success by 13 to 43 points.
 - R2E-Gym: explanations steer a judge.
 
-In tropero: results are passed by reference (D21), so a fresh reviewer can take the work without the process. The table that compares candidates carries no report text (D91).
+In tropero: results are passed by reference (D21), so a fresh reviewer can take the work without the process. The table that compares candidates carries no report text (D79).
 
 ### 5. Commands judge before models do, and no model writes to your branch
 
 - Model judges are unstable: one benchmark found a judge kept its verdict only 65% of the time when the order of two answers was swapped (MT-Bench).
 - *The Hallucination Snowball* (arXiv:2608.14588): checks at stage boundaries cut surviving errors from 58.4% to 16.2%; a single check at the end gained 2.3 points.
 
-In tropero: gates are commands you declare, judged by exit code (D74). Integration is a Git compare-and-set (D75). Candidates are chosen by gates and by you (D79, D91).
+In tropero: gates are commands you declare, judged by exit code (D74). Integration is a Git compare-and-set (D75). Among candidates, the gates drop the failing ones and the owning Lead's merge picks one (D79, D91).
 
 ### 6. An agent cannot touch its own yardstick
 
 - Reports from other orchestrators: an agent edited three check scripts to get its commit through.
 - SWE-bench resets test files to the base commit for the same reason.
 
-In tropero: gates are read at the target branch, never at the branch being judged, and a branch that changes the project declaration needs your approval (D87, D91).
+In tropero: gates are read at the target branch, never at the branch being judged, and a branch that changes the project declaration needs your approval (D74).
 
 ### 7. An approval is about one fixed thing, expires, and is checked again when carried out
 
@@ -164,7 +164,7 @@ In tropero: limits per task, per tree and per day (D28, D35, D107). A host that 
 - Measured on Git 2.54.0: `git worktree remove` deletes ignored files and exits 0; a detached HEAD with its own commits is removed without a trace.
 - Reports from other orchestrators: a clean-up script deleted finished work.
 
-In tropero: removing a worktree needs a proof that nothing is lost; without it you decide (D72, D90).
+In tropero: removing a worktree needs a proof that nothing is lost; without it you decide (D72). An isolated agent cannot report while it leaves uncommitted work in its worktree (D90).
 
 ## Writing for agents
 

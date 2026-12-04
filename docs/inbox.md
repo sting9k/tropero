@@ -11,10 +11,10 @@ What can be in it:
 
 | Entry | Where it comes from |
 | --- | --- |
-| A question or an alert | An agent's question that nobody above it answered; a health alert that reached you |
+| A question or an alert | An agent's question that nobody above it answered; a [health alert](#health-alerts-and-task-limits) that reached you |
 | A question of a Manager or the Chief | Its `ask_user` tool |
 | A tree near or at its token limit, or the daily limit | [usage.md](usage.md#the-token-limit-of-a-tree) |
-| A Lead whose session should be renewed | [usage.md](usage.md#giving-a-lead-a-fresh-session) |
+| A Lead whose session should be renewed | [usage.md](usage.md#giving-a-seat-a-fresh-session) |
 | An approval | Removing a worktree that would lose something, an integration, a repository, a halt, an event of a trigger |
 
 ## Questions nobody answers
@@ -46,7 +46,8 @@ tropero answer manager-1 "Ship the smaller change first."
 or say your answer to that session in the Paseo app.
 
 - Either way the entry closes, together with every other question that session had open, and your words go, unchanged, with any work the session gives afterwards.
-- Whatever you say to that session closes its questions, also when it is about something else. The session knows this, and asks again if a question is still undecided.
+- Whatever you say to that session closes its questions, also when it is about something else. The session knows this, and asks again if a question is still undecided. Words typed for another command (`tropero call`, the reason of a `deny`) do not close a question.
+- A question is not recorded when tropero cannot read the conversation, or when the session is closed or halted at that moment.
 - A session may have `limits.askMaxOpen` questions open at a time.
 
 ## Approvals
@@ -55,7 +56,7 @@ Some things tropero does only after you say yes (D73, D103):
 
 ```bash
 tropero approve 3
-tropero approve 3 tropero/lead-2-retry-the-login    # an approval that deletes files needs the branch name typed again
+tropero approve 3 tropero/lead-2-retry-the-login    # an approval that deletes files needs the branch name typed again, or --yes
 tropero deny 3 "Not this week."
 ```
 
@@ -64,6 +65,7 @@ No tool of any agent can decide an item.
 - **An item never changes after it is written** (D95). When what it would do has changed, for example a removal would now delete other files, the item is withdrawn and a new one, with a new number, says what is true now. You are told again.
 - **tropero looks once more when you approve.** If the facts are no longer the ones you read, nothing is done and the answer says why.
 - **A denied removal leaves everything.** The directory and the branch stay, and tropero leaves them alone.
+- **A denied integration** goes back to the Lead as `declined`.
 - **An integration item names the Lead's commit**, and that commit is what you approve. If the target branch moves before tropero has integrated it, tropero runs the gates on the same commit again, on the new target branch, and integrates it once they pass, without asking twice. A new commit of the Lead is a new submission and a new item (D94).
 - **Slow work.** When approved work takes more than a few seconds, `tropero approve` returns while it runs; `tropero approve <n>` again prints the outcome once there is one. Approved work that a restart interrupted is finished when tropero next starts.
 
@@ -72,8 +74,21 @@ What a session asks you to approve follows the same rules whatever it asks for:
 - The request rests on something you told that session. It is refused before you have asked the session for anything.
 - It lapses after `limits.approvalExpireHours` without a decision, and the session is told.
 - A session cannot ask twice for what is still waiting, and has at most `limits.approvalMaxOpen` requests open.
-- It cannot ask again for what you refused until you tell it something new.
+- It cannot ask again for what you refused until you tell it something new. The reason you typed with `deny` reaches the session as your words, but does not count as something new.
 - Closing the session withdraws what it asked for.
+
+## Health alerts and task limits
+
+tropero watches every agent and tells its owner; it never repairs anything by itself (D28). An alert that stays open climbs the same ladder as a question, so it can reach you.
+
+| Alert | What it means | What you can do |
+| --- | --- | --- |
+| `stalled` | The agent runs but has shown no new step for `limits.stalledAfterSeconds`. It may be inside one long command. | Look with `tropero status`; `tropero stop <agent>` if it is stuck. |
+| `repeating` | The agent called the same tropero tool with the same input `limits.repeatAlertAt` times and got the same answer. Closes when its turn ends. | Steer it with `steer_agent` through `tropero call`, or stop it. |
+| `untracked_agent` | The agent started a session outside tropero. That session counts towards no limit and holds no lane; Paseo stops it with the agent. | Ask the agent what it is for, or stop the agent. |
+| `guidance_lost` | Guidance sent with `steer_agent` did not arrive. The agent goes on without it. | Send it again if it still applies. |
+
+Each task also has limits: `limits.taskMaxTurns`, `limits.taskMaxTokens` and `limits.taskMaxWallSeconds`. At a limit the agent is stopped and its owner gets one failed result, `budget_exceeded`, naming the limit. After an agent's context is compacted, tropero sends it the assignment again by itself; nothing waits for you.
 
 ## How you are told
 

@@ -25,7 +25,14 @@ It shows as `halted` in `tropero status`, and nothing of tropero runs in it (D10
 - **Every tool call is refused**, read-only tools included, from it and from any agent still under it. If you type to it in the Paseo app its turn runs, but it can do nothing through tropero.
 - **Nothing is sent to it.** Messages, results and reports are kept. A session that writes to it is told that the message waits until you resume it.
 - **Its work stands still.** Its submission is not examined, a Manager cannot integrate or end its work, its candidates are not compared, and the worktrees of its finished agents are not removed.
-- It cannot be renewed, and `tropero call` is refused for it. `tropero close` still works.
+- It cannot be renewed, and `tropero call` is refused for it. `tropero close` still works. A renewal whose handoff turn was running when the halt came is cancelled.
+- A halted Lead is not reported to its Manager as idle, and `stop_lead` is refused for it.
+
+Three things are not held:
+
+- A Lead you open yourself under a halted Manager runs.
+- A `worktree.setup` running for work of a halted Manager is cut, no Lead is opened, and the work is recorded as not started. Give it again after you resume.
+- An integration that is running when its Lead is halted does not move the target branch. The decision stands, and tropero carries it out after you resume.
 
 A supervisor that kept running is told when sessions under it are halted, so it neither waits blindly nor hands their work to another session. It is told again when they run.
 

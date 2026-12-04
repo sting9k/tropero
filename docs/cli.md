@@ -4,8 +4,8 @@ Every command of `tropero`, as the program prints it. Each feature has its own p
 
 Things that hold for all commands:
 
-- Commands talk to the running daemon (`tropero serve`). A command refuses to talk to a daemon of another version and says how to restart it.
-- A command exits with 0 on success, 1 on failure, and 2 when it is given an option it does not have. `tropero serve` exits with 78 when its very first start fails (wrong Paseo address, port taken, bad settings).
+- Commands talk to the running daemon (`tropero serve`). A command refuses to talk to a tropero daemon of another version and says how to restart it.
+- A command exits with 0 on success, 1 on failure, and 2 when it is given an option it does not have. `tropero serve` exits with 1 when its very first start fails (wrong Paseo address, port taken, bad settings); with `--no-supervise` it exits with 78.
 - Text that starts with `--` and is meant as text goes after a lone `--`:
 
   ```bash
@@ -84,11 +84,14 @@ Environment:
 | Commands | Page |
 | --- | --- |
 | `serve`, `status --json`, `version`, upgrading | [operations.md](operations.md) |
-| `lead`, `status`, `stats`, `intent`, `call`, `stop`, `answer`, `inbox`, `budget`, `renew`, `definitions`, `trust` | [usage.md](usage.md) |
-| `manager`, `chief`, `close`, `halt`, `resume`, `status --environment`, `prepare` | [supervision.md](supervision.md) |
-| `approve`, `deny`, and the work a Manager gives | [manager-work.md](manager-work.md) |
+| `audit` | [operations.md](operations.md#tracing-one-piece-of-work) |
+| `lead`, `status`, `stats`, `intent`, `call`, `stop`, `budget`, `renew` | [usage.md](usage.md) |
+| `inbox`, `answer`, `approve`, `deny` | [inbox.md](inbox.md) |
+| `definitions`, `trust`, `untrust` | [definitions.md](definitions.md) |
+| `manager`, `chief`, `close`, `status --environment`, `prepare` | [supervision.md](supervision.md) |
+| `halt`, `resume` | [halting.md](halting.md) |
+| The work a Manager gives | [manager-work.md](manager-work.md) |
 | `config` | [configuration.md](configuration.md) |
 | `room` | [rooms.md](rooms.md) |
 | `trigger` | [triggers.md](triggers.md) |
 | `plugin path` | [plugin.md](plugin.md) |
-| `audit` | [operations.md](operations.md#what-tropero-keeps-and-for-how-long) |
