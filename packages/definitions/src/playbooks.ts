@@ -6,25 +6,22 @@ import { definitionError, splitFrontmatter } from "./parse.ts";
 
 export const BUNDLED_PLAYBOOKS_DIR = fileURLToPath(new URL("../playbooks", import.meta.url));
 
-/** Skill mang tiền tố này trong room là của tropero: được ghi lại mỗi lần daemon khởi động. Skill khác là của người dùng. */
+/** A skill with this prefix in a room belongs to tropero: it is written again each time the daemon starts. Any other skill is the user's. */
 export const PLAYBOOK_PREFIX = "tropero-";
 
 const SKILL_FILE = "SKILL.md";
-/** Giới hạn của định dạng skill; mô tả dài hơn thì agent không thấy trọn. */
+/** A limit of the skill format; an agent does not see all of a longer description. */
 const DESCRIPTION_MAX_CHARS = 1024;
-/** Playbook cần tham số `model` của `delegate_agent`: chỉ cài khi bật ghi đè model. */
 const NEEDS_MODEL_OVERRIDES: ReadonlySet<string> = new Set(["best-of-n", "model-council"]);
 
 export interface Playbook {
-  /** Tên skill agent thấy và nạp, ví dụ `tropero-split-lanes`. */
   name: string;
   description: string;
-  /** Thư mục nguồn: phẳng, có `SKILL.md`. */
   dir: string;
   needsModelOverrides: boolean;
 }
 
-/** Các playbook đi kèm tropero, theo thứ tự tên. Thư mục `split-lanes` phải khai `name: tropero-split-lanes`. */
+/** The directory `split-lanes` must declare `name: tropero-split-lanes`. */
 export function bundledPlaybooks(root: string = BUNDLED_PLAYBOOKS_DIR): Playbook[] {
   const ids = readdirSync(root, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
@@ -66,9 +63,8 @@ const sameBytes = (file: string, bytes: Buffer): boolean => {
 };
 
 /**
- * Cài playbook vào thư mục `skills` của một room và trả về tên các skill đã cài.
- * Skill `tropero-*` không còn được cài thì bị xoá; skill của người dùng không bị đụng tới.
- * File không đổi thì không ghi lại, file đổi được thay bằng một lần `rename`: agent đang chạy không đọc phải file dở.
+ * A `tropero-*` skill that is no longer installed is removed; the user's skills are not touched.
+ * A changed file is replaced by one `rename`, so a running agent never reads half a file.
  */
 export function installPlaybooks(skillsDir: string, options: { modelOverrides: boolean; root?: string }): string[] {
   const wanted = bundledPlaybooks(options.root).filter((playbook) => options.modelOverrides || !playbook.needsModelOverrides);

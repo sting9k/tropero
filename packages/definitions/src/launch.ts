@@ -2,7 +2,7 @@ import { TroperoError } from "@tropero/core";
 import type { ProviderCapabilities, SessionSpec } from "@tropero/host";
 import type { AgentDefinition } from "./schema.ts";
 
-/** Thừa kế từ phiên tạo ra agent khi định nghĩa không tự đặt. */
+/** What an agent inherits from the session that starts it, where its definition sets nothing. */
 export interface LaunchContext {
   provider?: string | null;
   model?: string | null;
@@ -15,19 +15,13 @@ export interface UnsupportedField {
 
 export interface LaunchPlan {
   spec: Pick<SessionSpec, "provider" | "title" | "systemPrompt" | "thinking" | "capabilities" | "unattended">;
-  /** Trường của định nghĩa mà provider này không thực hiện được. */
   unsupported: UnsupportedField[];
 }
 
 export interface LaunchOptions {
-  /** `fail` (mặc định): ném lỗi khi có trường không hỗ trợ. `drop`: bỏ các trường đó và liệt kê trong `unsupported`. */
   onUnsupported?: "fail" | "drop";
 }
 
-/**
- * Dịch một định nghĩa sang cấu hình tạo phiên cho một provider cụ thể.
- * Ví dụ `scout` (capabilities: read, search) trên Pi → `unsupported: [{ field: "capabilities", … }]`.
- */
 export function planLaunch(
   definition: AgentDefinition,
   context: LaunchContext,
@@ -47,7 +41,7 @@ export function planLaunch(
       nextAction: 'Set "provider" in the definition, or launch it from a session that has one.',
     });
   }
-  // Model của phiên cha chỉ dùng được khi cùng provider.
+  // The parent's model can be inherited only on the same provider.
   const model = definition.model ?? (provider === context.provider ? (context.model ?? null) : null);
   if (!model) {
     throw new TroperoError({
@@ -60,7 +54,7 @@ export function planLaunch(
 
   const capabilities = capabilitiesOf(provider);
   const unsupported: UnsupportedField[] = [];
-  // Mọi agent do tropero khởi chạy đều không có người trực: không hỏi quyền, trong phạm vi tool của định nghĩa.
+  // Every agent tropero starts runs unattended (D9): it asks for no permission and stays inside the tools of its definition.
   const spec: LaunchPlan["spec"] = { provider: `${provider}/${model}`, title: definition.name, unattended: true };
 
   if (definition.body !== "") spec.systemPrompt = definition.body;

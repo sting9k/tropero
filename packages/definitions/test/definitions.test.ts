@@ -218,7 +218,7 @@ describe("project trust", () => {
       assert.equal(inTree.dirs.project, path.join(realpathSync(tree), ".tropero", "agents"));
       const names = [...loadRoster(inTree.dirs).definitions.keys()];
       assert.ok(names.includes("local") && names.includes("secret"));
-      // Bản clone khác của cùng mã là một dự án khác.
+      // Another clone of the same code is another project.
       const clone = path.join(w.dir("clones"), "clone");
       git(w.dir("clones"), ["clone", "-q", repo, clone]);
       assert.equal(resolveRosterDirs({ cwd: clone, home, trust }).trusted, false);

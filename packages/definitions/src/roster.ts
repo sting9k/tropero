@@ -4,16 +4,14 @@ import { AGENT_CAPABILITIES, type AgentCapability } from "@tropero/host";
 import { definitionError, parseDefinition } from "./parse.ts";
 import { LAYERS, type AgentDefinition, type DefinitionLayer, type ListPatch, type RawDefinition } from "./schema.ts";
 
-/** Thư mục của từng lớp. Bỏ trống hoặc `null`: lớp đó không được nạp. */
+/** Missing or `null`: that layer is not loaded. */
 export type RosterDirs = Partial<Record<DefinitionLayer, string | null>>;
 
 export interface Roster {
   definitions: Map<string, AgentDefinition>;
-  /** Các lớp đã nạp, kèm số file. */
   layers: Array<{ layer: DefinitionLayer; dir: string; files: number }>;
 }
 
-/** `applyList(["a","b"], { base: null, add: ["c"], remove: ["a"] })` → `["b","c"]`. */
 function applyList(inherited: string[], patch: ListPatch): string[] {
   const result = [...(patch.base ?? inherited)];
   for (const item of patch.add) if (!result.includes(item)) result.push(item);
@@ -40,7 +38,7 @@ function overlay(lower: AgentDefinition | null, raw: RawDefinition): AgentDefini
   if (!lower && raw.bodyMode) {
     throw definitionError(raw.file, raw.lines.bodyMode ?? 2, '"bodyMode" is only valid when overriding a definition from a lower layer');
   }
-  // Chỉ có phần sửa đổi mà lớp dưới không giới hạn: lấy đủ mọi nhóm làm gốc. Ví dụ `[-edit]` → mọi nhóm trừ `edit`.
+  // Only a modification, and no lower layer set a limit: start from every group. For example `[-edit]` → every group except `edit`.
   const capabilities = raw.capabilities
     ? (applyList(lower?.capabilities ?? (raw.capabilities.base ? [] : [...AGENT_CAPABILITIES]), raw.capabilities) as AgentCapability[])
     : (lower?.capabilities ?? null);
@@ -61,10 +59,7 @@ function overlay(lower: AgentDefinition | null, raw: RawDefinition): AgentDefini
   };
 }
 
-/**
- * Nạp và gộp các lớp định nghĩa. Một file hỏng làm cả lần nạp thất bại; không
- * có danh sách dở dang.
- */
+/** One broken file fails the whole load: there is no partial roster. */
 export function loadRoster(dirs: RosterDirs): Roster {
   const definitions = new Map<string, AgentDefinition>();
   const layers: Roster["layers"] = [];

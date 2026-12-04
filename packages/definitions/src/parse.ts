@@ -5,7 +5,6 @@ import type { DefinitionLayer, ListPatch, RawDefinition } from "./schema.ts";
 
 const NAME_PATTERN = /^[a-z][a-z0-9-]*$/;
 
-/** Trường hay gặp ở định dạng khác, không có ở đây; kèm gợi ý. */
 const FOREIGN_FIELDS: Record<string, string> = {
   tools: 'use "capabilities" (read, search, edit, shell, web)',
   excludeTools: 'use "capabilities" with a "-name" entry',
@@ -31,7 +30,7 @@ export function definitionError(file: string, line: number, problem: string): Tr
   });
 }
 
-/** Tách frontmatter YAML (bắt đầu ở dòng 1) khỏi thân file. `what`: tên loại file trong câu báo lỗi, ví dụ "a definition". */
+/** `what`: the kind of file named in the error, for example "a definition". */
 export function splitFrontmatter(text: string, file: string, what: string): { yaml: string; body: string } {
   const lines = text.split(/\r?\n/);
   if (lines[0]?.trim() !== "---") throw definitionError(file, 1, `${what} must start with a "---" frontmatter line`);
@@ -40,12 +39,11 @@ export function splitFrontmatter(text: string, file: string, what: string): { ya
   return { yaml: lines.slice(1, end).join("\n"), body: lines.slice(end + 1).join("\n").trim() };
 }
 
-/** Đọc một file định nghĩa: frontmatter YAML bắt đầu ở dòng 1, theo sau là thân prompt. */
 export function parseDefinition(text: string, file: string, layer: DefinitionLayer): RawDefinition {
   const { yaml, body } = splitFrontmatter(text, file, "a definition");
   const lineCounter = new LineCounter();
   const doc = parseDocument(yaml, { lineCounter, uniqueKeys: true });
-  // Frontmatter bắt đầu ở dòng 2 của file.
+  // The frontmatter starts on line 2 of the file.
   const lineOf = (offset: number | undefined) => (offset === undefined ? 1 : lineCounter.linePos(offset).line + 1);
   const firstError = doc.errors[0];
   if (firstError) throw definitionError(file, lineOf(firstError.pos[0]), `invalid YAML: ${firstError.message.split("\n")[0]}`);
@@ -113,7 +111,7 @@ export function parseDefinition(text: string, file: string, layer: DefinitionLay
   return raw;
 }
 
-/** `[a, +b, -c]` → `{ base: ["a"], add: ["b"], remove: ["c"] }`. `[]` → xoá sạch. */
+/** `[a, +b, -c]` → `{ base: ["a"], add: ["b"], remove: ["c"] }`. `[]` → clears the list. */
 function parseList(pair: Pair, key: string, fail: (problem: string) => never, check: (item: string) => void): ListPatch {
   if (!isSeq(pair.value)) return fail(`"${key}" must be a list`);
   const patch: ListPatch = { base: null, add: [], remove: [] };

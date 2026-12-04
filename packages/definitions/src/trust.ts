@@ -7,15 +7,12 @@ import type { RosterDirs } from "./roster.ts";
 
 export const BUNDLED_AGENTS_DIR = fileURLToPath(new URL("../agents", import.meta.url));
 
-/** Thư mục dữ liệu của tropero: `$TROPERO_HOME`, mặc định `~/.tropero`. */
 export function troperoHome(env: NodeJS.ProcessEnv = process.env): string {
   return env.TROPERO_HOME ? path.resolve(env.TROPERO_HOME) : path.join(os.homedir(), ".tropero");
 }
 
 export interface ProjectLocation {
-  /** Gốc worktree Git, hoặc chính `cwd` nếu không phải repo. */
   root: string;
-  /** Thư mục Git chung của mọi worktree; `null` nếu không phải repo. */
   gitCommonDir: string | null;
 }
 
@@ -31,20 +28,20 @@ export function locateProject(cwd: string): ProjectLocation {
 }
 
 /**
- * Khoá của dự án chứa `cwd` (D57): thư mục Git chung, nên mọi worktree của một repo là một dự án và hai bản clone là hai dự án;
- * thư mục không thuộc repo nào thì là chính nó. Ví dụ `/repo/.worktrees/a` → `/repo/.git`.
+ * The key of the project that contains `cwd` (D57): the shared Git directory, so every worktree of a repository is one project
+ * and two clones are two projects; a directory outside any repository is its own key. Example: `/repo/.worktrees/a` → `/repo/.git`.
  */
 export function projectKey(cwd: string): string {
   return keyOf(locateProject(cwd));
 }
 
-/** Tên người đọc của một dự án, từ khoá của nó. Ví dụ `/work/shop/.git` → `shop`; `/work/notes` → `notes`. */
+/** For example `/work/shop/.git` → `shop`; `/work/notes` → `notes`. */
 export function projectName(key: string): string {
   const base = path.basename(key);
   return base === ".git" ? path.basename(path.dirname(key)) : base;
 }
 
-/** Thư mục người nhận ra một dự án, từ khoá của nó: chỗ để mở một ghế ở đó. Ví dụ `/work/shop/.git` → `/work/shop`. */
+/** Where a seat of the project is opened. For example `/work/shop/.git` → `/work/shop`. */
 export function projectRoot(key: string): string {
   return path.basename(key) === ".git" ? path.dirname(key) : key;
 }
@@ -54,8 +51,8 @@ export function keyOf(project: ProjectLocation): string {
 }
 
 /**
- * Danh sách dự án người dùng đã tin cậy, lưu ở `<home>/trust.json`. Mỗi mục là một khoá dự án (D80): tin một repo là tin mọi
- * worktree của nó, kể cả worktree tropero tạo về sau.
+ * The projects the user trusts, kept in `<home>/trust.json`. Each entry is a project key (D80): trusting a repository trusts
+ * every worktree of it, including the ones tropero creates later.
  */
 export class TrustStore {
   private readonly file: string;
@@ -69,7 +66,7 @@ export class TrustStore {
     const parsed = JSON.parse(readFileSync(this.file, "utf8")) as { version?: unknown; projects?: unknown };
     const projects = Array.isArray(parsed.projects) ? parsed.projects.filter((p): p is string => typeof p === "string") : [];
     if (parsed.version === 2) return projects;
-    // Bản 1 ghi gốc của checkout. Thư mục còn đó thì đổi sang khoá dự án; đã mất thì giữ nguyên, nó không khớp gì nữa.
+    // Version 1 stored the checkout's root. If that directory still exists it becomes the project key; if not it stays, and matches nothing.
     const keys = [...new Set(projects.map((root) => (existsSync(root) ? projectKey(root) : root)))].sort();
     this.write(keys);
     return keys;
@@ -102,13 +99,12 @@ export interface ResolvedRoster {
 }
 
 /**
- * Chọn thư mục cho từng lớp. Lớp dự án và lớp riêng tư chỉ có khi dự án đã
- * được tin cậy; lớp riêng tư còn cần một repo Git.
+ * The project layer and the private layer exist only when the project is trusted; the private layer also needs a Git repository.
  *
- *   bundled  <gói definitions>/agents
+ *   bundled  <definitions package>/agents
  *   global   <home>/agents
- *   project  <gốc dự án>/.tropero/agents
- *   private  <git common dir>/tropero/agents   (không bao giờ bị commit)
+ *   project  <project root>/.tropero/agents
+ *   private  <git common dir>/tropero/agents   (never committed)
  */
 export function resolveRosterDirs(options: { cwd: string; home?: string; trust?: TrustStore }): ResolvedRoster {
   const home = options.home ?? troperoHome();
