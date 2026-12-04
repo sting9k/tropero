@@ -15,7 +15,6 @@ function temp(): string {
   return root;
 }
 
-/** Chờ một điều thành đúng, nhiều nhất năm giây. */
 async function waitFor(holds: () => boolean): Promise<void> {
   const until = Date.now() + 5_000;
   while (!holds()) {
@@ -44,7 +43,7 @@ describe("what the user declares for a project", () => {
     assert.deepEqual({ ...lint, hash: "" }, { name: "lint", run: "npm run lint", required: false, timeoutSeconds: 120, retries: 1, hash: "" });
     assert.deepEqual([read.declaration.integration, read.declaration.worktree], [FULL.integration, FULL.worktree]);
 
-    // Đổi lệnh là đổi dấu: bằng chứng của định nghĩa cũ không còn dùng được cho định nghĩa mới.
+    // A changed command is a changed hash: evidence for the old definition does not count for the new one.
     const changed = parseDeclaration(JSON.stringify({ gates: [{ name: "test", run: "npm test -- --bail" }] }));
     assert.ok(changed.ok);
     assert.notEqual(changed.declaration.gates[0]?.hash, test.hash);
@@ -96,7 +95,7 @@ describe("what the user declares for a project", () => {
     sh(repo, "commit", "-q", "-m", "declare the gates");
     const target = sh(repo, "rev-parse", "HEAD");
 
-    // Một agent bỏ cổng trên nhánh của nó, rồi còn sửa tiếp trong thư mục làm việc.
+    // An agent removes the gate on its branch, and then edits further in the working directory.
     sh(repo, "checkout", "-q", "-b", "work");
     writeFileSync(path.join(repo, DECLARATION_FILE), JSON.stringify({ gates: [] }));
     sh(repo, "commit", "-q", "-am", "drop the gates");
@@ -171,7 +170,7 @@ describe("a declared command", () => {
     assert.ok(left.durationMs < 5_000, `judged after ${left.durationMs} ms`);
     assert.throws(() => process.kill(Number(left.excerpt), 0), "the process it left in the background is gone");
 
-    // Thứ mọi công cụ tự chạy nền đều làm: một tiến trình con ở nhóm riêng, còn giữ stdout của lệnh.
+    // What every tool that puts itself in the background does: a child in its own group that still holds the command's stdout.
     const leaver = `node -e "require('child_process').spawn('sleep',['8'],{detached:true,stdio:'inherit'}).unref()"; echo started; exit 0`;
     const gone = await run(cwd, leaver);
     assert.deepEqual([gone.verdict, gone.exitCode, gone.excerpt], ["pass", 0, "started"]);
@@ -207,7 +206,7 @@ describe("a declared command", () => {
       const group = Number(readFileSync(path.join(cwd, "gate.pid"), "utf8"));
       process.kill(-group, 0);
       runner.kill("SIGKILL");
-      // Số âm: hỏi cả nhóm tiến trình của lệnh, gồm cả `sleep` mà nó đã mở.
+      // A negative pid: asks about the command's whole process group, including the `sleep` it started.
       await waitFor(() => {
         try {
           process.kill(-group, 0);

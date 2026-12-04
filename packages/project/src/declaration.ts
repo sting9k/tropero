@@ -1,9 +1,8 @@
 import { createHash } from "node:crypto";
 import { fileAt, validRebuildable } from "@tropero/git";
 
-/** Nơi người khai cho dự án, tính từ gốc repo (D74). */
 export const DECLARATION_FILE = ".tropero/project.json";
-/** Mọi thứ dưới thư mục này thuộc về người: nhánh nào chạm vào thì chỉ người cho tích hợp. */
+/** Everything under this directory is the person's: a branch that touches it is integrated only with the person's approval. */
 export const DECLARATION_DIR = ".tropero/";
 
 export const GATE_TIMEOUT_DEFAULT = 600;
@@ -12,30 +11,22 @@ export const GATE_RETRIES_MAX = 2;
 
 export interface Gate {
   name: string;
-  /** Một dòng lệnh shell, chạy ở gốc repo của commit được xét. */
   run: string;
-  /** Trượt thì việc không được tích hợp. Cổng không bắt buộc chỉ để báo. */
   required: boolean;
   timeoutSeconds: number;
-  /** Số lần chạy lại trên cùng commit khi trượt; đạt sau khi chạy lại ghi là `flaky`. */
   retries: number;
-  /** Dấu băm của định nghĩa: bằng chứng của một lần chạy chỉ có giá trị cho đúng định nghĩa này. */
   hash: string;
 }
 
 export interface ProjectDeclaration {
   gates: Gate[];
   integration: {
-    /** `ff`: chỉ fast-forward, nhánh đích đổi thì người nộp tự rebase. `merge`: tropero dựng commit merge. */
     mode: "ff" | "merge";
-    /** Ai cho một lần tích hợp đi: Manager, hay thêm cả người. */
     approval: "manager" | "human";
   };
   worktree: {
-    /** Lệnh chạy một lần trong mỗi worktree mới, trước khi phiên của nó bắt đầu. */
     setup: string | null;
     setupTimeoutSeconds: number;
-    /** Đường dẫn bị ignore mà gỡ đi không mất gì. */
     rebuildable: string[];
   };
 }
@@ -47,14 +38,14 @@ export const NO_DECLARATION: ProjectDeclaration = {
 };
 
 export type Declared =
-  /** `declared`: file có ở commit đó. Không có file thì là các mặc định, không cổng nào. */
+  /** `declared`: the file exists at that commit. Without it the defaults apply, with no gate. */
   | { ok: true; declaration: ProjectDeclaration; declared: boolean }
   | { ok: false; problems: string[] };
 
 type Json = Record<string, unknown>;
 const isObject = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** Đọc một giá trị theo khuôn; lỗi nào cũng nêu đúng khoá, và khoá lạ là lỗi: gõ sai tên một khoá không được thành "không có cổng". */
+/** An unknown key is an error: a mistyped key must not become "no gate". */
 class Reader {
   readonly problems: string[] = [];
 
@@ -96,7 +87,6 @@ class Reader {
   }
 }
 
-/** Đọc nội dung của file khai báo. */
 export function parseDeclaration(text: string): Declared {
   let raw: unknown;
   try {
@@ -151,8 +141,8 @@ export function parseDeclaration(text: string): Declared {
 }
 
 /**
- * Khai báo của dự án như nó nằm ở một commit (D74). Đọc từ kho object của repo, không từ thư mục làm việc nào:
- * thứ một agent sửa trong worktree của nó, hoặc commit trên nhánh của nó, không đổi được câu trả lời cho nhánh đích.
+ * Read from the repository's object store at one commit, not from a working directory (D74): what an agent edits in its
+ * worktree, or commits on its branch, cannot change the answer for the target branch.
  */
 export async function declarationAt(repo: string, commit: string): Promise<Declared> {
   const text = await fileAt(repo, commit, DECLARATION_FILE);

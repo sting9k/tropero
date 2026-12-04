@@ -6,25 +6,19 @@ import path from "node:path";
 import type { Writable } from "node:stream";
 import type { Gate } from "./declaration.ts";
 
-/** Kết luận của một lần chạy lệnh, chỉ từ mã thoát và đồng hồ. `error`: lệnh không khởi động được. */
+/** Decided by the exit code and the clock only. `error`: the command could not start. */
 export type RunVerdict = "pass" | "fail" | "timed_out" | "error";
-/** Kết luận của một cổng trên một commit. `flaky`: trượt rồi đạt khi chạy lại trên cùng commit; tính là đạt. */
+/** `flaky`: failed, then passed on a rerun of the same commit; counts as a pass. */
 export type GateVerdict = RunVerdict | "flaky";
 
 export interface CommandSpec {
-  /** Một dòng lệnh shell. */
   command: string;
   cwd: string;
   timeoutMs: number;
-  /** Toàn bộ đầu ra (stdout và stderr, theo thứ tự tới) ghi vào đây. */
   logPath: string;
-  /** Trần của file log. Mặc định 10 MiB; phần vượt bị bỏ. */
   maxLogBytes?: number;
-  /** Thêm vào môi trường đã lọc. */
   env?: Record<string, string>;
-  /** Hết giờ: INT, chờ, TERM, chờ, KILL. Mặc định 7,5 giây và 2,5 giây. */
   graceMs?: readonly [number, number];
-  /** Dừng lệnh khi daemon tắt. */
   signal?: AbortSignal;
 }
 
@@ -34,9 +28,7 @@ export interface CommandOutcome {
   signal: string | null;
   durationMs: number;
   outputBytes: number;
-  /** File log thiếu phần cuối vì đầu ra vượt trần. */
   truncated: boolean;
-  /** Đoạn đầu và đoạn cuối của đầu ra, cho người và model đọc. */
   excerpt: string;
 }
 
@@ -44,37 +36,35 @@ const HEAD_CHARS = 2_000;
 const TAIL_CHARS = 6_000;
 
 /**
- * Tên biến mang thông tin đăng nhập: lệnh của người chạy cả mã do agent viết (test), nên không nhận những biến mà tiến trình
- * của tropero tình cờ có. `GIT_*` đổi repo và danh tính mà Git nhìn thấy.
+ * Names of variables that carry credentials. The person's command also runs code an agent wrote (tests), so it does not get
+ * the variables tropero's process happens to have. `GIT_*` would change the repository and the identity Git sees.
  */
 const WITHHELD = /^GIT_|^SSH_(AUTH_SOCK|AGENT_PID)$|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|ACCESS_KEY|PRIVATE_KEY|ASKPASS/i;
 
-/** Môi trường của một lệnh được khai: của tiến trình, trừ các biến bị giữ lại, thêm `CI=true` vì không ai ngồi trước nó. */
+/** `CI=true` because nobody sits in front of the command. */
 export function commandEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) if (!WITHHELD.test(key)) env[key] = value;
   return { ...env, CI: "true", ...extra };
 }
 
-/** Ghép đoạn đầu và đoạn cuối, nói rõ phần giữa đã bị bỏ. */
 function excerptOf(head: string, tail: string, total: number): string {
   if (total <= HEAD_CHARS + TAIL_CHARS) return (head + tail.slice(Math.max(0, head.length + tail.length - total))).trimEnd();
   return `${head}\n[… ${total - HEAD_CHARS - TAIL_CHARS} characters left out; the full output is in the log file …]\n${tail}`.trimEnd();
 }
 
 /**
- * Lớp bọc của mọi lệnh được khai. Một tiến trình canh ngồi trong cùng nhóm, đọc fd 3 mà chỉ tropero giữ đầu kia: tropero chết
- * (kể cả bị `SIGKILL`) thì fd đóng, và cả nhóm bị dừng ngay, nên tiến trình kế tiếp không dựng lại một thư mục mà lệnh cũ còn
- * đang ghi vào. Lệnh của người không thấy fd 3.
+ * The wrapper of every declared command (D96). A watcher process sits in the same group and reads fd 3, whose other end only
+ * tropero holds: when tropero dies (even by `SIGKILL`) the fd closes and the whole group is killed at once, so the next process
+ * does not rebuild a directory the old command is still writing to. The person's command does not see fd 3.
  */
 const WRAPPER = '(cat <&3; kill -KILL 0) >/dev/null 2>&1 & exec 3<&-; exec /bin/sh -c "$1"';
-/** Lệnh đã thoát mà đầu ra còn mở (một tiến trình con đã rời nhóm còn giữ nó): chờ phần đang tới chừng này rồi thôi. */
+/** The command has exited but its output is still open (a child that left the group holds it): wait this long for what is on its way, then stop. */
 const DRAIN_MS = 1_000;
 
 /**
- * Chạy một lệnh được khai, trong nhóm tiến trình riêng, có hạn giờ (D74). Kết luận có ngay khi lệnh thoát: thứ nó để lại trong
- * nhóm bị dừng, còn tiến trình con tự tách khỏi nhóm thì sống sót, và đó là một giới hạn đã ghi. Không bao giờ ném lỗi: lệnh
- * không chạy được, hay đầu ra của nó không ghi lại được, là kết luận `error`.
+ * The verdict is there as soon as the command exits: what it left in its process group is stopped, while a child that left the
+ * group survives, which is a recorded limit. Never throws: a command that cannot run, or whose output cannot be recorded, gives `error`.
  */
 export async function runCommand(spec: CommandSpec): Promise<CommandOutcome> {
   const maxLogBytes = spec.maxLogBytes ?? 10 * 1024 * 1024;
@@ -111,15 +101,15 @@ export async function runCommand(spec: CommandSpec): Promise<CommandOutcome> {
   const outcome = await new Promise<Pick<CommandOutcome, "exitCode" | "signal"> & { failed: string | null }>((resolve) => {
     const child = spawn("/bin/sh", ["-c", WRAPPER, "sh", spec.command], { cwd: spec.cwd, env: commandEnv(spec.env), detached: true, stdio: ["ignore", "pipe", "pipe", "pipe"] });
     const watch = child.stdio[3] as Writable | null | undefined;
-    // Không gì được ghi vào đây; lỗi của một đầu ống đã đóng không phải việc của ai.
+    // Nothing is written to this end; an error of a closed pipe is nobody's concern.
     watch?.on("error", () => undefined);
     const timers: NodeJS.Timeout[] = [];
-    // Số âm: gửi cho cả nhóm tiến trình mà `detached` vừa lập.
+    // A negative pid: the signal goes to the whole process group that `detached` created.
     const kill = (signal: NodeJS.Signals) => {
       try {
         if (child.pid !== undefined) process.kill(-child.pid, signal);
       } catch {
-        // Nhóm đã hết tiến trình.
+        // The group has no process left.
       }
     };
     const stop = () => {
@@ -137,9 +127,9 @@ export async function runCommand(spec: CommandSpec): Promise<CommandOutcome> {
       kill("SIGKILL");
     };
     spec.signal?.addEventListener("abort", abort, { once: true });
-    // Lệnh dừng tới trong lúc file log được mở: sự kiện đã qua trước khi có ai nghe, nên xét lại cờ ở đây.
+    // The stop arrived while the log file was being opened: the event passed before anyone listened, so the flag is checked again here.
     if (spec.signal?.aborted) abort();
-    // Đĩa đầy hay file log bị gỡ giữa chừng: lệnh không còn được ghi lại, nên không chạy tiếp.
+    // Disk full, or the log file removed midway: the command is no longer recorded, so it does not go on.
     log.on("error", (error) => {
       logFailed ??= error.message;
       kill("SIGKILL");
@@ -180,7 +170,6 @@ export async function runCommand(spec: CommandSpec): Promise<CommandOutcome> {
 }
 
 export interface GateAttempt extends CommandOutcome {
-  /** Đếm từ 1. */
   attempt: number;
   logPath: string;
 }
@@ -193,10 +182,7 @@ export interface GateOutcome {
 
 export const passed = (verdict: GateVerdict) => verdict === "pass" || verdict === "flaky";
 
-/**
- * Chạy một cổng trong một thư mục đang ở đúng commit được xét. Trượt hoặc hết giờ thì chạy lại tới `retries` lần, luôn trên
- * cùng thư mục và cùng commit; đạt ở một lần chạy lại là `flaky`.
- */
+/** A rerun happens in the same directory on the same commit; a pass on a rerun is `flaky`. */
 export async function runGate(gate: Gate, options: { cwd: string; logDir: string; label: string; signal?: AbortSignal; graceMs?: readonly [number, number] }): Promise<GateOutcome> {
   const attempts: GateAttempt[] = [];
   for (let attempt = 1; attempt <= gate.retries + 1; attempt += 1) {
