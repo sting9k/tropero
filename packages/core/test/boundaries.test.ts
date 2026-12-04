@@ -15,17 +15,14 @@ function sourceFiles(dir: string): string[] {
   });
 }
 
-/**
- * Mọi thứ một file import: câu `import`/`export … from` (cả khi trải nhiều dòng), `import "x"`, và `import("x")`.
- * Chữ `from "…"` nằm giữa một chuỗi văn bản không phải là import.
- */
+/** Covers `import`/`export … from` (also over several lines), `import "x"` and `import("x")`. A `from "…"` inside a string of text is not an import. */
 function imports(file: string): string[] {
   const source = readFileSync(file, "utf8");
   const statements = /^[ \t]*(?:import|export)\b[^;'"`]*?\bfrom\s+["']([^"']+)["']|^[ \t]*import\s+["']([^"']+)["']|\bimport\(\s*["']([^"']+)["']\s*\)/gm;
   return [...source.matchAll(statements)].map((match) => (match[1] ?? match[2] ?? match[3]) as string);
 }
 
-/** Gói nào được import gói nào (ROADMAP.md: D1, D2, D8, D74, D81). */
+/** Which package may import which (DECISIONS.md: D1, D2, D8, D74, D81). */
 const ALLOWED: Record<string, string[]> = {
   core: [],
   host: ["@tropero/core"],
@@ -33,7 +30,7 @@ const ALLOWED: Record<string, string[]> = {
   runtime: ["@tropero/core", "@tropero/host", "@tropero/ledger"],
   "host-paseo": ["@tropero/core", "@tropero/host", "@getpaseo/client", "@modelcontextprotocol/sdk"],
   definitions: ["@tropero/core", "@tropero/host", "yaml"],
-  // Git và điều người khai cho dự án là hai phụ thuộc ngoài, mỗi thứ một gói không biết gì về tropero.
+  // Git, and what the person declares for a project, are two outside dependencies: one package each, and neither knows tropero.
   git: [],
   project: ["@tropero/git"],
   orchestrator: ["@tropero/core", "@tropero/host", "@tropero/ledger", "@tropero/runtime", "@tropero/definitions", "@tropero/git", "@tropero/project"],

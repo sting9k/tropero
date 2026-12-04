@@ -1,11 +1,9 @@
 import { randomUUID } from "node:crypto";
 
-/** Kiểu có nhãn để không lẫn các loại id với nhau. */
 export type Brand<T, B extends string> = T & { readonly __brand: B };
 
-/** Id phiên trong sổ cái, ví dụ `ses_3f2a…`. */
 export type SessionId = Brand<string, "SessionId">;
-/** Id phiên do host cấp (Paseo: `agent.id`). */
+/** The id the host gives a session (Paseo: `agent.id`). */
 export type HostSessionId = Brand<string, "HostSessionId">;
 export type MessageId = Brand<string, "MessageId">;
 export type OperationId = Brand<string, "OperationId">;
