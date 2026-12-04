@@ -11,9 +11,7 @@ Two rules run through everything:
 
 ## Requirements
 
-- Node 24.2 or newer.
-- A Paseo daemon, 0.18.2 or newer, with Claude Code or Pi set up in it.
-- Git 2.38 or newer for everything that uses worktrees. With an older Git those features are off, and the daemon says so when it starts.
+Node 24.2 or newer, a Paseo daemon 0.18.2 or newer with Claude Code or Pi set up in it, and Git 2.38 or newer for worktrees. Details: [docs/operations.md](docs/operations.md#requirements).
 
 ## Install
 
@@ -33,17 +31,15 @@ Inside a clone, `npm run tropero -- <command>` runs the same commands from sourc
 
 ## First run
 
-Start the daemon next to a running Paseo daemon. It stays in the foreground:
-
 ```bash
 tropero serve
 ```
 
-Open a Lead in the project you want to work on:
-
 ```bash
 tropero lead --provider claude/claude-sonnet-5-5 --cwd /path/to/project
 ```
+
+The first starts the daemon, in the foreground. It looks for Paseo at `ws://127.0.0.1:6767/ws`; another address goes in `paseoUrl` ([docs/configuration.md](docs/configuration.md)). The second opens a Lead in your project. If the agent says it is not logged in, run `tropero room login claude` ([docs/rooms.md](docs/rooms.md#login)). The steps in full: [docs/usage.md](docs/usage.md#starting).
 
 Then talk to the Lead in the Paseo app. In another terminal:
 
