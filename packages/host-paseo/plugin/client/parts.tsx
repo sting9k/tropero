@@ -70,13 +70,16 @@ export interface Asking {
   input?: { label: string; placeholder: string; must?: string; optional?: boolean };
   /** Choices of the action, each a row of options of which the first is the usual one. `run` gets the chosen value of each row. */
   picks?: Array<{ label: string; options: Array<{ label: string; value: string }> }>;
-  run(text: string, picked: string[]): void;
+  /** More texts, none of them required, each with the text it starts as. `run` gets what they hold, in order. */
+  fields?: Array<{ label: string; placeholder: string; value?: string }>;
+  run(text: string, picked: string[], fields: string[]): void;
 }
 
 /** The step between pressing a button and the action: says what will happen, and takes the one text the action may need. */
 export function Confirm({ theme, asking, pending, close }: { theme: Theme; asking: Asking; pending: boolean; close(): void }) {
   const [typed, setTyped] = useState("");
   const [picked, setPicked] = useState<string[]>((asking.picks ?? []).map((pick) => pick.options[0]?.value ?? ""));
+  const [fields, setFields] = useState<string[]>((asking.fields ?? []).map((entry) => entry.value ?? ""));
   const text = typed.trim();
   const { input } = asking;
   const ready = !input || (input.must !== undefined ? text === input.must : input.optional === true || text !== "");
@@ -99,8 +102,14 @@ export function Confirm({ theme, asking, pending, close }: { theme: Theme; askin
           </View>
         ))}
         {input ? <TextInput accessibilityLabel={input.label} autoCapitalize="none" autoCorrect={false} value={typed} onChangeText={setTyped} placeholder={input.placeholder} placeholderTextColor={theme.colors.foregroundMuted} style={field(theme)} /> : null}
+        {(asking.fields ?? []).map((entry, row) => (
+          <View key={entry.label} style={{ gap: 6 }}>
+            <Text style={{ color: theme.colors.foregroundMuted }}>{entry.label}</Text>
+            <TextInput accessibilityLabel={entry.label} autoCapitalize="none" autoCorrect={false} value={fields[row] ?? ""} onChangeText={(value) => setFields(fields.map((kept, at) => (at === row ? value : kept)))} placeholder={entry.placeholder} placeholderTextColor={theme.colors.foregroundMuted} style={field(theme)} />
+          </View>
+        ))}
         <View style={{ flexDirection: "row", gap: 8 }}>
-          <Button theme={theme} tone={asking.tone} label={asking.label} disabled={pending || !ready} onPress={() => asking.run(text, picked)} />
+          <Button theme={theme} tone={asking.tone} label={asking.label} disabled={pending || !ready} onPress={() => asking.run(text, picked, fields.map((value) => value.trim()))} />
           <Button theme={theme} tone="plain" label="Cancel" onPress={close} />
         </View>
       </Modal.Content>

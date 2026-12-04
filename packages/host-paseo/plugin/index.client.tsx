@@ -5,6 +5,7 @@ import { useState, type ReactNode } from "react";
 import { Text } from "react-native";
 import { InboxScreen } from "./client/inbox-screen.tsx";
 import { OverviewScreen } from "./client/overview-screen.tsx";
+import { ProjectsScreen } from "./client/projects-screen.tsx";
 import { TreeScreen } from "./client/tree-screen.tsx";
 import { treeWatch } from "./shared/contracts.ts";
 
@@ -18,6 +19,7 @@ function Rows({ theme, currentScreen, openScreen }: PluginSidebarItemProps) {
     <>
       {row("overview", "Activity", "tropero")}
       {row("trees", "Network", "Sessions")}
+      {row("projects", "Folder", "Projects")}
       {row("inbox", "Inbox", "Waiting for you", waiting > 0 ? <Text style={{ color: theme.colors.statusWarning, fontWeight: "700" }}>{waiting}</Text> : undefined)}
     </>
   );
@@ -27,6 +29,7 @@ function Rows({ theme, currentScreen, openScreen }: PluginSidebarItemProps) {
 export default function contribute(client: PluginClientContext) {
   client.addScreen({ id: "overview", title: "tropero", Component: OverviewScreen });
   client.addScreen({ id: "trees", title: "Sessions", Component: TreeScreen });
+  client.addScreen({ id: "projects", title: "Projects", Component: ProjectsScreen });
   client.addScreen({ id: "inbox", title: "Waiting for you", Component: InboxScreen });
   client.addSidebarHeaderItem({ id: "tropero", title: "tropero", Component: Rows });
   return () => {};

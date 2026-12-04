@@ -5,6 +5,7 @@ import { isTroperoError, printable } from "@tropero/core";
 import { TrustStore, keyOf, loadRoster, locateProject, projectRoot, resolveRosterDirs, troperoHome, type AgentDefinition } from "@tropero/definitions";
 import { Rooms, loginCommand } from "@tropero/rooms";
 
+import { setTrust } from "./files.ts";
 import { age, dayBudgetLines, parseTokens, remoteLines, stopLines, tokens, treeRaisedLines, type Stopped } from "./say.ts";
 import { VERSION } from "./version.ts";
 
@@ -324,13 +325,7 @@ async function trigger(args: Parsed, io: CliIo): Promise<number> {
 }
 
 function trust(args: Parsed, io: CliIo, trusted: boolean): number {
-  const project = locateProject(args.positional[1] ?? process.cwd());
-  const store = new TrustStore(troperoHome());
-  if (trusted) store.trust(keyOf(project));
-  else store.untrust(keyOf(project));
-  // Trusting a repository trusts every worktree of it (D80): say so, since the user typed only one directory.
-  const scope = project.gitCommonDir === null ? project.root : `the Git repository at ${path.dirname(project.gitCommonDir)}, every worktree of it included`;
-  io.out(`${trusted ? "trusted" : "no longer trusted"}: ${scope}`);
+  io.out(setTrust(troperoHome(), args.positional[1] ?? process.cwd(), trusted));
   return 0;
 }
 
@@ -476,7 +471,7 @@ async function seat(role: "lead" | "manager" | "chief", args: Parsed, io: CliIo)
   const title = args.flags.get("title");
   // The mode belongs to the Lead; a supervising seat has none, and a mistyped `--mode` for one is refused by the daemon.
   const mode = args.flags.get("mode") ?? (role === "lead" ? config.get<string>("lead.mode") : undefined);
-  const created = await controlRequest<{ handle: string; hostSessionId: string; provider: string; cwd: string; mode: string; staff: string[]; mute: string[] }>(troperoHome(), "POST", "seat", {
+  const created = await controlRequest<{ said: string }>(troperoHome(), "POST", "seat", {
     role,
     provider,
     cwd,
@@ -484,19 +479,7 @@ async function seat(role: "lead" | "manager" | "chief", args: Parsed, io: CliIo)
     ...(prompt ? { prompt } : {}),
     ...(typeof title === "string" ? { title } : {}),
   });
-  const limits = role !== "lead" ? " (it supervises: it reads, and cannot change files or run commands)" : created.mode === "orchestrate" ? " (orchestrate: it reads and delegates, and cannot change files or run commands)" : "";
-  io.out(`${created.handle} is ready on ${created.provider} in ${created.cwd}${limits}`);
-  io.out(`Paseo agent: ${created.hostSessionId}`);
-  io.out(`Talk to it in the Paseo app, or run: paseo attach ${created.hostSessionId}`);
-  if (role !== "lead") io.out(created.staff.length > 0 ? `It supervises: ${created.staff.join(", ")}` : "It supervises no one yet.");
-  // A session's tool list is frozen when it opens (D59, D66): a session opened before it had a supervisor has no tool to write up.
-  if (created.mute.length > 0) {
-    const one = created.mute.length === 1;
-    const them = one ? "it" : "them";
-    io.out(
-      `${created.mute.join(", ")} ${one ? "was" : "were"} opened before ${one ? "it" : "they"} had a supervisor and cannot write to ${created.handle}: ${created.handle} can write to ${them}, but ${one ? "it" : "they"} can answer only through you until ${one ? "it gets" : "each gets"} a fresh session. When that is worth it, run: ${created.mute.map((name) => `tropero renew ${name}`).join("; ")}`,
-    );
-  }
+  io.out(created.said);
   return 0;
 }
 

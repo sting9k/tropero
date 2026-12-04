@@ -169,3 +169,28 @@ export function treeRaisedLines(root: string, now: TreeBudget): SaidLine[] {
   const able = { err: false, text: `${root} can start and continue agents. An agent that was stopped at the limit stays stopped until ${root} continues it.` };
   return now.state === "warned" ? [head, able, { err: false, text: "The tree is still close to the new limit." }] : [head, able];
 }
+
+export interface SeatOpened {
+  handle: string;
+  role: "lead" | "manager" | "chief";
+  hostSessionId: string;
+  provider: string;
+  cwd: string;
+  mode: string;
+  staff: string[];
+  mute: string[];
+}
+
+export function saidSeat(created: SeatOpened): string {
+  const limits = created.role !== "lead" ? " (it supervises: it reads, and cannot change files or run commands)" : created.mode === "orchestrate" ? " (orchestrate: it reads and delegates, and cannot change files or run commands)" : "";
+  const lines = [`${created.handle} is ready on ${created.provider} in ${created.cwd}${limits}`, `Paseo agent: ${created.hostSessionId}`, `Talk to it in the Paseo app, or run: paseo attach ${created.hostSessionId}`];
+  if (created.role !== "lead") lines.push(created.staff.length > 0 ? `It supervises: ${created.staff.join(", ")}` : "It supervises no one yet.");
+  // A session's tool list is frozen when it opens (D59, D66): a session opened before it had a supervisor has no tool to write up.
+  if (created.mute.length > 0) {
+    const one = created.mute.length === 1;
+    lines.push(
+      `${created.mute.join(", ")} ${one ? "was" : "were"} opened before ${one ? "it" : "they"} had a supervisor and cannot write to ${created.handle}: ${created.handle} can write to ${one ? "it" : "them"}, but ${one ? "it" : "they"} can answer only through you until ${one ? "it gets" : "each gets"} a fresh session. When that is worth it, run: ${created.mute.map((name) => `tropero renew ${name}`).join("; ")}`,
+    );
+  }
+  return lines.join("\n");
+}

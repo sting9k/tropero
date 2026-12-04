@@ -128,6 +128,44 @@ describe("tropero daemon", () => {
     }
   });
 
+  it("lists each project with what the user can do there, opens a session with the provider and mode of the settings file when none is named, and trusts a project, each in the words of the command line", async () => {
+    const s = await sandbox();
+    try {
+      await s.start();
+      await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
+      const root = realpathSync(s.home);
+      type Listed = { projects: Array<{ root: string; trusted: boolean; seats: Array<{ handle: string }>; acts: string[] }>; seat: unknown };
+      const listed = async () => {
+        const now = await controlRequest<Listed>(s.home, "GET", "projects");
+        return { seat: now.seat, projects: now.projects.map((project) => [project.root, project.trusted, project.seats.map((seat) => seat.handle), project.acts]) };
+      };
+      const post = (route: string, body: unknown) => controlRequest<{ said: string }>(s.home, "POST", route, body).then((done) => done.said, (error: Error) => `refused: ${error.message}`);
+      assert.deepEqual(await listed(), { seat: { provider: "", mode: "flexible", modes: ["flexible", "orchestrate"] }, projects: [[root, false, ["lead-1"], ["trust", "lead", "manager", "chief"]]] });
+
+      assert.equal(await post("seat", { role: "manager", cwd: root }), 'refused: A manager needs a provider and a model, for example "claude/claude-sonnet-5-5".');
+      await s.cli("config", "set", "lead.provider", "fake/model");
+      await s.cli("config", "set", "lead.mode", "orchestrate");
+      // The file is read at each request, as "tropero lead" reads it at each run: no restart is needed for these two.
+      assert.deepEqual((await listed()).seat, { provider: "fake/model", mode: "orchestrate", modes: ["flexible", "orchestrate"] });
+      assert.match(await post("seat", { role: "lead", cwd: root, title: "Shop" }), /^lead-2 is ready on fake\/model in \S+ \(orchestrate: it reads and delegates, and cannot change files or run commands\)\nPaseo agent: fake_2\nTalk to it in the Paseo app, or run: paseo attach fake_2$/);
+      assert.match(await post("seat", { role: "lead", cwd: root, provider: " fake/other ", mode: "flexible" }), /^lead-3 is ready on fake\/other in \S+\n/);
+      assert.match(await post("seat", { role: "manager", cwd: root }), /^manager-1 is ready on fake\/model in \S+ \(it supervises: it reads, and cannot change files or run commands\)\n(.+\n)+It supervises: lead-1, lead-2, lead-3$/);
+      assert.match(await post("seat", { role: "chief", cwd: root }), /^chief-1 is ready /);
+      assert.deepEqual((await listed()).projects, [[root, false, ["chief-1", "manager-1", "lead-1", "lead-2", "lead-3"], ["trust", "lead"]]]);
+      assert.equal(await post("seat", { role: "manager", cwd: root }), `refused: manager-1 is already the Manager of this project (the directory ${root}).`);
+
+      assert.equal(await post("trust", { dir: root, trusted: true }), `trusted: ${root}`);
+      assert.equal((await s.cli("trust", root)).out, `trusted: ${root}`);
+      assert.deepEqual((await listed()).projects, [[root, true, ["chief-1", "manager-1", "lead-1", "lead-2", "lead-3"], ["untrust", "lead"]]]);
+      assert.equal(await post("trust", { dir: root, trusted: false }), `no longer trusted: ${root}`);
+      assert.equal((await listed()).projects[0]?.[1], false);
+      assert.equal(await post("trust", { dir: root }), 'refused: "dir" and true or false in "trusted" are required.');
+      assert.deepEqual(s.log.filter((line) => line.startsWith("error")), []);
+    } finally {
+      await s.cleanup();
+    }
+  });
+
   it("lets the user give work to a Lead in a Manager's place, and asks the user before a worktree is removed with files that exist nowhere else", async () => {
     const s = await sandbox();
     try {

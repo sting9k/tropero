@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -264,6 +264,38 @@ describe("tropero's Paseo plugin, against a running tropero", () => {
       assert.deepEqual(await said("seat.renew", { session: "lead-1", mode: "fast" }), { ok: false, said: (await s.cli("renew", "lead-1", "--mode", "fast")).err.replace(/^error: /, "").replace("\n", " ") });
       assert.match((await said("seat.close", { session: "lead-1" })).said, /^lead-1 is closed, and its session \S+ is stopped\.$/);
       assert.deepEqual(await acts(), []);
+      assert.deepEqual(s.log.filter((line) => line.startsWith("error")), []);
+    } finally {
+      await s.cleanup();
+    }
+  });
+
+  it("lists on the projects screen what tropero allows in each project, opens a Lead from the form with tropero's own provider when that field is left empty, and trusts a project, in the command line's words", async () => {
+    const s = await sandbox();
+    try {
+      await s.start();
+      await s.cli("config", "set", "lead.provider", "fake/model");
+      await s.cli("lead", "--cwd", s.home);
+      const p = await plugin(s);
+      const root = realpathSync(s.home);
+      type Read = { ok: true; data: { projects: Array<{ name: string; root: string; kind: string; trusted: boolean; seats: Array<{ handle: string }>; acts: string[] }>; seat: unknown } };
+      const read = async () => (await p.rpc<Read>("projects.read")).data;
+      const said = (name: string, input: unknown) => p.rpc<{ ok: boolean; said: string }>(name, input);
+      const first = await read();
+      assert.deepEqual(first.seat, { provider: "fake/model", mode: "flexible", modes: ["flexible", "orchestrate"] });
+      assert.deepEqual(first.projects.map((project) => [project.name, project.root, project.kind, project.trusted, project.seats.map((seat) => seat.handle), project.acts]), [[path.basename(root), root, "folder", false, ["lead-1"], ["trust", "lead", "manager", "chief"]]]);
+
+      const opened = await said("seat.open", { role: "lead", cwd: root, mode: "orchestrate", title: "Shop", prompt: "Say hello." });
+      assert.match(opened.said, /^lead-2 is ready on fake\/model in \S+ \(orchestrate: it reads and delegates, and cannot change files or run commands\)\nPaseo agent: fake_2\n/);
+      assert.equal(opened.ok, true);
+      assert.ok((await s.received("fake_2")).some((text) => text.includes("Say hello.")), "the first message reaches the new session");
+      assert.deepEqual(await said("seat.open", { role: "lead", cwd: root, mode: "fast" }), { ok: false, said: 'Unknown Lead mode "fast". Use one of: flexible, orchestrate.' });
+      assert.match((await said("seat.open", { role: "chief", cwd: root })).said, /^chief-1 is ready on fake\/model .*\nIt supervises: lead-1, lead-2$/s);
+      assert.deepEqual((await read()).projects[0]?.acts, ["trust", "lead", "manager"], "there is one Chief, so no second one is offered");
+
+      assert.deepEqual(await said("project.trust", { dir: root, trusted: true }), { ok: true, said: (await s.cli("trust", root)).out });
+      assert.deepEqual([(await read()).projects[0]?.trusted, (await read()).projects[0]?.acts[0]], [true, "untrust"]);
+      assert.deepEqual(await said("project.trust", { dir: root, trusted: false }), { ok: true, said: `no longer trusted: ${root}` });
       assert.deepEqual(s.log.filter((line) => line.startsWith("error")), []);
     } finally {
       await s.cleanup();

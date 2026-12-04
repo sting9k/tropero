@@ -10,12 +10,13 @@ import { MIN_GIT, gitVersion } from "@tropero/git";
 import type { HostAdapter } from "@tropero/host";
 import { Ledger, SEAT_ROLES, type LeadMode, type SeatRole } from "@tropero/ledger";
 import { createMcpHandler } from "@tropero/mcp";
-import { MCP_SERVER_NAME, Orchestrator, TRIGGER_BODY_MAX, describeAnswer, describeDecision, haltedAll, overviewActs, type DayBudgetView, type InboxItem, type OrchestratorOptions, type ProjectWorkView, type RemoteLinks, type TreeView, type WorkOptions } from "@tropero/orchestrator";
+import { LEAD_MODES, MCP_SERVER_NAME, Orchestrator, TRIGGER_BODY_MAX, describeAnswer, describeDecision, haltedAll, overviewActs, projectActs, type DayBudgetView, type InboxItem, type OrchestratorOptions, type ProjectWorkView, type RemoteLinks, type TreeView, type WorkOptions } from "@tropero/orchestrator";
 import { Rooms } from "@tropero/rooms";
 import { Runtime } from "@tropero/runtime";
 
-import { DEFAULT_MAX_RSS_MB, DEFAULT_PORT } from "./config.ts";
-import { dayBudgetLines, parseTokens, remoteLines, said, saidClose, saidDayRaised, saidHalt, saidRenew, saidResume, stopLines, treeRaisedLines } from "./say.ts";
+import { DEFAULT_MAX_RSS_MB, DEFAULT_PORT, loadConfig } from "./config.ts";
+import { setTrust } from "./files.ts";
+import { dayBudgetLines, parseTokens, remoteLines, said, saidClose, saidDayRaised, saidHalt, saidRenew, saidResume, saidSeat, stopLines, treeRaisedLines } from "./say.ts";
 import { TriggerFiles } from "./triggers.ts";
 import { VERSION } from "./version.ts";
 
@@ -424,23 +425,60 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           log(`the user added ${add} tokens to the limit of ${raised.root}'s tree (now ${raised.budget.used} of ${raised.budget.limit} used)`);
           return send(200, { ...raised, said: said(treeRaisedLines(raised.root, raised.budget)) });
         }
+        if (req.method === "GET" && route === "projects") {
+          const { view } = await orchestrator.readEnvironment(query.get("filter"));
+          const work = orchestrator.workOverview();
+          const chief = orchestrator.trees().some((tree) => tree.role === "chief");
+          const settings = loadConfig(options.home);
+          return send(200, {
+            projects: view.projects.map((project) => {
+              const given = work.find((entry) => entry.project === project.key);
+              return { ...project, work: given?.work ?? [], queue: given?.queue ?? [], acts: projectActs(project, chief) };
+            }),
+            moreProjects: view.moreProjects,
+            unread: view.unread,
+            seat: { provider: settings.get<string>("lead.provider"), mode: settings.get<string>("lead.mode"), modes: LEAD_MODES },
+          });
+        }
+        if (req.method === "POST" && route === "trust") {
+          const body = (await readBody(req)) as { dir?: unknown; trusted?: unknown };
+          if (typeof body.dir !== "string" || typeof body.trusted !== "boolean") {
+            throw new TroperoError({ category: "invalid_request", operation: "control.trust", message: '"dir" and true or false in "trusted" are required.' });
+          }
+          const done = setTrust(options.home, body.dir, body.trusted);
+          log(`the user set ${done}`);
+          return send(200, { said: done });
+        }
         if (req.method === "POST" && route === "seat") {
           const body = (await readBody(req)) as { role?: unknown; provider?: unknown; cwd?: unknown; prompt?: unknown; title?: unknown; mode?: unknown };
-          if (typeof body.provider !== "string" || typeof body.cwd !== "string" || !SEAT_ROLES.includes(body.role as SeatRole)) {
-            throw new TroperoError({ category: "invalid_request", operation: "control.seat", message: `"role" (one of ${SEAT_ROLES.join(", ")}), "provider" and "cwd" are required.` });
+          if (typeof body.cwd !== "string" || !SEAT_ROLES.includes(body.role as SeatRole)) {
+            throw new TroperoError({ category: "invalid_request", operation: "control.seat", message: `"role" (one of ${SEAT_ROLES.join(", ")}) and "cwd" are required.` });
           }
+          // Left out, the provider and a Lead's mode are the settings file's as it is now: what "tropero lead" without flags uses (D56).
+          const settings = loadConfig(options.home);
+          const provider = typeof body.provider === "string" && body.provider.trim() !== "" ? body.provider.trim() : settings.get<string>("lead.provider");
+          if (!provider.includes("/")) {
+            throw new TroperoError({
+              category: "invalid_request",
+              operation: "control.seat",
+              message: `A ${body.role} needs a provider and a model, for example "claude/claude-sonnet-5-5".`,
+              nextAction: "Name one, or set it once with: tropero config set lead.provider <provider/model>",
+            });
+          }
+          const mode = body.mode ?? (body.role === "lead" ? settings.get<string>("lead.mode") : undefined);
           const seat = await orchestrator.openSeat({
             role: body.role as SeatRole,
-            provider: body.provider,
+            provider,
             cwd: body.cwd,
             // `openSeat` refuses an unknown value.
-            ...(body.mode !== undefined ? { mode: body.mode as LeadMode } : {}),
+            ...(mode !== undefined ? { mode: mode as LeadMode } : {}),
             ...(typeof body.prompt === "string" && body.prompt !== "" ? { prompt: body.prompt } : {}),
             ...(typeof body.title === "string" && body.title !== "" ? { title: body.title } : {}),
           });
           log(`${seat.role} ${seat.handle} created on ${seat.provider} in ${seat.mode} mode (${seat.hostSessionId})`);
           const { staff, mute } = orchestrator.supervisionOf(seat);
-          return send(200, { handle: seat.handle, id: seat.id, role: seat.role, hostSessionId: seat.hostSessionId, provider: seat.provider, cwd: seat.cwd, mode: seat.mode, staff, mute });
+          const created = { handle: seat.handle as string, id: seat.id, role: seat.role as SeatRole, hostSessionId: seat.hostSessionId, provider: seat.provider, cwd: seat.cwd, mode: seat.mode as string, staff, mute };
+          return send(200, { ...created, said: saidSeat(created) });
         }
         if (req.method === "POST" && route === "close") {
           const body = (await readBody(req)) as { session?: unknown };

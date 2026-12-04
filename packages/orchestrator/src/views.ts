@@ -5,7 +5,7 @@ import type { TreeBudgets } from "./budget.ts";
 import { plural, type NoticeView } from "./messages.ts";
 import type { RootHealth } from "./root-health.ts";
 import { staffOf, supervisorOf } from "./supervision.ts";
-import type { AgentState, AgentView, DayBudgetView, InboxItem, TreeNodeView, TreeView } from "./types.ts";
+import type { AgentState, AgentView, DayBudgetView, EnvironmentProject, InboxItem, TreeNodeView, TreeView } from "./types.ts";
 
 export interface ViewDeps {
   host: HostAdapter;
@@ -45,6 +45,16 @@ export function overviewActs(trees: TreeView[], stoppedAll: boolean, day: DayBud
     ...(stoppedAll || halted > 0 ? ["resume_all"] : []),
     ...(day.limit !== null ? ["raise_day"] : []),
   ];
+}
+
+/**
+ * What the user can do with one project (D128): any of `trust`, `untrust`, `lead`, `manager`, `chief`. A project has one Manager and
+ * there is one Chief, so those are listed only while the place is free. For example a trusted repository with a Manager, while a
+ * Chief is open: `["untrust", "lead"]`.
+ */
+export function projectActs(project: Pick<EnvironmentProject, "kind" | "trusted" | "seats">, chief: boolean): string[] {
+  if (project.kind === "missing") return [];
+  return [project.trusted ? "untrust" : "trust", "lead", ...(project.seats.some((seat) => seat.role === "manager") ? [] : ["manager"]), ...(chief ? [] : ["chief"])];
 }
 
 export class Views {

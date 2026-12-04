@@ -127,6 +127,37 @@ export const sessionCall = defineRpc({
   output: outcome,
 });
 
+/** The projects screen: `GET /control/projects`. `seat` is what a new session starts with when the form is left as it is. */
+export const project = z.object({
+  name: z.string(),
+  root: z.string(),
+  kind: z.string(),
+  trusted: z.boolean(),
+  seats: z.array(z.object({ handle: z.string(), role: z.string(), state: z.string(), supervisor: z.string().nullable(), agents: z.number(), work: z.string().nullable() })),
+  standing: z.array(z.string()),
+  work: z.array(z.object({ lead: z.string(), title: z.string(), state: z.string(), branch: z.string(), target: z.string(), ageMs: z.number(), standing: z.string() })),
+  queue: z.array(z.string()),
+  acts: z.array(z.string()),
+});
+
+export const projects = z.object({
+  projects: z.array(project),
+  moreProjects: z.number(),
+  unread: z.array(z.string()),
+  seat: z.object({ provider: z.string(), mode: z.string(), modes: z.array(z.string()) }),
+});
+
+export const projectsRead = defineRpc({ name: "projects.read", input: z.object({}), output: reading(projects) });
+
+export const projectTrust = defineRpc({ name: "project.trust", input: z.object({ dir: z.string(), trusted: z.boolean() }), output: outcome });
+
+// `tropero lead`, `tropero manager`, `tropero chief`. What is left out is tropero's to fill in, as for the command without that flag.
+export const seatOpen = defineRpc({
+  name: "seat.open",
+  input: z.object({ role: z.string(), cwd: z.string(), provider: z.string().optional(), mode: z.string().optional(), title: z.string().optional(), prompt: z.string().optional() }),
+  output: outcome,
+});
+
 export const attachAnswer = z.discriminatedUnion("attach", [
   z.object({ attach: z.literal(true), url: z.string(), token: z.string(), prompt: z.string() }),
   z.object({ attach: z.literal(false), why: z.string() }),
@@ -136,5 +167,7 @@ export type Tree = z.infer<typeof tree>;
 export type TreeNode = z.infer<typeof treeNode>;
 export type InboxItem = z.infer<typeof inboxItem>;
 export type Overview = z.infer<typeof overview>;
+export type Project = z.infer<typeof project>;
+export type Projects = z.infer<typeof projects>;
 export type Said = z.infer<typeof outcome>;
 export type TreeEvent = z.infer<(typeof treeWatch)["event"]>;
