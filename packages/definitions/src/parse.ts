@@ -6,7 +6,7 @@ import type { DefinitionLayer, ListPatch, RawDefinition } from "./schema.ts";
 const NAME_PATTERN = /^[a-z][a-z0-9-]*$/;
 
 const FOREIGN_FIELDS: Record<string, string> = {
-  tools: 'use "capabilities" (read, search, edit, shell, web)',
+  tools: 'use "capabilities" (read, search, edit, shell, web, skills)',
   excludeTools: 'use "capabilities" with a "-name" entry',
   noTools: 'use "capabilities: []"',
   noBuiltinTools: "it has no equivalent yet",

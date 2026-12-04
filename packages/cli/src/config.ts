@@ -71,16 +71,16 @@ const LIMITS: LimitRow[] = [
   ["compactionMinTokens", "compactionMinTokens", "integer", "Smallest context whose halving counts as a compaction", null, 1],
   ["renewNoteWaitSeconds", "renewNoteWaitMs", "seconds", 'How long "tropero renew" waits for the earlier session to write its handoff note'],
   ["deliveryMaxAttempts", "deliveryMaxAttempts", "integer", "Times tropero sends one update to a session without any sign it was read. After that an agent's task ends as failed (undeliverable), and a Lead, Manager or Chief is put in your inbox to renew", null, 1],
-  ["mailMaxChars", "mailMaxChars", "integer", "Most characters in one message from a Lead, Manager or Chief to another", null, 1],
+  ["mailMaxChars", "mailMaxChars", "integer", "Most characters in one message from a Lead, Manager or Chief to another, and in the text of a trigger's event", null, 1],
   ["mailMaxWaiting", "mailMaxWaiting", "integer", "Messages from one session that may wait unread for another; the next one is refused", null, 1],
   ["mailPerHour", "mailPerHour", "integer", "Messages one session may send to other sessions in an hour", null, 1],
   ["remoteMailNoticeHours", "remoteMailNoticeHours", "integer", "Hours a message to a session on another machine may wait undelivered before its sender is told, once; the message stays queued", null, 1],
   ["askMaxOpen", "askMaxOpen", "integer", "Questions one Manager or Chief may have waiting for you at once; the next one is refused", null, 1],
   ["approvalMaxOpen", "approvalMaxOpen", "integer", "Things one session may have waiting for your approval at once; the next request is refused", null, 1],
   ["approvalExpireHours", "approvalExpireHours", "integer", "Hours a request of a session, or an event of a trigger, waits for your approval before it lapses with nothing done; also how long an event may wait for the agent host, and how long a note about held events stays in the inbox", null, 1],
-  ["maxOpenSeats", "maxOpenSeats", "integer", "Leads, Managers and Chiefs open at once, from which a Chief can open no further one; your own commands are not limited", null, 1],
+  ["maxOpenSeats", "maxOpenSeats", "integer", "Leads, Managers and Chiefs open at once, from which a Chief or a trigger can open no further one; your own commands are not limited", null, 1],
   // Under a minute a step could be shorter than the sweep, and the time limit would count too little.
-  ["activeStepMaxSeconds", "activeStepMaxMs", "seconds", "Longest gap between two checks of an agent that counts as work; a longer one (the machine asleep) counts as this much", null, 60],
+  ["activeStepMaxSeconds", "activeStepMaxMs", "seconds", "Longest gap between two checks of an agent that counts as work; a longer one (the machine asleep) counts as this much. At least 60, so that an ordinary gap between checks counts in full", null, 60],
 ];
 
 const toFile = (kind: Kind, value: unknown): unknown =>
@@ -95,7 +95,7 @@ export const SETTINGS: Setting[] = [
   { key: "maxRssMb", kind: "integer", fallback: DEFAULT_MAX_RSS_MB, env: "TROPERO_MAX_RSS_MB", min: 1, describe: "Memory limit; above it the daemon stops cleanly and is restarted" },
   { key: "strict", kind: "boolean", fallback: false, describe: "Refuse a delegation when the provider cannot apply part of the agent definition" },
   { key: "rooms", kind: "boolean", fallback: true, describe: "Run agents with tropero's own agent configuration instead of this machine's" },
-  { key: "lead.provider", kind: "string", fallback: "", env: "TROPERO_LEAD_PROVIDER", describe: 'Provider and model for "tropero lead" when --provider is not given, and for a Lead a Manager gives work to; empty: that Lead runs on its Manager\'s provider' },
+  { key: "lead.provider", kind: "string", fallback: "", env: "TROPERO_LEAD_PROVIDER", describe: 'Provider and model for "tropero lead", "manager" and "chief" when --provider is not given, for a Lead a Manager gives work to or the Chief opens, and for the Manager a trigger opens; empty: that Lead runs on its Manager\'s provider' },
   { key: "lead.mode", kind: "string", fallback: "flexible", choices: LEAD_MODES, describe: 'Mode for "tropero lead" when --mode is not given, and for a Lead a Manager gives work to: flexible (the Lead may also work itself) or orchestrate (it only reads and delegates)' },
   {
     key: "retention.days",
@@ -131,7 +131,7 @@ export const SETTINGS: Setting[] = [
     fallback: 1,
     min: 1,
     max: MAX_CANDIDATES,
-    describe: "Most agents a Lead or agent may start on one task to compare what they commit; each costs a full agent, and it needs a required gate in the project. 1 turns it off",
+    describe: "Most agents a Lead may start on one task to compare what they commit; each costs a full agent, and it needs a required gate in the project. 1 turns it off",
   },
   { key: "limits.healthEverySeconds", kind: "seconds", fallback: DEFAULT_HEALTH_EVERY_MS / 1000, min: 1, describe: "How often agents are checked for stalls, compaction and strangers" },
   ...LIMITS.map(

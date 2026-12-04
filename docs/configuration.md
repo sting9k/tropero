@@ -12,7 +12,7 @@ A dotted name is a nested key: `limits.taskMaxTurns` is `{"limits": {"taskMaxTur
 
 ## Rules
 
-- **Read at start.** The daemon reads its settings when it starts and keeps them until it stops. After a change, restart `tropero serve`. The two `lead.*` settings are read by `tropero lead` each time it runs.
+- **Read at start.** The daemon reads its settings when it starts and keeps them until it stops. After a change, restart `tropero serve`. The two `lead.*` settings are read twice: by `tropero lead` each time it runs, and by the daemon when it starts, for the Leads a Manager gives work to and the Leads the Chief opens. For those, restart `tropero serve` too.
 - **Three sources.** A flag of `serve` wins over an environment variable, and a variable wins over the file. `tropero config` shows which source is in effect for each setting.
 - **No silent fallback.** A setting the daemon does not know, or a value of the wrong kind or out of range, stops it from starting, and the message names the setting. A mistyped limit never quietly becomes the default (D30).
 - **Units.** Times are in seconds. Token counts are input plus output tokens; tokens read from cache are counted apart and never against a limit.
@@ -42,7 +42,7 @@ This table is printed from the code; a test fails when the two differ.
 | `maxRssMb` | `1536` | `TROPERO_MAX_RSS_MB` | Memory limit; above it the daemon stops cleanly and is restarted |
 | `strict` | `false` |  | Refuse a delegation when the provider cannot apply part of the agent definition |
 | `rooms` | `true` |  | Run agents with tropero's own agent configuration instead of this machine's |
-| `lead.provider` | (empty) | `TROPERO_LEAD_PROVIDER` | Provider and model for "tropero lead" when --provider is not given, and for a Lead a Manager gives work to; empty: that Lead runs on its Manager's provider |
+| `lead.provider` | (empty) | `TROPERO_LEAD_PROVIDER` | Provider and model for "tropero lead", "manager" and "chief" when --provider is not given, for a Lead a Manager gives work to or the Chief opens, and for the Manager a trigger opens; empty: that Lead runs on its Manager's provider |
 | `lead.mode` | `flexible` |  | Mode for "tropero lead" when --mode is not given, and for a Lead a Manager gives work to: flexible (the Lead may also work itself) or orchestrate (it only reads and delegates) |
 | `retention.days` | `90` |  | Days tropero keeps the text of finished work: each task and its report, questions and notes, messages between sessions, and older records of what you said. After that only the outline stays: who gave what to whom, when, the criteria and the status. 0 keeps the text for good |
 | `attach.providers` | `claude` |  | With tropero's Paseo plugin installed: providers whose sessions get tropero's tools when you open them yourself in the Paseo app, separated by commas. Such a session becomes a Lead the first time it uses one. Empty: none |
@@ -50,7 +50,7 @@ This table is printed from the code; a test fails when the two differ.
 | `peers.remote` | `false` |  | With peers.enabled: let Leads and Managers also write to the Leads and Managers of a tropero on another machine, over the Paseo hosts this machine's Paseo is connected with. Needs the same two settings on the other machine |
 | `peers.name` | (empty) |  | Name this machine gives itself to tropero on other machines, as in lead-1@name; a machine that registered this one with "paseo host add --label" uses that label instead. Empty: a short form of the id of this machine's Paseo |
 | `delegate.models` | (empty) | `TROPERO_DELEGATE_MODELS` | Models a Lead or agent may choose for one delegation, as provider/model; empty means every agent runs on the model of its type |
-| `delegate.candidates` | `1` |  | Most agents a Lead or agent may start on one task to compare what they commit; each costs a full agent, and it needs a required gate in the project. 1 turns it off |
+| `delegate.candidates` | `1` |  | Most agents a Lead may start on one task to compare what they commit; each costs a full agent, and it needs a required gate in the project. 1 turns it off |
 | `limits.healthEverySeconds` | `300` |  | How often agents are checked for stalls, compaction and strangers |
 | `limits.maxActiveAgents` | `5` |  | Agents one owner may run at the same time |
 | `limits.maxAgentDepth` | `2` |  | Levels below a Lead: 2 is Lead, agent, agent's agent |
@@ -91,15 +91,15 @@ This table is printed from the code; a test fails when the two differ.
 | `limits.compactionMinTokens` | `30000` |  | Smallest context whose halving counts as a compaction |
 | `limits.renewNoteWaitSeconds` | `120` |  | How long "tropero renew" waits for the earlier session to write its handoff note |
 | `limits.deliveryMaxAttempts` | `5` |  | Times tropero sends one update to a session without any sign it was read. After that an agent's task ends as failed (undeliverable), and a Lead, Manager or Chief is put in your inbox to renew |
-| `limits.mailMaxChars` | `4000` |  | Most characters in one message from a Lead, Manager or Chief to another |
+| `limits.mailMaxChars` | `4000` |  | Most characters in one message from a Lead, Manager or Chief to another, and in the text of a trigger's event |
 | `limits.mailMaxWaiting` | `5` |  | Messages from one session that may wait unread for another; the next one is refused |
 | `limits.mailPerHour` | `20` |  | Messages one session may send to other sessions in an hour |
 | `limits.remoteMailNoticeHours` | `24` |  | Hours a message to a session on another machine may wait undelivered before its sender is told, once; the message stays queued |
 | `limits.askMaxOpen` | `3` |  | Questions one Manager or Chief may have waiting for you at once; the next one is refused |
 | `limits.approvalMaxOpen` | `5` |  | Things one session may have waiting for your approval at once; the next request is refused |
 | `limits.approvalExpireHours` | `24` |  | Hours a request of a session, or an event of a trigger, waits for your approval before it lapses with nothing done; also how long an event may wait for the agent host, and how long a note about held events stays in the inbox |
-| `limits.maxOpenSeats` | `12` |  | Leads, Managers and Chiefs open at once, from which a Chief can open no further one; your own commands are not limited |
-| `limits.activeStepMaxSeconds` | `300` |  | Longest gap between two checks of an agent that counts as work; a longer one (the machine asleep) counts as this much |
+| `limits.maxOpenSeats` | `12` |  | Leads, Managers and Chiefs open at once, from which a Chief or a trigger can open no further one; your own commands are not limited |
+| `limits.activeStepMaxSeconds` | `300` |  | Longest gap between two checks of an agent that counts as work; a longer one (the machine asleep) counts as this much. At least 60, so that an ordinary gap between checks counts in full |
 <!-- settings:end -->
 
 ## Settings of a project

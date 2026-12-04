@@ -1039,7 +1039,7 @@ async function config(args: Parsed, io: CliIo): Promise<number> {
     const entry = loadConfig(home).entries.find((candidate) => candidate.key === key);
     io.out(action === "set" ? `${key} = ${shown(written.value)} in ${written.file}` : `${key} removed from ${written.file}; the default is ${shown(written.value)}`);
     if (entry && entry.source !== "config.json" && entry.source !== "default") io.out(`Note: ${entry.source} is set and overrides the file; the value in effect is ${shown(entry.value)}.`);
-    io.out(key.startsWith("lead.") ? '"tropero lead" reads this each time it runs; the daemon does not need a restart.' : 'The daemon reads the file when it starts: restart "tropero serve" to apply this.');
+    io.out(key.startsWith("lead.") ? '"tropero lead" reads this each time it runs. The daemon read it when it started, for the Leads a Manager or the Chief opens: restart "tropero serve" for those.' : 'The daemon reads the file when it starts: restart "tropero serve" to apply this.');
     return 0;
   }
   if (action !== undefined) throw new Error(`unknown config command "${action}"; use "tropero config", "tropero config set <setting> <value>" or "tropero config unset <setting>"`);

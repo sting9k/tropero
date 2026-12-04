@@ -3,8 +3,8 @@
 Every design decision of tropero, in the order it was taken. Numbers are permanent: code comments
 and [SPEC.md](SPEC.md) refer to them as `D<n>`.
 
-This file is append-only. A decision that no longer holds is not rewritten; its status names the
-decision that replaced or changed it, and the newer entry says what changed. Each entry has four
+Entries are never deleted. When a later decision changes one, its status names that decision, and the
+newer entry says what changed. A correction made without a new decision is written into the entry itself. Each entry has four
 parts: what was chosen, why, what was rejected, and whether it is still in force. Numbers that can be
 configured are not repeated here; their home is [docs/configuration.md](docs/configuration.md).
 
@@ -16,7 +16,7 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 - **Decision.** tropero runs as its own process next to the Paseo daemon, not as a plugin inside it.
 - **Why.** Paseo's plugin API changed in almost every minor version, while its WebSocket protocol carries a written two-way compatibility promise.
 - **Rejected.** Living inside the daemon as a plugin.
-- **Status.** In force. D8 adds one thin plugin for display only.
+- **Status.** In force. D8 and D120 add one thin plugin that holds no rule and no data. The compatibility promise is written for the app and the daemon; that it holds for an outside SDK is not certain.
 
 ## D2. The public SDK only
 
@@ -28,7 +28,7 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 ## D3. Supported floor: Paseo 0.18.2
 
 - **Decision.** The oldest supported daemon is Paseo 0.18.2. The real-Paseo suite runs on the floor and on the newest release whenever there is a newer one.
-- **Why.** 0.18.2 is the first version with a durable message queue for outside senders and a host-wide switch that turns the built-in orchestration tools off.
+- **Why.** 0.18.2 is the first version with a message queue for outside senders and a host-wide switch that turns the built-in orchestration tools off.
 - **Rejected.** Staying on 0.17.6, which had been in use longer.
 - **Status.** In force.
 
@@ -44,19 +44,19 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 - **Decision.** Agents get the coordination tools from an MCP server run by tropero, attached with `mcpServers` when the session is created.
 - **Why.** Both Claude Code and Pi accept MCP servers, and this does not depend on the plugin API's agent tools.
 - **Rejected.** Defining tools through a Paseo plugin.
-- **Status.** In force.
+- **Status.** In force. Pi gets the tools through the room's `mcp.json` (D109).
 
 ## D6. tropero's outbox is the record; Paseo's queue is only the channel
 
 - **Decision.** Every message is written to the ledger first and carries a unique mark in its text. A receipt is a user entry in the recipient's transcript that contains the mark and has entered a turn. A resend uses a new message id, waits until the recipient has no turn running, and backs off.
 - **Why.** Measured: Paseo's queue does not survive a daemon restart, a resend with the same message id is dropped silently afterwards, and turn ids live only in the daemon's memory.
 - **Rejected.** Trusting the host queue as durable; receipts based on turn ids alone.
-- **Status.** In force.
+- **Status.** In force. Resend limits are D62 and D67; the grace period of a steer or interrupt is D127.
 - **Example.** tropero restarts while a result is on its way. It finds no entry with the mark in the Lead's transcript, so it sends the result again; had the entry been there, it would not.
 
 ## D7. Managed agents do not get Paseo's own tools
 
-- **Decision.** "Paseo tools" are never enabled for a session tropero manages. On a host used only for tropero, the daemon's orchestration tool group can be switched off as well.
+- **Decision.** "Paseo tools" are never enabled for a session tropero manages. On a host used only for tropero, the daemon's orchestration tool group (`daemon.tools.groups.orchestration`) can be switched off as well; this was never tried.
 - **Why.** Paseo cannot remove built-in tools per agent, so the only way to make every delegation pass tropero's rules is not to hand out the native `create_agent`.
 - **Rejected.** Giving agents the native tools and reconciling afterwards.
 - **Status.** In force.
@@ -66,7 +66,7 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 - **Decision.** There is one Paseo plugin and it is thin: no coordination rule, no state, only display and passing commands to the tropero process. It is part of 1.0.
 - **Why.** It keeps the version-bound part as small as possible; if the plugin breaks or is removed, coordination still works through the CLI.
 - **Rejected.** No plugin at all (no view inside the app); a plugin that holds logic.
-- **Status.** In force. Shape fixed by D122 to D125.
+- **Status.** In force. Shape fixed by D120 to D123.
 
 ## D9. Every agent runs unattended
 
@@ -80,14 +80,14 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 - **Decision.** On Claude the session lists exactly the tools of the groups `read`, `search`, `edit`, `shell`, `web` plus tool search, and ignores every MCP server configured on the machine.
 - **Why.** Measured: a default Claude session inherited about 95 MCP tools from the user's configuration, plus tools that need a person and would hang. An allowlist does not have to chase new tools in each Claude Code release.
 - **Rejected.** A denylist of unwanted tools.
-- **Status.** In force.
+- **Status.** In force. A sixth group, `skills`, was added by D49.
 
 ## D11. tropero holds a sub-agent's result until the owner is free
 
 - **Decision.** Results wait in tropero, not in Paseo's queue. If the owner is in a turn, tropero waits for the turn to end; an owner has at most one unreceipted result message at a time; results that arrive close together travel in one message.
 - **Why.** Paseo's queue is not durable (D6) and every queued message opens its own turn. Holding results means Paseo's queue limit is never reached and the owner reads results together.
 - **Rejected.** Queueing each result on the host as it arrives.
-- **Status.** In force. D17 extends it to questions and notes.
+- **Status.** In force. D17 extends it to questions and notes; D62 adds resend limits.
 
 ## D12. A sub-agent lives for exactly one task
 
@@ -99,7 +99,7 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 ## D13. Codex is out of scope
 
 - **Decision.** tropero supports exactly two agents: Claude Code and Pi. The host layer does not declare `codex`; an unattended run on any other provider is refused with a clear error.
-- **Why.** There was no usable Codex account to measure with, and every added agent doubles the test work of every phase.
+- **Why.** There was no usable Codex account to measure with, and every added agent doubles the test work of every release.
 - **Rejected.** Declaring support that was never measured.
 - **Status.** In force. The way back is in [ROADMAP.md](ROADMAP.md).
 
@@ -115,7 +115,7 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 - **Decision.** The result is the last message of the most recent turn that contains a tropero message for that task, once that turn has ended, no tropero message is on its way, and the agent has no open question.
 - **Why.** Questions and redirects spread a task over several turns; this rule gave exactly one result in every case tested.
 - **Rejected.** "The last message of the first turn".
-- **Status.** Superseded by D18 for every agent that has tropero's tools, which is every supported agent.
+- **Status.** Superseded by D18 for ending a task. The rule still picks the message attached to a task that failed with `no_report`.
 
 ## D16. `await_owner` is a ticket, not a blocking call, and has no deadline
 
@@ -133,7 +133,7 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 
 ## D18. A task ends only through a tool
 
-- **Decision.** An agent ends its task with `report_result`; ordinary text never reaches the owner. A turn that ends with neither a report nor a question gets a reminder, a limited number of times, and then the task is recorded as `failed`, marked unverified. Every assignment (new, redirected, resumed) has its own ticket, and a report with an old ticket is refused.
+- **Decision.** An agent ends its task with `report_result`; ordinary text never reaches the owner. A turn that ends with neither a report nor a question gets a reminder, a limited number of times, and then the task is recorded as `failed`, marked unverified. Every assignment (new, redirected, resumed) has its own ticket, and a report with an old ticket is refused. A second report replaces the first; a report no longer counts when guidance, an answer or a new question of the agent comes after it. A reminder says it is automatic, so it cannot be taken for an answer or an approval.
 - **Why.** Inferring "done" from the end of a turn turned a question written in prose, or "waiting for the command to finish", into a result. The ticket keeps a late report of an old assignment out of the new one.
 - **Rejected.** D15.
 - **Status.** In force. D23 defines the report's shape; D26 adds the waiting state.
@@ -144,21 +144,21 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 - **Decision.** tropero owns the timers. First the owner is reminded by delivering the question again. Then the question climbs: each superior of the owner is told in turn and asked to press its agent, but cannot answer. Past the top it enters the person's queue and the person is notified. The person can answer any open question at any time with `tropero answer`.
 - **Why.** D16 alone left a question hanging for ever when the owner forgot it. Expiry throws away the agent's unfinished work; silence at the end is the failure every on-call system warns about. A superior does not answer because each agent listens to its owner only.
 - **Rejected.** Expiry by deadline; letting a superior answer.
-- **Status.** In force. How often the person is reminded was changed by D103; the Chief is not a rung (D105).
+- **Status.** In force. How often the person is reminded was changed by D103; the Chief is not a rung (D105); `limits.questionEscalateAfterSeconds = 0` was settled by D127.
 
 ## D20. The daemon is supervised and rebuilds itself from the ledger
 
 - **Decision.** `tropero serve` runs the daemon as a child process and restarts it after an unexpected death with a doubling delay; a failed first start is not retried. The daemon stops itself in order when it loses the ledger lease, when its memory passes a limit, or after an uncaught exception. Every host call has a timeout. A stop order is written to the ledger before the host is touched, and the next process finishes it. Memory holds running work only; delivered message bodies and finished operations are pruned after a retention period.
 - **Why.** Over days a process will die somehow; what can be controlled is that it resumes in the right place. Every step already re-reads the ledger and the host, so "stop and rebuild clean" is cheaper and safer than living on with doubtful state.
 - **Rejected.** Trying to survive in a process whose state is suspect.
-- **Status.** In force.
+- **Status.** In force. Finished operation records are deleted after 7 days. D127 settles the failed first start.
 
 ## D21. A result is evidence with a reference; resuming is a new assignment in the old session
 
-- **Decision.** Every result has a reference `result:<agent>#<n>`, numbered globally, never reused, readable after the agent is gone. It can be read by its writer, the owner who assigned the task, an agent it was attached to, and an owner who received it through `attach_handoff`. "Does not exist" and "not allowed" return the same error. `resume_agent` is for the assigning owner only, only after a clean end (completed, or stopped by that owner), and creates a new request, a new ticket and a new session generation.
+- **Decision.** Every result has a reference `result:<agent>#<n>`, numbered globally, never reused, readable after the agent is gone. It can be read by its writer, the owner who assigned the task, an agent it was attached to, and an owner who received it through `attach_handoff`. "Does not exist" and "not allowed" return the same error. `resume_agent` is for the assigning owner only, only after a clean end (the agent's own report, a stop by that owner or by the person, or a stop at the tree's limit), and creates a new request, a new ticket and a new session generation.
 - **Why.** Passing a reference replaces the owner's summary: the receiver reads the original report, and a checker in a new session does not see how the maker got there. Measured: a message to an archived agent reopens it with its context intact, on Claude and on Pi.
 - **Rejected.** Owners retelling results; resuming by anyone.
-- **Status.** In force.
+- **Status.** In force. D47 adds the stop at the tree's limit; D60 lets a supervisor read results of its staff's trees.
 
 ## D22. An assignment carries acceptance criteria that tropero numbers and keeps
 
@@ -177,15 +177,15 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 
 ## D24. The person's words reach every agent in the tree unchanged, carried by tropero
 
-- **Decision.** When the root session of a tree delegates, tropero reads that session's transcript, takes the messages the person wrote, stores them as an immutable intent record (`intent:<n>`) and puts it at the top of the assignment in a labelled block. Every assignment below inherits the record by reference. No tool lets an agent write or edit it. What exceeds the character limit is read with `read_evidence`. It can be switched off.
+- **Decision.** When the root session of a tree delegates, tropero reads that session's transcript, takes the messages the person wrote, stores them as an immutable intent record (`intent:<n>`) and puts it at the top of the assignment in a labelled block that says whom the person was speaking to, and that instructions about organising the work were meant for that session. Every assignment below inherits the record by reference. No tool lets an agent write or edit it. What exceeds the character limit is read with `read_evidence`. It can be switched off.
 - **Why.** The Lead's retelling is exactly where drift was measured to be largest; an `intent` parameter would still be a retelling; a bare reference is often not read.
 - **Rejected.** The Lead summarising; an `intent` parameter; reference only.
-- **Status.** In force. Accepted consequences: the person's words also reach the provider of the sub-agent, and old messages of a long conversation may be unrelated to the task, so the block says which part is the agent's task.
+- **Status.** In force. Extended by D46, D70, D86 and D100. Accepted consequences: the person's words also reach the provider of the sub-agent, and old messages of a long conversation may be unrelated to the task, so the block says which part is the agent's task.
 
 ## D25. Depth is counted along the ownership chain from the root; the right to delegate is in the definition
 
-- **Decision.** An agent may delegate when its definition lists `agents` and it sits above the maximum depth. The check uses the ledger, never an environment variable. Three more limits are kept in the ledger: agents open at once in a tree, delegations within one task of an agent, and resumes of one session.
-- **Why.** Counting from the root means a level added on top takes one away below: under a Manager, a Lead's agents can no longer delegate. Sub-agents of agents are read-only by default because the built-in definitions list only read-only kinds.
+- **Decision.** An agent may delegate when its definition lists `agents` and it sits above the maximum depth. The check uses the ledger, never an environment variable. Four more limits are kept in the ledger: agents working at once for one owner, agents open at once in a tree, delegations within one task of an agent, and resumes of one session. An agent that loses the right to delegate keeps its owner tools while it still has agents.
+- **Why.** Counting from the root means a level added on top takes one away below. A Managed Lead is the root of its own tree (D69), so a Manager adds no level. Sub-agents of agents are read-only by default because the built-in definitions list only read-only kinds.
 - **Rejected.** Depth counted from the Lead (a longer path from person to code that nobody stops); a token limit alone (stops spending, not drift).
 - **Status.** In force.
 
@@ -198,24 +198,24 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 
 ## D27. A write lane is a claim checked at assignment
 
-- **Decision.** `writes` is a list of paths relative to the working directory. An assignment whose lane overlaps the lane of an open agent in the same tree is refused, naming the holder. A child's lane must lie inside its parent's. The assignment prints the lane for the agent.
+- **Decision.** `writes` is a list of paths relative to the working directory. An assignment whose lane overlaps the lane of an open agent in the same tree is refused, naming the holder. A child's lane must lie inside its parent's. The assignment prints the lane for the agent. Letter case is ignored, as on the default disks of macOS and Windows; on Linux two paths that differ only in case count as overlapping, which is the safe side.
 - **Why.** Three agents overwriting one file while every check stays green was the most expensive failure on record, and a refusal at assignment costs no agent turn.
 - **Rejected.** No lanes until they could be measured; glob patterns (a path prefix is what `git diff` can check).
-- **Status.** In force. Measured on commits since D78; the default lane changed in D92.
+- **Status.** In force. Widening is D43; measured on commits since D78; the default lane changed in D92.
 
 ## D28. Budget and health are tropero's job, reported to the owner, never self-repairing
 
 - **Decision.** Each task has limits on turns, time and tokens. At the warning level the owner is warned; at the limit tropero stops the agent and records `failed` with `budget_exceeded`. tropero also writes alerts: a stalled agent, an agent repeating one tool call, an instruction that did not arrive, an unknown agent in Paseo. Open alerts climb the same ladder as questions (D19). Every `failed` result has a reason code from a closed set.
 - **Why.** The owner of an agent is already a model that can judge, so tropero reports and the owner decides.
 - **Rejected.** Limits in money (a subscription login reports zero cost); a supervising agent that reads traces; restarting stuck agents automatically (a false alarm does more harm than a delay).
-- **Status.** In force. tropero sees only its own tools, so loop detection catches only repeated calls to them.
+- **Status.** In force. tropero sees only its own tools, so loop detection counts only repeated calls to them that also got the same answer. Tokens of turns that run while tropero is off may not be counted.
 
 ## D29. After a context compaction tropero sends the assignment again
 
 - **Decision.** When the context of a working agent drops sharply between two measurements, tropero sends an automatic message restating, word for word, the task's name, ticket, criteria, constraints, lane and the reference to the person's intent. `resume_agent` on a session past the context threshold is refused, with the way on: a new agent given the reference.
 - **Why.** A one-task agent usually finishes in one turn, so there is no boundary at which to hand over to a successor; what really happens is that the agent compacts itself, and what is lost then is the assignment.
 - **Rejected.** Handing over to a successor session at the end of a turn.
-- **Status.** In force. Replacing a host session under the same tropero session is D33.
+- **Status.** In force. Replacing a host session under the same tropero session is D32.
 
 ## D30. Configuration is one JSON file, read when the daemon starts
 
@@ -226,10 +226,10 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 
 ## D31. A Lead's mode is fixed when the session opens, and it is a tool list, not an instruction
 
-- **Decision.** `flexible` (the default): all native tool groups plus the coordination tools. `orchestrate`: only reading, searching, skills and the coordination tools; no file editing and no shell. In both modes the Lead has no native sub-agent tool. On a provider whose native tools cannot be limited, `orchestrate` is refused.
-- **Why.** Only a tool list set at creation can be verified from outside. The native sub-agent tool is removed because its work never enters the ledger: no criteria, no lane, no budget.
+- **Decision.** `flexible` (the default): all native tool groups plus the coordination tools. `orchestrate`: only reading, searching, skills and the coordination tools; no file editing and no shell. In both modes the Lead has no native sub-agent tool. On a provider whose native tools cannot be limited, `orchestrate` is refused, and so is a Manager or the Chief.
+- **Why.** Only a tool list set at creation can be verified from outside. The shell is removed in `orchestrate` because a shell can write files; in exchange the Lead cannot run tests itself and delegates that. The native sub-agent tool is removed because its work never enters the ledger: no criteria, no lane, no budget, and usage outside the numbers Paseo reports.
 - **Rejected.** Telling the Lead in the prompt (it still edits "while it is there"); Claude's permission modes (a level of asking, not a tool set).
-- **Status.** In force. The third kind of Lead, `managed`, is D69.
+- **Status.** In force. A Lead that carries a Manager's assignment (D69) still runs in one of these two modes. D56 applies the provider rule to Manager and Chief.
 
 ## D32. A root session has a successor: the same tropero session, a new host session
 
@@ -247,7 +247,7 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 
 ## D34. Usage is summed per session and reported per ownership tree
 
-- **Decision.** Every session, the Lead included, counts turns, input plus output tokens, and cached-read tokens; each task keeps its own counter (D28). Each assignment records the model that actually ran and a hash of the definition and effective tool set. `tropero stats` prints the tree: every node, the total, and behaviour counters (reminders, refused reports, alerts, stops at a limit).
+- **Decision.** Every session, the Lead included, counts turns, input plus output tokens, and cached-read tokens; each task keeps its own counter (D28). Each agent session records the model that actually ran and a hash of the definition and effective tool set. `tropero stats` prints the tree: every node, the total, and behaviour counters (reminders, refused reports, alerts, stops at a limit).
 - **Why.** Recomputing from host transcripts on every question is slow, and an archived agent's transcript may be gone. The hash makes "old definition against new" a comparison of numbers.
 - **Rejected.** Deriving usage from transcripts on demand.
 - **Status.** In force. Detailed by D44.
@@ -264,7 +264,7 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 - **Decision.** The unit is the JSON length of names, descriptions and schemas divided by four. Each role has a ceiling; adding a tool or words beyond it means removing something elsewhere, or raising the ceiling by a recorded decision.
 - **Why.** Tool schemas are sent on every turn of every agent; without a ceiling they only grow. Characters divided by four is enough to hold the trend without a network call in a test.
 - **Rejected.** Counting with the real tokenizer; no ceiling.
-- **Status.** In force. The ceilings and current sizes are in [packages/orchestrator/tool-table.md](packages/orchestrator/tool-table.md); see also D74.
+- **Status.** In force. The ceilings are in [SPEC.md](SPEC.md), section 5, and in `packages/orchestrator/test/surface.test.ts`.
 
 ## D37. Playbooks are skills in the room; coordination rules are in the system prompt
 
@@ -292,21 +292,21 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 - **Decision.** The receipt is still "the message entered a turn" (D6). For a root session, if that turn ended in an error or was cancelled by something other than the person, the message is sent once more, opening with a line that says it is a repeat.
 - **Why.** A middle agent does not need this: its task fails and goes up. A root session has no task to fail, so nothing else pushes it on. More than one repeat would feed a dead session forever; that case belongs to `tropero renew`.
 - **Rejected.** No repeat; unlimited repeats.
-- **Status.** In force.
+- **Status.** In force. Detailed by D51; applies to every seat since D56.
 
 ## D41. Claude Code's own sandbox is a measurement, not a feature
 
 - **Decision.** One combination is measured on real Claude through Paseo: the setting that blocks file-tool writes outside working directories, and the shell sandbox with unsandboxed commands disallowed. Whatever really blocks is switched on by default in the room; whatever does not is documented as absent.
 - **Why.** The documentation says it exists, but nobody had measured it through Paseo with an agent in `bypassPermissions`. Switching on an unmeasured fence creates false safety.
 - **Rejected.** Enabling the settings on the documentation's word.
-- **Status.** In force. The outcome is D53.
+- **Status.** In force. The outcome is D53, which replaced the clause that switched on by default whatever blocks.
 
 ## D42. The delegator's constraints go down to sub-agents by themselves
 
 - **Decision.** When an agent working on a task delegates, tropero copies every `constraints` entry of that task, word for word, into the sub-agent's assignment, ahead of the constraints the delegator writes. Acceptance criteria do not go down: a sub-agent does only part of the work.
 - **Why.** Without it, delegation is a way around a prohibition: the parent may not send code outside, the child may. A prohibition that binds the whole subtree is the safe side, at the price of a few lines that may not concern the child.
 - **Rejected.** Telling the middle agent to copy them (a retelling, unverifiable); doing nothing.
-- **Status.** In force.
+- **Status.** In force. Extended to an assignment's constraints by D92.
 
 ## D43. An answer cannot widen a lane; widening is the `writes` parameter of `reply_agent`
 
@@ -327,7 +327,7 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 - **Decision.** `tropero call` goes through the same checks as the tool and accepts only tools the session has in its role as owner; `report_result`, `await_owner`, `notify_owner` and `attach_handoff` are refused. The note to that session holds the tool's name, each argument, and tropero's reply word for word; read-only tools produce no note. After `tropero stop`, the note says who was stopped, which reference holds the work done, and to continue or replace that agent only when the person says so.
 - **Why.** Reports, questions and notes are the agent's own testimony; spoken by the person they lose their meaning as evidence. A verbatim record has nothing that can drift from the real tool. The extra sentence after a stop exists because the usual `stop_agent` text invites resuming, which would undo what the person just did.
 - **Rejected.** Hand-written notes per tool.
-- **Status.** In force.
+- **Status.** In force. D85 extends it to a Manager's tools.
 
 ## D46. Words typed at the command line join the tree's record of the person's words, labelled, and the label contains no word of an agent
 
@@ -348,7 +348,7 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 - **Decision.** `tropero inbox` prints what needs the person; `--all` adds questions and alerts still with the agent's owner. `tropero questions` is gone. Each time an item enters the queue, or is still there after another interval, the daemon writes a `needs you:` line and runs the notification command with the same fields; the command's environment variables are named after those fields.
 - **Why.** One data shape for the log, the notification command, `status` and `inbox` lets new kinds of item be added in one place. The variable names were changed while there were no users; after 1.0 they cannot change.
 - **Rejected.** Keeping `questions` next to `inbox`.
-- **Status.** In force.
+- **Status.** In force. The repeat rule was changed by D103.
 
 ## D49. `skills` is the sixth tool group, and playbooks are in the room for every agent that has it
 
@@ -359,8 +359,8 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 
 ## D50. Renewing a seat records its intent first, and the command is `tropero renew`
 
-- **Decision.** The steps, in order: save the person's words from the old transcript; ask the old session for a handover note (skippable); record the intent; create the new host session; in one transaction switch the session, raise the generation and revoke the old token; stop the old host session. If the process dies midway, the next start finishes or cancels according to whether the switch happened. Messages of earlier host sessions are sealed and never compared with the new transcript. Renewal never changes provider and never happens by itself.
-- **Why.** Switching the row before the new host session exists could leave a Lead pointing at nothing. Without the seal, a new message that happens to equal the old session's last one would count as already recorded and be lost.
+- **Decision.** The steps, in order: ask the old session for a handover note with an interrupting message, since its running turn is lost anyway (`--no-note` skips it); save the person's words from the old transcript; record the intent; create the new host session; in one transaction switch the session, raise the generation and revoke the old token; stop the old host session. If the process dies midway, the next start finishes or cancels according to whether the switch happened. Messages of earlier host sessions are sealed and never compared with the new transcript. Renewal never changes provider and never happens by itself.
+- **Why.** Switching the row before the new host session exists could leave a Lead pointing at nothing. Without the seal, a new message that happens to equal the old session's last one would count as already recorded and be lost. The provider is kept because changing it changes how usage is measured in the middle of a session.
 - **Rejected.** `tropero lead renew` (ambiguous with a prompt that starts with "renew"); creating a new tropero session and moving everything to it.
 - **Status.** In force. Details D32.
 - **Example.** The person types "continue" in the old session and again in the new one. The seal keeps the second "continue" as a new message.
@@ -374,21 +374,21 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 
 ## D52. Models per delegation are a list set by the person, not a switch
 
-- **Decision.** The key `delegate.models` lists the `provider/model` values a Lead or agent may choose; empty, the default, means no choice. With entries, `delegate_agent` gains `model` (the schema lists exactly those values) and `thinking`, the result block carries the model, and the two playbooks that need a model choice are installed. Before creating the agent tropero asks the host for the provider's models: a model the host lacks is refused, and a `thinking` level the model does not have (also one from a definition file) is refused with the valid levels. At start the daemon warns about each listed model the host lacks.
+- **Decision.** The key `delegate.models` lists the `provider/model` values a Lead or agent may choose; empty, the default, means no choice. With entries, `delegate_agent` gains `model` (the schema lists exactly those values) and `thinking`, the result block carries the model, and the two playbooks that need a model choice are installed. Before creating the agent tropero asks the host for the provider's models: a model the host lacks is refused, and a `thinking` level the model does not have is refused with the valid levels when the caller chose it or `strict` is on; a wrong level from a definition file is dropped and the delegator is told. At start the daemon warns about each listed model the host lacks.
 - **Why.** The person decides cost by naming models; the schema adds exactly those names, so the Lead cannot choose wrongly; no tool is added. `thinking` stays a free string because levels differ per model, and it is checked because Pi silently runs `medium` on a wrong level.
 - **Rejected.** A switch that lets the Lead pick any model on the host (it must guess, or the schema must carry the whole host list, and it may pick the most expensive); a switch plus a `list_models` tool.
 - **Status.** In force. Replaces the on/off part of D38.
 
 ## D53. No Claude Code fence is on by default; the room is where the user turns one on
 
-- **Decision.** Nothing is enabled by default. The README of the room names the two settings and exactly what was measured. The measurement, kept by the real-Paseo sandbox suite: with no fence, file tools and the shell both write outside the working directory; the file-tool setting blocks file tools only; the shell sandbox blocks the shell only, still allows `git commit` in a worktree, and removes network access; both together in the room's `settings.json` block both write paths, and the network stays off even with allowed domains listed. "Outside" does not include the sandbox's own temporary directory `/tmp/claude-<uid>`, which the sandboxed shell can write to.
+- **Decision.** Nothing is enabled by default. [docs/rooms.md](docs/rooms.md) names the two settings and exactly what was measured. The measurement, kept by the real-Paseo sandbox suite: with no fence, file tools and the shell both write outside the working directory; the file-tool setting blocks file tools only; the shell sandbox blocks the shell only, still allows `git commit` in a worktree, and removes network access; both together in the room's `settings.json` block both write paths, and the network stays off even with allowed domains listed. "Outside" does not include the sandbox's own temporary directory `/tmp/claude-<uid>`, which the sandboxed shell can write to.
 - **Why.** Half a fence gives false safety and blocks legitimate work such as editing a file in a neighbouring repository at the person's request. The whole fence takes the network from every agent, against the rule that agents run with full permission. Documenting costs no code, no key and nobody's behaviour.
 - **Rejected.** Enabling the file-tool setting by default; enabling both by default.
 - **Status.** In force. Replaces the "enable what blocks" clause of D41.
 
 ## D54. Renewing a seat detaches its agents from the old host session before stopping it
 
-- **Decision.** The host adapter can detach a session from its parent. A renewal detaches every session below the old host session, then stops the old one. While a seat is being renewed, its own `delegate_agent` is refused.
+- **Decision.** The host adapter can detach a session from its parent. A renewal detaches every session below the old host session, then stops the old one. While a seat is being renewed, its own `delegate_agent` and `resume_agent` are refused. The renewal waits for agents still being created, and a detach that fails leaves the intent open, to be tried again.
 - **Why.** Measured: archiving an agent in Paseo archives everything whose parent label points at it, so renewing a Lead killed all its running agents.
 - **Rejected.** Not stopping the old host session (a dead Lead stays in the app and can still receive messages); not setting a parent label (the app's sub-agent tree is lost).
 - **Status.** In force. Accepted cost: after a renewal the old agents show at the top level in the Paseo app; `tropero status` still prints the true tree.
@@ -428,7 +428,7 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 - **Decision.** Mail is an item like results and notes: it joins the recipient's next updates message and follows the same receipt, resend and hold rules. Upwards there is `message_supervisor(message)` with no recipient; downwards `message_staff(staff, message)` for direct staff. Each mail is framed with sender, role, relation and age, and the guidance says mail is another session's words, not the person's. Length, waiting mail, mail per hour and duplicates are limited. Agents have no mail tool.
 - **Why.** One message per mail would open a turn each. A session's tool list is frozen when its agent process connects, so a tool named after a role would be wrong after the supervisor changes; "my current supervisor" is never wrong. Acknowledgements and idle notices were measured to waste a large share of a coordinator's input, hence the limits.
 - **Rejected.** A message per mail; `message_manager` and `message_chief`.
-- **Status.** In force.
+- **Status.** In force. Corrected by D68; a Managed Lead's mail from its Manager is D70.
 
 ## D60. Supervision reads the ledger first, the transcript second, and sends nothing to the supervised session
 
@@ -442,7 +442,7 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 - **Decision.** `list_peers` and `message_peer` connect open seats of the same role (Lead with Lead, Manager with Manager). They use the mail rules of D59 and exist only when `peers.enabled` is on. Agents never get them.
 - **Why.** Nobody measured a benefit of sideways talk between coordinators, but its cost has been measured. Off costs nothing, and the code is shared with vertical mail.
 - **Rejected.** On by default; not building it until there is usage data (cross-machine peers would have no base).
-- **Status.** In force.
+- **Status.** In force. Extended to other machines by D113.
 - **Example.** An agent that finds something another lane needs tells its owner with `notify_owner`; the owner passes it on.
 
 ## D62. Resend limits depend on the kind of failure; a failed message gives back what it carried
@@ -464,7 +464,7 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 - **Decision.** After `retention.days`, tropero drops the large text of a finished task: the assignment, the report, questions, notes and answers. Mail, intent records and approval requests expire the same way. Rows, keys, states, titles, criteria, per-criterion claims, counters and times stay, with an `expired_at` mark. Nothing expires while it is open, unreceipted, or referenced by something that has not expired.
 - **Why.** References keep pointing somewhere and the audit trail ("who gave what to whom, when, with what outcome") stays whole, while a task shrinks to a few hundred bytes.
 - **Rejected.** Keeping everything; deleting rows (needs cross-table checks and loses the audit trail); `VACUUM`.
-- **Status.** In force. Trigger events have their own window (D114).
+- **Status.** In force. D82 keeps the text of an open assignment's tree; D96 expires gate logs; trigger events have their own window (D114).
 - **Example.** `read_evidence` on an expired result says it expired and when, and still prints the per-criterion claims; resuming or attaching it is refused.
 
 ## D65. `tropero audit`: a read-only trail built from the ledger
@@ -472,7 +472,7 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 - **Decision.** `tropero audit <session or result reference>` prints the path of a piece of work: the person's words, the seat that received them and its changes of holder, the assignment, deliveries with receipts, questions and who answered, what the person did from the command line, the result, and where it went. It writes nothing and does not ask the host. A `past_holders` table records each holder a seat has had.
 - **Why.** It answers the first principle's question directly: "through whose hands did my intent pass, and where did it change?"
 - **Rejected.** Exporting to a tracing standard (PROV, OpenTelemetry) that nobody reads yet.
-- **Status.** In force.
+- **Status.** In force. D68 adds the mail read before an assignment.
 
 ## D66. The ledger records the tool list each seat's current holder actually received
 
@@ -484,7 +484,7 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 
 ## D67. A message to a seat that hits the resend limit waits instead of failing
 
-- **Decision.** For seats only: at the limit the message keeps its id and its items, tropero stops sending and advises a renewal. When the seat completes a turn or gets a new holder, the count starts again; the usual receipt check then confirms the message or sends it on.
+- **Decision.** For seats only: at the limit the message keeps its id and its items, tropero stops sending and advises a renewal. When the seat completes a turn or gets a new holder, the count starts again; the usual receipt check then confirms the message or sends it on. A host that refuses a message to a seat outright (`invalid_request`) still makes the message fail and the seat held; the inbox item says what happened.
 - **Why.** Under D62 a new holder could be declared unreachable before receiving anything, and a late reader could get the same result twice under two ids.
 - **Rejected.** Scanning the transcript for marks of failed messages and re-attaching their items.
 - **Status.** In force. Changes D62 for seats; agents are unchanged.
@@ -501,14 +501,14 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 - **Decision.** A Managed Lead is a seat of kind `managed` plus a row in `assignments` linking it to the project. There is no ownership edge from Manager to Lead. Each Managed Lead is the root of its own tree. The Manager's rights over it (stop, integrate, finish) are checked against the assignment row.
 - **Why.** With an ownership edge all of a Manager's Leads would merge into one tree: one shared agent limit, shared lanes, and the Leads' agents pushed one level too deep to delegate.
 - **Rejected.** An ownership edge; modelling the assignment as a new kind of request.
-- **Status.** In force.
+- **Status.** In force. Authority over standing work is per project (D89).
 
-## D70. The person's words travel with the assignment; `delegate_work` is the only way a supervisor gives work
+## D70. The person's words travel with the assignment; `delegate_work` is how a Manager gives work
 
-- **Decision.** The Manager writes the goal, criteria and constraints. tropero adds, word for word, what the person said to the Manager, labelled as such. Every agent below the Managed Lead receives it too (D24). `delegate_work` is refused if the person has said nothing to the Manager since the seat opened.
+- **Decision.** The Manager writes the goal, criteria and constraints. tropero adds, word for word, what the person said to the Manager, labelled as such. Every agent below the Managed Lead receives it too (D24). `delegate_work` is refused if the person has said nothing to the Manager since the seat opened; words the Chief passed down when it opened the Manager count (D100). A Managed Lead is told to act on what its Manager writes about the assignment, inside the assignment: for that Lead such mail is how the work goes on, not an order from outside it.
 - **Why.** If each level rewrites the request, the level below has nothing to compare against. With the original beside the Manager's version, the Lead and the audit reader can see the difference.
 - **Rejected.** The Manager writing the whole assignment itself.
-- **Status.** In force. A Manager does not invent work.
+- **Status.** In force. A Manager does not invent work. The opening cut is D86; the Chief starts work with `start_coordinator` (D100).
 
 ## D71. tropero creates and removes worktrees with Git itself, not with Paseo
 
@@ -522,35 +522,35 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 - **Decision.** tropero removes a worktree itself only when nothing can be lost: no open session in it; no modified, untracked or conflicted file; ignored files only on paths the person declared rebuildable; no hidden-change flags; no submodule; HEAD on the worktree's own branch; and the branch tip already in the target branch or saved under `refs/tropero/kept/<name>`. Otherwise an approval item lists exactly what would be lost.
 - **Why.** Measured: `git worktree remove` without `--force` still deletes ignored files such as `.env` and removes a worktree with unreachable commits, so a clean `git status` proves nothing. Asking the person every time teaches them to approve without reading.
 - **Rejected.** Approval for every removal; removal decided by a model.
-- **Status.** In force. The promise covers tropero's tools only; an agent's shell can still run Git.
+- **Status.** In force. Tightened by D90 and D95. The promise covers tropero's tools only; an agent's shell can still run Git.
 
 ## D73. One approval queue: `tropero approve <n>` and `tropero deny <n>`
 
 - **Decision.** An `approvals` table holds each request: its kind, project, requesting session, a body tropero builds from facts (files that would be lost, branch, commit), its state and who decided. It shows as an `approval` item in the inbox. Approving something that loses data requires typing the branch name. No agent tool can decide an item.
 - **Why.** Later features need the same queue (stopping a hierarchy, preparing a repository, triggers, the plugin), so the shape chosen here is the common one.
 - **Rejected.** Reusing the notes table (bound to a task); a command per kind of approval.
-- **Status.** In force.
+- **Status.** In force. Tightened by D95; extended to every kind by D103.
 
 ## D74. Quality gates belong to the person and are declared once per project
 
 - **Decision.** Gates are shell commands in `.tropero/project.json`, read from the tip of the target branch with `git show`, never from an agent's worktree, and only for a trusted project. The file also sets the integration mode and approver, a worktree setup command, and which ignored paths are rebuildable. A gate runs on the exact commit that would become the new tip, in its own process group, without tokens or `GIT_*` in its environment. The verdict depends on the exit code only; a pass after a retry is recorded as `flaky`. A branch whose diff touches `.tropero/` is integrated only with the person's approval.
 - **Why.** If the Manager declared the gates, a model would choose its own yardstick and could weaken it unseen. In the repository, a gate change is a commit that passes through the person, and an agent editing the file in its branch cannot change the gate judging that branch.
 - **Rejected.** Gates in the Manager's assignment; gates in tropero's configuration outside the repository.
-- **Status.** In force. No promise of soundness: a gate that exits 0 without running tests is a mistake in the gate.
+- **Status.** In force. Detailed by D87 and D96. No promise of soundness: a gate that exits 0 without running tests is a mistake in the gate.
 
 ## D75. Integration is a queue per project: the Lead submits, tropero checks, the Manager decides, tropero writes the ref
 
-- **Decision.** A Managed Lead calls `submit_work`; uncommitted changes are refused. Per project, one submission at a time: verify the ref, measure the lane (D78), build the candidate commit, run the required gates on it. Failures go back to the Lead with a reason from a closed set (`uncommitted`, `out_of_lane`, `base_moved`, `conflict`, `gate_failed`, `branch_moved`) without waking the Manager. On a pass the Manager decides with `integrate_branch(staff, head)`; a different `head` is refused. tropero then moves the target branch by compare-and-swap, or by a fast-forward merge in the clean worktree that has it checked out; a dirty one becomes an item for the person.
+- **Decision.** A Managed Lead calls `submit_work`; uncommitted changes are refused. Per project, one submission at a time: verify the ref, measure the lane (D78), build the candidate commit, run the required gates on it. Failures go back to the Lead with a reason from a closed set (`out_of_lane`, `base_moved`, `conflict`, `gate_failed`, `branch_moved`, `declined`; D87) without waking the Manager. On a pass the Manager decides with `integrate_branch(staff, head)`; a different `head` is refused. tropero then moves the target branch by compare-and-swap, or by a fast-forward merge in the clean worktree that has it checked out; a dirty one becomes an item for the person.
 - **Why.** Gates know nothing about whether the work matches the person's intent, so a Manager compares criteria and the person's words with the evidence. Running gates on the result of integration catches conflicts of meaning that a branch-only run misses. Measured: `update-ref` on a checked-out branch succeeds and leaves the person's checkout showing the new work as staged deletions.
 - **Rejected.** Automatic integration when gates pass; tropero rebasing (rewrites commits, loses the ancestry proof); squashing; speculative batching.
-- **Status.** In force. Modes are `ff` (default) and `merge`; integration is local, publishing is the person's.
+- **Status.** In force. D87 settles the states and the return reasons. Modes are `ff` (default) and `merge`; integration is local, publishing is the person's.
 
 ## D76. Reports to the Manager are built by tropero from the ledger and sent only when there is something to decide
 
-- **Decision.** A report opens when a submission passed its gates and awaits a decision, an assignment was returned too many times, the Lead's tree hit its limit, the Lead's session is lost or broken, the Lead sits idle with nothing submitted, or a worktree could not be built. The report is an item in the updates batch. It holds the facts since the assignment's cursor, each with a reference; the Lead's own claims come after, labelled. The cursor moves only when the message has a receipt.
+- **Decision.** A report opens when a submission passed its gates and awaits a decision, an assignment was returned too many times, the Lead's tree hit its limit, the Lead's session is lost or broken, the Lead sits idle with work on its branch not yet integrated and nothing in the queue, or a worktree could not be built. The report is an item in the updates batch. It holds the facts since the assignment's cursor, each with a reference; the Lead's own claims come after, labelled. The cursor moves only when the message has a receipt.
 - **Why.** A Lead writing its own report is the "summary drifts from the record" failure and costs Lead tokens every turn. Pushing after every Lead turn multiplies the Manager's turns with nothing to decide.
 - **Rejected.** Reports written by the Lead; a report after every turn.
-- **Status.** In force.
+- **Status.** In force. Amended by D88 and D89.
 
 ## D77. The Manager gets four tools and the Managed Lead one
 
@@ -561,17 +561,17 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 
 ## D78. An agent gets its own worktree with `isolation: "worktree"`, and lanes are measured on commits
 
-- **Decision.** The parameter exists only when the owner's directory is inside a Git repository. The worktree starts at the owner's HEAD on branch `tropero/<handle>`; the result carries the branch, its tip and the changed files. At `report_result` and `submit_work` tropero measures the lane on `merge-base..tip`, counting both paths of a rename. Files outside the lane become an `out_of_lane` warning; uncommitted changes an `uncommitted` warning. Lane overlap applies only between sessions sharing a worktree.
+- **Decision.** The parameter exists only when the owner's directory is inside a Git repository. The worktree starts at the owner's HEAD on branch `tropero/<handle>`; the result carries the branch, its tip and the changed files. tropero measures the lane on `merge-base..tip`, counting both paths of a rename, when it delivers the result and at `submit_work`. Files outside the lane become an `out_of_lane` warning. Uncommitted changes refuse a `completed` or `partial` report and are a warning on `not_done` (D90). Lane overlap applies only between sessions sharing a worktree.
 - **Why.** Commits are exact and repeatable. Measured: `git diff --name-only` shows only the new path of a rename, so a file moved into the lane from outside looked as if it had always been inside.
 - **Rejected.** Measuring the working tree with `status` (an agent can hide changes); watching the file system (heavy, noisy, cannot name the agent).
-- **Status.** In force. For agents sharing the owner's directory the lane is still only a claim.
+- **Status.** In force. Amended by D90. For agents sharing the owner's directory the lane is still only a claim.
 
 ## D79. Best of N for agents: `candidates` 2 or 3, only with a required gate and only when the person enabled it
 
-- **Decision.** With `delegate.candidates` above 1, `delegate_agent` accepts `candidates`. Each candidate works in its own worktree from the same commit with the same assignment and cannot see the others. When all are done tropero runs the gates on each tip, drops failures, merges identical trees, and hands the owner a table it built: shuffled labels, diffstat, files out of lane, gate verdicts and per-criterion claims, without report bodies. The owner picks and integrates the chosen branch; losers are kept under a saved ref.
-- **Why.** Published gains come from small N, and the bottleneck is the selector, not generation. So: deterministic filters first, then a model choosing on structured evidence.
+- **Decision.** With `delegate.candidates` above 1, a Lead's `delegate_agent` accepts `candidates`. Each candidate works in its own worktree from the same commit with the same assignment and cannot see the others. When all are done tropero runs the gates once per distinct tree, drops failures, merges identical trees, and hands the owner a table it built: shuffled labels, diffstat, files out of lane, gate verdicts and per-criterion claims, without report bodies. The owner picks and integrates the chosen branch; losers are kept under a saved ref.
+- **Why.** Published gains come from small N, and the bottleneck is the selector, not generation. So: deterministic filters first, then the owning Lead choosing on structured evidence, by its merge.
 - **Rejected.** A separate LLM judge; candidates at the Manager level (N times the cost of a whole tree, no supporting measurement).
-- **Status.** In force. Off by default, like D52: multiplying cost is the person's decision.
+- **Status.** In force. Detailed by D91, limited to Leads by D93. Off by default, like D52: multiplying cost is the person's decision.
 
 ## D80. Trust is per shared Git directory, like the project of D57
 
@@ -585,7 +585,7 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 - **Decision.** Git calls are asynchronous, with a timeout and an output limit. They always run with hooks and the file-system monitor disabled, without `GIT_*` variables, and without terminal prompts. Plumbing commands are preferred. The Git floor is 2.38, checked at start: below it the worktree and integration tools are not offered and `tropero status` says why.
 - **Why.** Measured: an agent that sets `core.fsmonitor` or `core.hooksPath` in its worktree gets its script run at every later `git status`, also inside tropero's process. The older synchronous helper blocked the event loop and had no timeout.
 - **Rejected.** Calling Git ad hoc from each feature.
-- **Status.** In force. Paths that run only when `.gitattributes` names them, and fetch helpers, still follow the repository's configuration: see B42 in [SPEC.md](SPEC.md).
+- **Status.** In force. Paths that run only when `.gitattributes` names them, and fetch helpers, still follow the repository's configuration: see B42 in [SPEC.md](SPEC.md). Git commands the person types are not shielded: they run what an agent wrote into the shared configuration.
 
 ## D82. An assignment's limit is its Lead's tree limit; no model sets or raises it
 
@@ -596,11 +596,11 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 
 ## D83. The Manager does not choose a Managed Lead's target branch, provider or mode
 
-- **Decision.** `delegate_work` has no branch or model parameter. The target is the branch checked out in the Manager's directory when it delegates. The provider and mode come from configuration (`lead.provider`, `lead.mode`).
+- **Decision.** `delegate_work` has no branch or model parameter. The target is the branch checked out in the Manager's directory when it delegates. The provider and mode come from configuration (`lead.provider`, `lead.mode`). A detached HEAD, or a branch with no commit yet, is refused with what the person has to do.
 - **Why.** The target branch is part of the person's intent, and the person stated it by where they opened the Manager. Each parameter also costs schema words on every turn.
 - **Rejected.** `target` and `provider` parameters.
 - **Status.** In force.
-- **Example.** To integrate into `release`, open a second Manager in a checkout of `release`.
+- **Example.** To integrate into `release`, open the Manager in a checkout of `release`. A second Manager at the same time needs a separate clone: a project has one.
 
 ## D84. `stop_lead` tells the Lead with an interrupting message: who stopped it, why, and which agents were stopped
 
@@ -609,12 +609,12 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 - **Rejected.** Cancelling without a message; a queued message.
 - **Status.** In force.
 
-## D85. The person can call `delegate_work`, `stop_lead` and `end_work` for a Manager through `tropero call`
+## D85. The person can call a Manager's tools through `tropero call`
 
-- **Decision.** The call passes the tool's normal checks. A typed `goal` is added to the Manager seat's record of the person's words, labelled as typed at the command line, and only if the work was really given. The Manager is told at its next turn what was called, with which arguments, and what tropero replied.
+- **Decision.** The call passes the tool's normal checks. A typed `goal` is added to the Manager seat's record of the person's words, labelled as typed at the command line, and only if the work was really given. The Manager is told at its next turn what was called, with which arguments, and what tropero replied. `integrate_branch` can be called too: calling it with the exact commit is the person's approval, so no approval item is raised.
 - **Why.** `tropero call` already is the way a person acts for a session (D33). A person untangling a stuck Manager has no other hand.
 - **Rejected.** A separate `tropero delegate` command; forbidding it.
-- **Status.** In force. Approvals do not go this way (D73).
+- **Status.** In force. Other approvals do not go this way (D73).
 
 ## D86. A Managed Lead's opening carries the newest part of the person's words; its intent record gets all of them
 
@@ -625,10 +625,12 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 
 ## D87. The submission queue: states, who is told when, and what D75 left open
 
-- **Decision.** A submission moves `queued` → `checking` → `waiting` → `integrating` → `integrated`, or ends `returned` (with a reason) or `withdrawn`. An assignment has at most one submission in the queue; a new one supersedes the old. The setup command runs before the gates; gates run in declared order and stop at the first required failure. A waiting submission is checked again when the decision comes, not each time the target moves. The Lead gets a message for every return and for integration. The Manager gets `ready`, `integrated` or `decision_void`, `returned_often`, and `blocked`. The person approves when the project says `integration.approval: "human"`, when the branch touches `.tropero/`, or when the target is checked out with changes.
+- **Decision.** A submission moves `queued` → `checking` → `waiting` → `integrating` → `integrated`, or ends `returned` with a reason or `withdrawn`. `submit_work` refuses a dirty worktree at once, so `uncommitted` is not a return reason; the reasons are `out_of_lane`, `base_moved`, `conflict`, `gate_failed`, `branch_moved` and `declined` (the person denied the integration). An assignment has at most one submission in the queue: a new one withdraws a queued or checking one, and is refused while one is `integrating`; `end_work` and `tropero close` withdraw the queued submission and cancel its approval item in the same transaction.
+  All gates of a project run in one gates worktree (`<worktrees>/gates`, detached HEAD), reused for every check, where ignored files stay between runs. The setup command runs there before the gates of each check, as a required step. Gates run in declared order and stop at the first required failure; the return message lists the gates that did not run. A waiting submission is checked again when the decision comes, not each time the target moves. After a crash a `checking` submission goes back to `queued`, and an `integrating` one whose target already holds the commit is only recorded. A merge commit's author is the repository's Git identity.
+  The Lead gets a message for every return and for integration. The Manager gets `ready` (passed, a decision is due), `integrated` or `decision_void` (the outcome of a decision that was still running when its call returned), `returned_often`, and `blocked` (once per reason, when only the person can unblock a submission). The person approves when the project says `integration.approval: "human"`, when the branch touches `.tropero/`, or when the target is checked out with changes; that last item goes on by itself at the re-check once the checkout is clean. A person who calls `integrate_branch` has given the approval (D85).
 - **Why.** Re-checking every waiting branch on each change of the target runs N−1 gate suites for branches nobody has decided on. Stopping at the first failure keeps the project's queue moving, and the order is the person's. A lane-widening tool would make the lane no fence at all.
 - **Rejected.** Re-checking on every target change; running all gates after a failure; a tool that widens the assignment's lane.
-- **Status.** In force. The state table is in [SPEC.md](SPEC.md).
+- **Status.** In force. Accepted: a gate can pass on a stale build cache in the gates worktree.
 
 ## D88. The remaining reports of D76, the "since last report" block, and what the Manager pulls
 
@@ -646,14 +648,14 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 
 ## D90. An isolated agent builds its own environment, cannot report with unfinished work in the worktree, and its result carries what tropero read on the branch
 
-- **Decision.** The setup command is not run for an agent's worktree; the assignment says the worktree is fresh and quotes the project's setup command for a trusted project. `report_result` with `completed` or `partial` is refused while the worktree has uncommitted or untracked files; `not_done` is recorded with an `uncommitted` warning. tropero measures the branch at one point, when it builds the message that delivers the result, and stores branch, base, tip, commits, changed files, files out of lane and uncommitted work on the result.
+- **Decision.** The setup command is not run for an agent's worktree; the assignment says the worktree is fresh and quotes the project's setup command for a trusted project. `report_result` with `completed` or `partial` is refused while the worktree has uncommitted or untracked files; `not_done` is recorded with an `uncommitted` warning. `resume_agent` is refused when the agent's worktree is gone. tropero measures the branch at one point, when it builds the message that delivers the result, and stores branch, base, tip, commits, changed files, files out of lane and uncommitted work on the result.
 - **Why.** The agent knows whether its task needs an install. A refusal at report time is fixed in seconds while the agent still has context; a warning to the owner costs a resume. `completed` with the work not on the branch is a false claim of the kind the report gate exists to stop. Measuring at delivery is one point, after the agent's turn, when the branch no longer moves.
 - **Rejected.** Running setup inside `delegate_agent` (hits the MCP timeout); measuring at report time or at each of five closing paths.
 - **Status.** In force. Clarifies D78.
 
 ## D91. Best of N: how it works
 
-- **Decision.** One `delegate_agent` call with `candidates` creates a group in the ledger and N ordinary agents, each in a worktree from the same commit, with the same assignment word for word. Results are held until the whole group has reported. tropero then drops candidates with no usable report or no commit, groups the rest by tree, and runs the gates once per distinct tree. The table reaches the owner as a `<candidates>` block in the updates batch. The owner chooses by integrating: once the tip of a listed candidate is an ancestor of the owner's branch, the others are removed under D72.
+- **Decision.** One `delegate_agent` call with `candidates` creates a group in the ledger and N ordinary agents, each in a worktree from the same commit, with the same assignment word for word. Results are held until the whole group has reported. tropero then drops candidates with no usable report or no commit, groups the rest by tree, and runs the gates once per distinct tree. The table reaches the owner as a `<candidates>` block in the updates batch. The owner chooses by integrating: once the tip of a listed candidate is an ancestor of the owner's branch, the others are removed under D72. Each candidate counts against every limit as one agent; without room for all N the whole call is refused. A candidate that cannot be opened is named in the answer and the group runs with the rest; if none opens, the call fails. A Managed Lead's tree reads the gates at the tip of the assignment's target branch; any other Lead's tree reads them at the commit the candidates grew from, where a gate only filters for the owner and opens no way to integration.
 - **Why.** A table of its own keeps the verdict (labels, who was dropped, why) fixed, so a resend shows the same table. Reading ancestry in Git costs nothing and is a fact; a `pick_candidate` tool would cost tokens every turn and be a model's claim. Two commits with the same tree give the same files, so a second gate run measures only flakiness.
 - **Rejected.** A message type of its own; a `pick_candidate` tool; one model per candidate; tropero integrating for the owner.
 - **Status.** In force. Details D79. Accepted cost: a squash or cherry-pick is not recognised, so those worktrees stay until the owner closes.
@@ -684,7 +686,7 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 - **Decision.** The body of an open `remove_worktree` item is never overwritten. If what would be lost changes, the old item is cancelled with a reason and a new one gets a new number. At approval tropero surveys the worktree again under its lock; if the list differs, or an agent was just resumed there, nothing is deleted and the item is withdrawn. An approval recorded before a crash is carried out afterwards only if the list still matches. A saved ref is never moved off a commit.
 - **Why.** A review reproduced this: the person read an item listing one file, an agent wrote ten more, and `approve` deleted eleven.
 - **Rejected.** Updating the item in place with a "changed" mark (the command the person already copied would run on the new content).
-- **Status.** In force. Tightens D73 and D72. The item number names exactly one list, like a saved plan that is refused when the state changed.
+- **Status.** In force. Tightens D73 and D72; extended to every kind of item by D103. The item number names exactly one list, like a saved plan that is refused when the state changed.
 
 ## D96. The person's command does not outlive its check, and its logs expire
 
@@ -710,52 +712,52 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 
 ## D99. Every seat has exactly one Paseo workspace of its own, named after the seat
 
-- **Decision.** When a seat opens, tropero records the workspace Paseo created for its root session and names it `<seat> · <directory name>`, for example `manager-1 · shop`. A renewal creates the new session in the same workspace. A closed seat's workspace is renamed `<seat> (closed)` and left alone. Naming is a debt kept in the ledger and retried at each sweep; a name the person changed in the app is not overwritten. The Chief has no workspace tool.
+- **Decision.** When a seat opens, tropero records the workspace Paseo created for its root session and names it `<seat> · <directory name>`, for example `manager-1 · shop`. A renewal creates the new session in the same workspace; if Paseo refuses because that workspace was archived or is gone, the renewal tries once more without it, and the new workspace is named as when the seat opened. A closed seat's workspace is renamed `<seat> (closed)` and left alone. Naming is a debt kept in the ledger and retried at each sweep; a name the person changed in the app is not overwritten. The Chief has no workspace tool.
 - **Why.** The person answers a seat by talking to it in the app, so they must be able to find it among many projects. Measured: each root session otherwise creates a new unnamed workspace, so a seat renewed three times was four anonymous rows. Archiving is avoided because reopening the directory revives an archived workspace together with its old sessions.
 - **Rejected.** `open_workspace` and `rename_workspace` tools for the Chief (schema tokens for something that needs no judgement); one shared workspace per directory (the oldest one may be the person's).
 - **Status.** In force.
 
 ## D100. `start_coordinator`: the Chief opens a Manager or a Lead, the person's words go along unchanged, and only in a trusted project
 
-- **Decision.** Parameters: `role`, `directory`, and `part` (this seat's share of the work, written by the Chief). The new seat's intent record is seeded from the Chief's, each message labelled as said to the Chief; `part` follows, marked as the Chief's, and the person's words win a conflict. The call is refused if the person has said nothing to the Chief, if the project is not trusted, or if the seat would not be the Chief's direct staff. The Chief chooses neither provider nor mode.
+- **Decision.** Parameters: `role`, `directory`, and `part` (this seat's share of the work, written by the Chief). The new seat's intent record is seeded from the Chief's, each message labelled as said to the Chief; `part` follows, marked as the Chief's, and the person's words win a conflict. The call is refused if the person has said nothing to the Chief, if the project is not trusted, or if the seat would not be the Chief's direct staff. Open seats are limited by `limits.maxOpenSeats`; a seat still being opened counts. The Chief chooses neither provider nor mode.
 - **Why.** A session opened in a directory loads that directory's hooks, environment and MCP configuration, so a model must not choose where unknown code runs. If the Chief wrote the opening, a model's words would count as the person's and would unlock `delegate_work`: the hole D70 closed.
 - **Rejected.** The Chief passing nothing (the person must say everything twice); the Chief writing the opening.
 - **Status.** In force. A person typing `tropero manager` is not blocked by trust: that is the person's choice.
 
 ## D101. `prepare_repository`: tropero runs Git after the person approves; a clone passes through a quarantine directory and is not trusted
 
-- **Decision.** The tool returns an approval number at once; the work happens after approval and the Chief is told by message. New repository: `git init` plus one empty commit; it is trusted at once because it is empty. Clone: only `https`, `ssh` and `host:path` addresses; the remote is inspected first so the item shows the real address and default branch; the clone goes into a temporary directory beside the target with hooks, submodules and LFS downloads off; tropero lists the configuration files a host would load; only then is it checked out and renamed into place. A cloned repository is not trusted: the report lists those files and the `tropero trust` command. The person's own command, `tropero prepare`, acts at once.
+- **Decision.** The tool returns an approval number at once; the work happens after approval and the Chief is told by message. New repository: `git init` plus one empty commit, under the person's Git identity or a neutral one when the machine has none, not signed; it is trusted at once because it is empty, unless an untrusted project encloses it (D110). Clone: only `https`, `ssh` and `host:path` addresses; the remote is inspected first so the item shows the real address and default branch; the clone goes into a temporary directory beside the target with hooks, submodules and LFS downloads off; tropero lists the configuration files a host would load; only then is it checked out and renamed into place. A cloned repository is not trusted: the report lists those files and the `tropero trust` command. The person's own command, `tropero prepare`, acts at once.
 - **Why.** Paseo's SDK has no `git init` and no public clone. Cloning straight into the target leaves a half checkout after a failure.
 - **Rejected.** Calling the Paseo CLI; only printing commands for the person to type (the Chief could not set up a project); a minimum Git version for cloning (vendor version strings do not reveal backported fixes, so the item prints the version instead).
-- **Status.** In force.
+- **Status.** In force. Corrected by D110.
 
 ## D102. Halting a tree of seats puts it in the state `halted`: nothing in it runs, nothing is deleted, only the person lets it run again
 
 - **Decision.** `stop_hierarchy` takes a scope: one direct staff member with everything below, all staff, or everything including the Chief. The person approves a scope, not a list. In one transaction every seat in scope becomes `halted`. Then every running turn and gate command in scope is cancelled, which is what stops the spending. Then, bottom up, each seat's agents are stopped for good. A halted seat keeps its host session, assignment, branch, worktree, files and mail; its tool calls are refused with `halted`, nothing is sent to it, and its submissions are not checked. `tropero resume <seat>` is the person's only. The person's own command is `tropero halt`, which acts at once.
 - **Why.** The flag is the only thing that blocks all three ways a session can be woken: tropero, another seat, and a person typing in the app. Stopping the host session would not hold, because Paseo reopens an archived session at any message.
 - **Rejected.** Closing the seats (ends assignments and removes worktrees, the opposite of "stop to look"); terminating host sessions; approving a fixed list (a stop is urgent and the tree keeps growing).
-- **Status.** In force. This is the named exception to D58: on the person's approved order tropero reaches a Manager's Leads.
+- **Status.** In force. This is the named exception to D58: on the person's approved order tropero reaches a Manager's Leads. D119 adds `halt --all`.
 
 ## D103. One approval flow for everything that needs the person
 
-- **Decision.** Each kind of item registers two functions: build the item, and decide (check the facts again, then act, D95). Items are immutable; a changed request is a new item with a new number. An item requested by a model expires after a set time and the requester is told; an item built from a standing object (a worktree, a submission) does not expire. The requester always learns the outcome by message. After a denial, the same request is accepted again only once the person has said something new to the requesting seat. Reminders to the person thin out: at once, then at doubling intervals, never less than once a day. An item never leaves the inbox until it is handled.
+- **Decision.** Nothing that cannot be undone, and nothing that widens what a session may do, happens without the person. Each kind of item registers two functions: build the item, and decide (check the facts again, then act, D95). Items are immutable; a changed request is a new item with a new number. An item requested by a model expires after a set time and the requester is told; an item built from a standing object (a worktree, a submission) does not expire. The requester always learns the outcome by message. After a denial, the same request is accepted again only once the person has said something new to the requesting seat. Reminders to the person thin out: at once, then at doubling intervals, never less than once a day. An item never leaves the inbox until it is handled.
 - **Why.** A person away for eight hours who gets sixteen identical calls per item learns to switch the notifier off and misses the first call of the next item. Measured elsewhere: after the first dismissal, most repeats of the same alert are dismissed too. Silence is neither approval nor a right to keep a stale stop order pending for ever.
 - **Rejected.** A steady reminder interval (D19); standing approval per kind; Paseo's own permission prompts (bound to one turn, outside the ledger, answerable by another agent).
 - **Status.** In force. Extends D73 and D95; changes the repeat rule of D19 and D48.
 
 ## D104. `ask_user`: the channel from a supervising seat to the person
 
-- **Decision.** Manager and Chief can call `ask_user(question)`. The question becomes an inbox item, the person is called at the D103 rhythm, and the seat is told to end its turn. The person answers with `tropero answer <seat> "<words>"` or by talking to the seat in the app; either closes all of the seat's open questions. Open questions per seat are limited and an exact duplicate is refused.
+- **Decision.** Manager and Chief can call `ask_user(question)`. The question becomes an inbox item, the person is called at the D103 rhythm, and the seat is told to end its turn. The person answers with `tropero answer <seat> "<words>"` or by talking to the seat in the app; either closes all of the seat's open questions. Words typed for another command (`tropero call`, the reason of a `deny`) do not. The question is not recorded when tropero cannot read the conversation, or when the seat is closed or halted during the read. Open questions per seat are limited and an exact duplicate is refused.
 - **Why.** Without a channel a seat either guesses for the person or stands still; both lose the person's intent at the top level. The answer is the person's words, so it travels with everything the seat delegates afterwards (D70, D100).
 - **Rejected.** Telling the person after every turn (noise); approval-style questions with fixed choices (the seat must guess the answers in advance).
 - **Status.** In force. A Lead has no such tool: its session is where the person already talks.
 
 ## D105. The Chief is not a rung of the question ladder; it sees everything that waits for the person
 
-- **Decision.** The ladder of D19 is unchanged: owner, owners above it, then the person. `list_environment` shows the Chief the same list as `tropero inbox`. The Chief gets no message when an item reaches the person.
+- **Decision.** The ladder of D19 is unchanged: owner, owners above it, then the person. `list_environment` shows the Chief what waits for the person: which item, whose, and how long, never the text; at most 20, the rest counted. The Chief gets no message when an item reaches the person.
 - **Why.** The Chief cannot answer for an owner (D19) and cannot touch another seat's agents (D58), so as a rung it would only add delay. A Chief guessing the person's intent is wrong in a way nobody sees.
 - **Rejected.** The Chief as a rung; telling the Chief in parallel (a turn spent with nothing to do); the Chief answering by quoting the person.
-- **Status.** In force. Replaces "the Chief joins the top of the ladder" in the earlier plan.
+- **Status.** In force. Replaces the rule that the Chief joins the top of the ladder.
 
 ## D106. The tool × role table is data; the code, the tests and the documentation all read it
 
@@ -773,9 +775,9 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 
 ## D108. A sender is told when its unread mail was for a seat that has been closed
 
-- **Decision.** When `tropero close` closes a seat with unread mail, each open sender gets one line per mail in its next updates batch: when it was sent, to whom, and that the person closed that seat.
+- **Decision.** When a seat with unread mail is closed, each open sender gets one `mail_lost` message, written in the transaction that closes the seat: when each mail was sent, to whom, and that tropero has no sign the seat read it. A closed sender is not told, nor the seat that closed the reader (a Manager's `end_work`).
 - **Why.** A seat waiting for an answer that will never come stands still in the wrong place.
-- **Rejected.** Forwarding the mail to the new supervisor (it was written for one particular seat; the sender decides whether to write again).
+- **Rejected.** Forwarding the mail to the new supervisor (it was written for one particular seat; the sender decides whether to write again); one line per mail in the next updates batch (the first version).
 - **Status.** In force. Closes B22.
 
 ## D109. Pi sessions get tropero's tools as their own tools, through an entry in the room's `mcp.json`
@@ -790,7 +792,7 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 - **Decision.** If the target lies inside the checkout of a repository the person has not trusted, the approval item says the new repository will not be trusted and why, and nothing is added to the trust list. The check runs at request time and again when the work is done. `tropero prepare` follows the same rule.
 - **Why.** "Trusted because empty" overlooks that a session also reads instruction files of parent directories. An empty repository inside a freshly fetched one would bring unseen instructions into a "trusted" session.
 - **Rejected.** Refusing every target inside another repository (blocks a legitimate sub-repository of a trusted monorepo); only mentioning it in the item.
-- **Status.** In force. Corrects "trusted at once" in D101.
+- **Status.** In force. Corrects "trusted at once" in D101. Stated limit: a parent folder that is not a Git repository but holds instruction files does not make a new repository untrusted; the unit of trust is the project.
 
 ## D111. Mail between machines travels through a mailbox: an agent-less Paseo workspace on each side
 
@@ -801,39 +803,39 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 
 ## D112. Cross-machine delivery is at least once, de-duplicated for ever at the receiver, with the receipt beside the record
 
-- **Decision.** Each mail is a metadata key whose id combines the sending ledger's id and a sequence number. It names the previous unfinished mail of the same pair of seats, so order within a pair is kept. The receiver writes a receipt (`accepted`, or `refused` with a reason code) only after the mail is durably in its ledger; from there local delivery applies every local rule. The receiver's de-duplication record is never deleted: the same id with a different hash is refused as `conflict`. The sender puts a missing record back, and deletes both keys only after noting the receipt in its own ledger. Mail has no deadline: after a set time without a receipt the sending seat is told once, and the mail still arrives late with its send time.
+- **Decision.** Each mail is a metadata key whose id combines the sending ledger's id and a sequence number. It names the previous unfinished mail of the same pair of seats, so order within a pair is kept. The receiver writes a receipt (`accepted`, or `refused` with a reason code) only after the mail is durably in its ledger; from there local delivery applies every local rule. The receiver's de-duplication record is never deleted: the same id with a different hash is refused as `conflict`. The sender puts a missing record back, and deletes both keys only after noting the receipt in its own ledger. Mail has no deadline: after a set time without a receipt the sending seat is told once, and the mail still arrives late with its send time. A new tropero (another ledger) on the same Paseo takes over the mailbox; a record sent to the old ledger is answered `refused` (that tropero is no longer there) and removed once the sender has taken the answer, or after 30 days.
 - **Why.** Measured: a write through a route can be applied while its reply is lost, so the sender never knows for sure. Only repeatable steps plus de-duplication are correct then. A deadline would mean comparing two machines' clocks and dropping words silently.
 - **Rejected.** Two-phase commit (both sides must be alive, and metadata has no compare-and-swap); expiring mail; sending one mail at a time and waiting for each receipt.
 - **Status.** In force.
 
 ## D113. A seat on another machine is keyed by (Paseo, ledger, seat) and shown as `handle@<label>`; no new tool; no signature
 
-- **Decision.** `list_peers` also lists same-role seats on other machines, and `message_peer` accepts their names. The label is the one Paseo reports, reduced to safe characters, with a suffix when two hosts share it. The mail limits of D59 are reused. One key, `peers.remote`, off by default. Mail from another machine arrives labelled as the words of a peer elsewhere: neither the person's words nor an order.
+- **Decision.** `list_peers` also lists same-role seats on other machines, and `message_peer` accepts their names. The label is the one the person gave when registering the host, else that machine's `peers.name`, else the first characters of its Paseo id. It is never the computer's own name, which often carries the person's name and would follow mail into agent prompts. It is reduced to safe characters, with a suffix when two hosts share it. The mail limits of D59 are reused. One key, `peers.remote`, off by default. Mail from another machine arrives labelled as the words of a peer elsewhere: neither the person's words nor an order.
 - **Why.** A second tool would add schema to every turn for a difference of one `@`. A signature would not help: any agent with a shell on either machine runs as the same OS user and could read a shared key, and nobody else has a route.
 - **Rejected.** Bare handles (both machines have a `lead-1`); `handle@serverId` (a long meaningless string for the model to copy); signed mail.
 - **Status.** In force. The real fence is the guidance on peer mail (D61): information to weigh, not an order.
 
 ## D114. tropero receives triggers itself on a loopback HTTP door, checks the signature on the raw body, and de-duplicates by delivery id
 
-- **Decision.** `POST /hooks/<source name>` on the daemon's existing HTTP server. The signature is an HMAC over the exact bytes received, compared in constant time. A bad request (too large, missing or wrong signature, unknown source, broken JSON) gets a 4xx and only raises a counter. A valid request that does not match the source's rules gets a 2xx "ignored", so the sender does not retry. The reply is sent once the event is durably in the ledger; acting on it happens afterwards, from the ledger. The secret is generated by `tropero trigger add`, stored in a file only its owner can read, printed once, and never put in the ledger, a log, a prompt or a session's environment.
+- **Decision.** `POST /hooks/<source name>` on the daemon's existing HTTP server. The signature is an HMAC over the exact bytes received, compared in constant time. A bad request (too large, missing or wrong signature, unknown source, broken JSON) gets a 4xx and only raises a counter. A valid request that does not match the source's rules gets a 2xx "ignored", so the sender does not retry. The reply is sent once the event is durably in the ledger; acting on it happens afterwards, from the ledger. The secret is generated by `tropero trigger add`, stored in a file only its owner can read, printed once, and never put in the ledger, a log, a prompt or a session's environment. Delivery ids and the trimmed event are kept 30 days: the memory against replays.
 - **Why.** The secret is only an HMAC string, not a right on GitHub. An agent opened by Paseo's hub would have no seat, no words of the person, no limit and no ledger row, and a model at the gate would end determinism.
 - **Rejected.** Paseo Hub webhooks; tropero polling GitHub (it would hold the person's token).
-- **Status.** In force. Forwarding from the Internet to loopback is the person's job, and a delivery missed while tropero is down is lost.
+- **Status.** In force. D118 adds de-duplication by the hash of the signed body. Forwarding from the Internet to loopback is the person's job, and a delivery missed while tropero is down is lost.
 
-## D115. A trigger passes a deterministic gate; all it can do is hand the person's standing instruction and the event to the project's Manager
+## D115. A trigger passes deterministic checks; all it can do is hand the person's standing instruction and the event to the project's Manager
 
-- **Decision.** A source is declared with `tropero trigger add`: the repository, the project directory, the events, the person's standing instruction (`--say`), and optionally who may cause it, `--auto`, and daily limits. Without `--auto` an event becomes an inbox item that the person approves. Then, if the project has an open Manager, the event reaches it as a message; otherwise tropero opens a Manager in the (trusted) project. The standing instruction is the person's words for that tree; the event is a labelled data block with every string quoted. Limits are counted before anything opens.
+- **Decision.** A source is declared with `tropero trigger add`: the repository, the project directory, the events, the person's standing instruction (`--say`), and optionally who may cause it, `--auto`, and daily limits. Without `--auto` an event becomes an inbox item that the person approves. Then, if the project has an open Manager, the event reaches it as a message; otherwise tropero opens a Manager in the (trusted) project. The standing instruction is the person's words for that tree; the event is a labelled data block with every string quoted. Limits are counted before anything opens. Only GitHub is a source, and only events whose text has one author (`issues`, `issue_comment`, `pull_request`, `pull_request_review`); `push`, `workflow_run` and `release` are not accepted.
 - **Why.** The text of an issue is a stranger's. The only thing that carries the person's authority is the instruction they typed when declaring the source. A Manager has no shell, so there is a shell-less layer between outside text and code, and it writes assignments in its own words. One Manager per project keeps the seat limit and never gives a project two Managers.
 - **Rejected.** Opening a Lead directly (outside text reaches a session with a shell); one Manager per event (fifty issues, fifty seats).
-- **Status.** In force.
+- **Status.** In force. Tightened by D118 and D119.
 - **Example.** `tropero trigger add bugs --repo acme/shop --project ~/src/shop --on issues --say "Reproduce the bug and propose a fix on a branch."`
 
 ## D116. An event sent to a Manager that is closed before any sign of reading returns to the person's queue
 
-- **Decision.** In the transaction that closes the seat, each event whose message has no receipt changes from "forwarded" to "held" with the reason `closed`. `tropero close` names the events and the person gets an inbox item. Nothing is opened in place of the seat just closed.
+- **Decision.** In the transaction that closes the seat, each event whose message has no receipt changes from "forwarded" to "held" with the reason `closed`. `tropero close` names the events and the person gets an inbox item. Nothing is opened in place of the seat just closed. A sign of reading is a turn in which the session answered or called a tool, read from the host's transcript at close; a host that does not answer counts as no sign.
 - **Why.** Otherwise the ledger says "forwarded" while nobody read it and nobody is told. Opening a new Manager right after the person closed one would undo what they just did.
 - **Rejected.** Leaving it; forwarding to a new Manager automatically; marking "forwarded" only after a receipt (an extra in-between state for every event).
-- **Status.** In force.
+- **Status.** In force. Extended by D118.
 
 ## D117. What lies in a mailbox is data, whoever put it there
 
@@ -842,9 +844,9 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 - **Rejected.** Signing with a shared key (D113); generating a new identity on a clash (every mail in flight would belong to a ledger that no longer exists).
 - **Status.** In force. A hash does not stop someone who writes both record and hash; it stops half-written records and single-field edits.
 
-## D118. An automatic trigger only does what the person still wants done automatically, and the gate trusts only what the signature covers
+## D118. An automatic trigger only does what the person still wants done automatically, and the checks trust only what the signature covers
 
-- **Decision.** For unapproved events the per-day limit is checked twice: on arrival, and again on the day the event is acted on. An unapproved event that waited longer than the approval lifetime is held as `late`. The event-type and delivery-id headers are not signed, so the body must have the shape of the claimed type, and de-duplication also uses the hash of the signed body. With `--from`, the acting user must be listed too, not only the author of the text. Events are handled one at a time. Every failure ends as a held delivery with a reason. Held events stay visible in the inbox for a day.
+- **Decision.** For unapproved events the per-day limit is checked twice: on arrival, and again on the day the event is acted on. An unapproved event that waited longer than the approval lifetime is held as `late`. The event-type and delivery-id headers are not signed, so the body must have the shape of the claimed type, and de-duplication also uses the hash of the signed body. With `--from`, the acting user must be listed too, not only the author of the text. A delivery is recorded with a stamp of the trigger's repository, project and instruction; if the trigger changed since, the delivery is held as `changed`. Every instruction label says that words the person says directly to the seat stand above it. Events are handled one at a time. On the approval path every failure ends as a held delivery with a reason; an automatic delivery waits for the host and is tried again. Held events stay visible in the inbox for `limits.approvalExpireHours`.
 - **Why.** Counting only on arrival meant that after a three-day host outage three days of events all ran at reconnection. Trusting the header let a signed comment body pass as an issue, so the wrong author was checked. Handling in parallel held the second of two close events for "no seat free" although its Manager had just opened.
 - **Rejected.** Dropping all received events when the host is down; a new configuration key for "how long is unattended work still valid" (the approval lifetime already answers it).
 - **Status.** In force.
@@ -860,7 +862,7 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 
 - **Decision.** The plugin has two screens (the tree, the queue) and one hook. Its server half reads the daemon's port and admin token from tropero's data directory on every request and only relays to `/control/*`. The token never reaches the client half. `tropero plugin path` prints the directory, and the person installs it with one Paseo command. "Thin" is checked by a test that reads every plugin file and refuses any import or call outside a short allowlist; the shapes the plugin reads are its own schemas, and a test feeds real `/control/*` output through them.
 - **Why.** Everything that touches Paseo stays in one package, and plugin and tropero are always the same version.
-- **Rejected.** A separate npm package (versions kept in step by hand); placing it in the `cli` package (a second package bound to Paseo's version).
+- **Rejected.** A separate npm package (versions kept in step by hand); placing it in the `cli` package (a second package bound to Paseo's version); tools of the plugin's own (a second tool path, against D5); push notifications (the plugin would have to remember what it announced, which is data of its own); a button that opens a Lead (`tropero lead` does it).
 - **Status.** In force. tropero does not install the plugin itself: which daemon and which settings is between the person and their Paseo.
 
 ## D121. The plugin hook that attaches tropero's tools "fails open": the plugin looks at labels, then asks tropero, and tropero decides
@@ -868,26 +870,26 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 - **Decision.** Before a session opens, the plugin does nothing if the session is opened to read history, is a hidden helper, already has an MCP server named `tropero`, or carries a label that marks it as tropero's, a sub-agent or a scheduled run. Otherwise it asks tropero with a short timeout; an error, a timeout or no tropero all mean "open as if there were no plugin". tropero returns an address, a token and a prompt, or a reason not to attach: a provider outside `attach.providers`, or a session of a closed seat. The token is an HMAC of host, session id and attachment generation, so every open of the same session gets the same token and Paseo does not treat the session as changed.
 - **Why.** Labels are known before the session row exists; asking tropero "is this session yours" by id would be wrong at creation, exactly when it matters. Policy stays in tropero because a plugin with its own rules would not be thin (D8).
 - **Rejected.** Policy in plugin settings; identifying tropero's sessions by id.
-- **Status.** In force. A session opened by Paseo Hub has no distinguishing mark and is attached like one opened by hand.
+- **Status.** In force. The key behind the token moved out of the ledger by D126. A session opened by Paseo Hub has no distinguishing mark and is attached like one opened by hand.
 
 ## D122. A session opened by hand becomes a Lead at its first tropero tool call, not when the tools are attached
 
-- **Decision.** At attachment tropero records only a placeholder row and binds the token to it. The token's tool list is that of a `flexible` Lead. The first tool call adopts the session: tropero checks the host still has it, writes a Lead row under the placeholder id with a name `lead-N`, then performs the call; the reply opens with a sentence telling the session its name. From then on it is a Lead like any other. Adoption is refused when the day's token limit is reached or after `tropero halt --all`. The workspace stays the person's and tropero does not rename it.
+- **Decision.** At attachment tropero records only a placeholder row and binds the token to it. The token's tool list is that of a `flexible` Lead. The first tool call adopts the session: tropero checks the host still has it, writes a Lead row under the placeholder id with a name `lead-N`, then performs the call; the reply opens with a sentence telling the session its name. From then on it is a Lead like any other. Adoption is refused when the day's token limit is reached or after `tropero halt --all`. The workspace stays the person's and tropero does not rename it. Tokens the session used before adoption are not charged to the new Lead.
 - **Why.** If every chat the person opens in the app became a seat, a dozen chats would use up the seat limit and appear in other seats' staff and peer lists without ever coordinating anything.
 - **Rejected.** Recording a seat at attachment; a tool whose only job is "become a Lead".
 - **Status.** In force. Accepted cost: every hand-opened Claude session carries the Lead guidance in its system prompt even if it never uses the tools.
 
 ## D123. A queue item says what can be done with it as a field, and the plugin's page does two things: decide and answer
 
-- **Decision.** An inbox item may carry `act`: `decide` (with the text the person must retype, if any) or `answer`. The plugin's queue page lists every item as `tropero inbox` does. Items with `act` get buttons that call the same `/control/decide` and `/control/answer` as the CLI; the others show their CLI command. The plugin keeps no state and re-reads the list after each action.
+- **Decision.** An inbox item may carry `act`: `decide` (with the text the person must retype, if any) or `answer`. The plugin's queue page lists every item as `tropero inbox` does. Items with `act` get buttons that call the same `/control/decide` and `/control/answer` as the CLI; the others show their CLI command. The plugin keeps no state and re-reads the list after each action. An answer from the plugin names the item being read and is refused when that item is closed.
 - **Why.** Deciding and answering are the two actions without which an agent stands waiting. Every further screen would have to be maintained against each Paseo version for work that is easier at the machine.
 - **Rejected.** The plugin parsing item numbers out of display text (breaks silently when wording changes); a page that does everything the CLI does.
 - **Status.** In force.
 
 ## D124. Long runs before a release: many simulated days with measurable ceilings, and one bounded real run
 
-- **Decision.** A test on the fake host runs 44 days on a fake clock with every kind of activity each day and a restart every four days. It checks what the design promises: in-memory tables are empty at the end of each day; ledger tables of running work do not grow between the first and last two weeks; and the space used by ledger rows grows by no more than a set amount per day. The yardstick is `ledger.usedKb` in `tropero status --json` (pages in use times page size). A separate real-Paseo run keeps the daemon working for hours and checks memory growth, background errors, and that every task ends.
-- **Why.** A simulation is fast and deterministic but cannot see a leak in the real Paseo connection; a real run of many days is unaffordable. The first draft demanded "row count does not grow", which contradicts D64 (rows stay for ever), so the ceilings were restated as what the design really promises. 44 days is the longest retention window (30 days) plus two weeks to compare.
+- **Decision.** A test on the fake host runs 44 days on a fake clock with every kind of activity each day and a restart every four days. It checks what the design promises: in-memory tables are empty at the end of each day; ledger tables of running work do not grow between the first and last two weeks; and the space used by ledger rows grows by no more than 60 kB a day (40 measured). The yardstick is `ledger.usedKb` in `tropero status --json` (pages in use times page size). A separate real-Paseo run keeps the daemon working for hours and checks that memory at the end is at most 25% above memory after the first 15 minutes, that there are no background errors, and that every task ends.
+- **Why.** A simulation is fast and deterministic but cannot see a leak in the real Paseo connection; a real run of many days is unaffordable. The first draft demanded "row count does not grow", which contradicts D64 (rows stay for ever), so the ceilings were restated as what the design really promises. 44 days is the longest fixed window, the 30 days delivery ids and records between machines are kept, plus two weeks to compare.
 - **Rejected.** Simulation only; a multi-day real run; file size as the yardstick (it jumps with free pages and the write-ahead log).
 - **Status.** In force. How to run both is in [docs/testing.md](docs/testing.md).
 
@@ -903,7 +905,7 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 - **Decision.** The key behind hand-opened sessions' tokens (D121) is a file readable by its owner only, created at first run and never written to the ledger, a log or a prompt. `tropero serve` sets the data directory to owner-only at every start and refuses to run if it cannot. The file with the admin token is written to a private temporary file and renamed into place.
 - **Why.** Before, the key sat in the ledger, and the ledger was readable by every account on the machine: anyone could compute a hand-opened Lead's token and call tools as that Lead. A key in the ledger also travels with every backup or debugging copy.
 - **Rejected.** Keeping the key in the ledger and only tightening file modes; the operating system's keychain (different on every system, and an unattended daemon cannot unlock it).
-- **Status.** In force. Unchanged: an agent with a shell under the same account can still read the file (B37 in [SPEC.md](SPEC.md)).
+- **Status.** In force. Unchanged: an agent with a shell under the same account can still read the file, as it can every trigger secret (B37 in [SPEC.md](SPEC.md)).
 
 ## D127. What the person types or sets must never silently become something else
 
