@@ -11,7 +11,6 @@ const PROJECT = "/repo/.git";
 const DAY = 24 * 60 * 60_000;
 const KEEP = 90 * DAY;
 
-/** Một sổ cái có một Manager, và cách ghi một phân công như `delegate_work` ghi nó. */
 function office() {
   const time = { now: 1_000 };
   const ledger = Ledger.open(":memory:", { clock: { now: () => time.now } });
@@ -22,7 +21,6 @@ function office() {
   const said = ledger.recordIntent(manager.id, JSON.stringify({ messages: ["Make the login retry."], dropped: 0 }));
   const work = ledger.work;
   let leads = 1;
-  /** Một phân công ở `preparing`, với worktree của nó. */
   const assign = (project = PROJECT) => {
     const handle = `lead-${++leads}`;
     const worktree = work.insertWorktree({ project, name: handle, path: `/home/worktrees/${handle}`, branch: `tropero/${handle}`, base: "abc", target: "refs/heads/main" });
@@ -41,14 +39,12 @@ function office() {
       intentId: said.id,
     });
   };
-  /** Mở Lead của một phân công, như lúc worktree đã sẵn. */
   const open = (assignment: ReturnType<typeof assign>) => {
     const lead = session({ kind: "managed", handle: assignment.handle, cwd: assignment.cwd });
     work.readyWorktree(assignment.worktreeId, lead.id);
     assert.equal(work.openAssignment(assignment.id, lead.id), true);
     return lead;
   };
-  /** Xếp các báo cáo vào một tin gửi Manager. */
   const carry = (ids: number[], to = manager) => {
     const message = ledger.enqueueMessage({ recipientId: to.id, kind: "updates", body: "reports", behavior: "queue" });
     work.assignReports(ids, message.id);
@@ -114,7 +110,7 @@ describe("an assignment", () => {
     assert.deepEqual([work.assignmentOf(lead.id)?.handle, work.worktreeOf(lead.id)?.state, work.getAssignment(one.id)?.openedAt], ["lead-2", "ready", 1_000]);
     assert.deepEqual(ledger.check(), []);
 
-    // Một bước chỉ đi được từ đúng trạng thái của nó: người đến sau nhận `false`.
+    // A step goes only from its own state: whoever comes second gets `false`.
     assert.equal(work.moveAssignment(one.id, ["preparing"], "failed", "too late"), false);
     ledger.transaction(() => {
       ledger.closeSession(lead.id);
@@ -127,7 +123,7 @@ describe("an assignment", () => {
     const ended = work.getAssignment(one.id);
     assert.deepEqual([standing(), ended?.state, ended?.note, ended?.endedAt, work.standingWorktrees(PROJECT)], [[], "ended", "commits kept at refs/tropero/kept/lead-2", 1_000, []]);
 
-    // Tên và nhánh của một worktree đã gỡ không được dùng lại.
+    // The name and branch of a removed worktree are not used again.
     assert.deepEqual([work.worktreeNameTaken(PROJECT, "lead-2"), work.worktreeNameTaken(PROJECT, "lead-9"), work.worktreeNameTaken("/other/.git", "lead-2")], [true, false, false]);
     assert.throws(() => work.insertWorktree({ project: PROJECT, name: "lead-2", path: "/elsewhere", branch: "tropero/lead-2", base: "abc", target: null }), /UNIQUE/);
     assert.deepEqual(ledger.check(), []);
@@ -150,7 +146,7 @@ describe("an item waiting for the user's approval", () => {
     const ask = (body: string) => work.askApproval({ kind: "remove_worktree", project: PROJECT, subject: "worktree:1", askedBy: manager.id, body, confirm: "tropero/lead-2" });
     const first = ask("notes.txt would be lost");
     time.now += 5_000;
-    // Người duyệt đúng thứ đã đọc (D95): xin lại với nội dung khác vẫn nhận lại mục cũ, nguyên văn.
+    // The person approves exactly what they read (D95): asking again with other content returns the old item, unchanged.
     const again = ask("notes.txt and .env would be lost");
     assert.deepEqual([again.id, again.body, again.createdAt, work.openApprovals().length], [first.id, "notes.txt would be lost", 1_000, 1]);
     const other = work.askApproval({ kind: "remove_worktree", project: PROJECT, subject: "worktree:2", askedBy: null, body: "x", confirm: null });
@@ -160,13 +156,13 @@ describe("an item waiting for the user's approval", () => {
     assert.equal(work.decideApproval(first.id, "denied", "user"), false);
     assert.deepEqual([work.getApproval(first.id)?.state, work.getApproval(first.id)?.decidedAt, work.openApprovalFor("remove_worktree", "worktree:1")], ["approved", 6_000, null]);
 
-    // Việc đã duyệt không làm được: mục trở lại hàng chờ, với cùng số.
+    // The approved work could not be done: the item goes back to the queue with the same number.
     work.reopenApproval(first.id, "Git said no");
     assert.deepEqual([work.openApprovalFor("remove_worktree", "worktree:1")?.id, work.getApproval(first.id)?.note, work.getApproval(first.id)?.decidedAt], [first.id, "Git said no", null]);
     assert.equal(work.decideApproval(first.id, "denied", "user"), true);
     work.reopenApproval(first.id, "a denial is final");
     assert.equal(work.getApproval(first.id)?.state, "denied");
-    // Đã quyết xong thì lần xin sau là một mục mới.
+    // Once decided, the next request is a new item.
     assert.notEqual(ask("again").id, first.id);
   });
 
@@ -188,7 +184,7 @@ describe("an item waiting for the user's approval", () => {
     assert.equal(work.decideApproval(timed.id, "approved", "user"), false, "an expired item can no longer be approved");
     assert.deepEqual([work.expireApprovals(), work.openApprovals().map((row) => row.id), work.openApprovalsBy(manager.id).length], [[], [untimed.id], 0]);
 
-    // Đã duyệt mà việc chưa xong (tropero chết giữa chừng): chỉ mục mang sẵn việc phải làm mới được làm nốt.
+    // Approved but unfinished (tropero died midway): only an item carrying its work is finished.
     const next = request();
     assert.notEqual(next.id, timed.id);
     assert.deepEqual(work.unfinishedApprovals(), [], "an open item has nothing to carry out yet");
@@ -209,14 +205,14 @@ describe("an item waiting for the user's approval", () => {
     const open = ask("/open");
     const working = ask("/working", { directory: "/working" });
     const done = ask("/done", { directory: "/done" });
-    // Loại đọc lại mọi thứ từ sổ cái lúc duyệt: việc xong ngay trong lần duyệt, không có kết cục nào được ghi sau đó.
+    // A kind that reads everything from the ledger at approval: the work is done in the approval itself, no outcome is recorded later.
     const plain = ask("/plain");
     work.decideApproval(plain.id, "approved", "user");
     work.decideApproval(denied.id, "denied", "user", "Not there.");
     work.decideApproval(working.id, "approved", "user");
     work.decideApproval(done.id, "approved", "user");
     work.finishApproval(done.id, "Created /done.");
-    // Lần gỡ một worktree đã được duyệt mà worktree còn đứng: tropero nhận ra quyết định đó bằng chính lời xin này.
+    // An approved removal whose worktree still stands: tropero recognises the decision by this request text.
     const standing = work.insertWorktree({ project: PROJECT, name: "lead-9", path: "/w/lead-9", branch: "tropero/lead-9", base: "abc", target: null });
     const removal = work.askApproval({ kind: "remove_worktree", project: PROJECT, subject: `worktree:${standing.id}`, askedBy: null, intentId: null, body: "notes.txt would be lost", confirm: "tropero/lead-9" });
     work.decideApproval(removal.id, "approved", "user");
@@ -232,7 +228,7 @@ describe("an item waiting for the user's approval", () => {
     const end = work.getApproval(denied.id);
     assert.deepEqual([end?.state, end?.decidedBy, end?.note, end?.subject, work.getApproval(done.id)?.outcome, work.getApproval(done.id)?.payload], ["denied", "user", "Not there.", "/denied", "Created /done.", { directory: "/done" }]);
 
-    // Việc đã duyệt không làm được: mục trở lại hàng chờ với đúng lời người đã đọc.
+    // The approved work could not be done: the item goes back to the queue with exactly the text the person read.
     work.reopenApproval(working.id, "Git said no");
     assert.deepEqual([work.getApproval(working.id)?.state, work.getApproval(working.id)?.body], ["open", "Create a Git repository in /working."]);
     assert.equal(ledger.expire(KEEP).approvals, 0);
@@ -302,7 +298,7 @@ describe("a report on delegated work", () => {
     assert.throws(() => work.assignReports([report.id], first.id), /already assigned/);
     assert.deepEqual([work.undeliveredReports(PROJECT), work.reportWaiting(one.id, "submitted"), work.reportCursor(one.id, manager.id)], [[], true, null]);
 
-    // Tin hỏng vì ghế Manager đã đóng: báo cáo không mất theo ghế, nó chờ Manager kế tiếp của dự án, và con trỏ đứng yên.
+    // The message failed because the Manager seat closed: the report is not lost with the seat, it waits for the project's next Manager, and the cursor stays.
     ledger.closeSession(manager.id);
     ledger.failMessage(first.id, "recipient is closed");
     assert.deepEqual([work.undeliveredReports(PROJECT).map((row) => row.id), work.reportCursor(one.id, manager.id)], [[report.id], null]);
@@ -311,7 +307,7 @@ describe("a report on delegated work", () => {
     const next = session({ role: "manager", handle: "manager-2" });
     const second = carry([report.id], next);
     ledger.confirmDelivery(second.id, "transcript");
-    // Con trỏ là của ghế đã đọc: Manager kế tiếp sau nó chưa đọc gì về việc này.
+    // The cursor belongs to the seat that read: the next Manager has read nothing about this work.
     assert.deepEqual([work.undeliveredReports(PROJECT), work.reportWaiting(one.id, "submitted"), work.reportCursor(one.id, next.id), work.reportCursor(one.id, manager.id)], [[], false, 3_000, null]);
     assert.deepEqual(ledger.check(), []);
   });
@@ -330,13 +326,13 @@ describe("a submitted branch", () => {
     const other = work.submit({ assignmentId: two.id, head: "bbb", claims: CLAIMS }).submission;
     assert.deepEqual([first.state, first.claims, work.pendingSubmissions(PROJECT).map((row) => row.head), work.projectsWithPendingSubmissions()], ["queued", CLAIMS, ["aaa", "bbb"], [PROJECT]]);
 
-    // Hai nơi cùng muốn xét một lần nộp: chỉ nơi đến trước đi được.
+    // Two places want to check one submission: only the first goes ahead.
     assert.deepEqual([work.moveSubmission(first.id, ["queued"], "checking"), work.moveSubmission(first.id, ["queued"], "checking")], [true, false]);
     const again = work.submit({ assignmentId: one.id, head: "ccc", claims: CLAIMS });
     assert.deepEqual([again.withdrawn.map((row) => row.head), work.getSubmission(first.id)?.state, work.getSubmission(first.id)?.reason, work.standingSubmission(one.id)?.head], [["aaa"], "withdrawn", "superseded", "ccc"]);
     assert.equal(work.moveSubmission(first.id, ["checking"], "waiting", { candidate: "aaa" }), false, "a check that finishes after the submission was withdrawn changes nothing");
 
-    // Đã qua bước xét thì chờ quyết, không còn là việc của hàng đợi; có quyết định thì quay lại hàng đợi để được ghi vào nhánh đích.
+    // Past the check it waits for a decision, no longer for the queue; with a decision it goes back to the queue to be written to the target.
     work.moveSubmission(again.submission.id, ["queued"], "checking");
     work.moveSubmission(again.submission.id, ["checking"], "waiting", { targetAt: "t0", candidate: "ccc", detail: { files: 1 } });
     assert.deepEqual(work.pendingSubmissions(PROJECT).map((row) => row.head), ["bbb"]);
@@ -346,7 +342,7 @@ describe("a submitted branch", () => {
     const done = work.getSubmission(again.submission.id);
     assert.deepEqual([done?.state, done?.targetAt, done?.candidate, done?.decidedBy, done?.integratedAs, done?.settledAt, work.standingSubmission(one.id)], ["integrated", "t0", "ccc", "manager-1", "ccc", 1_000, null]);
 
-    // Tiến trình chết giữa lúc xét: lần nộp đang xét dở quay lại hàng đợi, thứ khác ở yên.
+    // The process died while checking: the submission being checked goes back to the queue, nothing else moves.
     work.moveSubmission(other.id, ["queued"], "checking");
     work.requeueChecking();
     assert.deepEqual(work.submissionsOf(two.id).map((row) => row.state), ["queued"]);
@@ -388,7 +384,7 @@ describe("a group of candidates for one task", () => {
       { requestId: two.task.id, label: null, outcome: "gate_failed" as const, detail: { head: "bbb" } },
     ];
     assert.equal(work.judgeContest(group.id, verdict), true);
-    // Một lần xét thứ hai (hai tiến trình, hoặc một lần xét lại sau khi khởi động) không đổi được nhãn mà chủ đã có thể đã đọc.
+    // A second judging (two processes, or again after a restart) cannot change labels the owner may already have read.
     assert.equal(work.judgeContest(group.id, [{ ...verdict[0], label: "B", outcome: "gate_failed" }, { ...verdict[1], label: "A", outcome: "listed" }] as typeof verdict), false);
     assert.equal(work.voidContest(group.id), false);
     assert.deepEqual(outcomes(), [[one.task.id, "A", "listed", "aaa"], [two.task.id, null, "gate_failed", "bbb"]]);
@@ -409,7 +405,7 @@ describe("text of delegated work past its retention", () => {
     const { time, ledger, work, said, manager, session, assign, open } = office();
     const one = assign();
     const lead = open(one);
-    // Một nhiệm vụ đã xong và đã tới Lead từ lâu, trong cây của Lead đó.
+    // A task finished and delivered to the Lead long ago, in that Lead's tree.
     const agent = session({ role: "agent" });
     ledger.addOwnership(lead.id, agent.id);
     const task = ledger.insertRequest({ kind: "task", ownerId: lead.id, targetId: agent.id, title: "Find the login", body: "Find where the login is." });
@@ -419,16 +415,16 @@ describe("text of delegated work past its retention", () => {
     ledger.assignResults([result.id], message.id);
     ledger.recordAttempt(message.id);
     ledger.confirmDelivery(message.id, "transcript");
-    // Manager đã nói thêm: bản ghi lời lúc giao không còn là bản mới nhất của nó.
+    // The Manager said more: the intent record at delegation is no longer its latest.
     ledger.recordIntent(manager.id, JSON.stringify({ messages: ["Make the login retry.", "And log it."], dropped: 0 }));
 
-    // Một lần nộp của phân công đó, với lời khai của Lead và đầu ra của một cổng.
+    // A submission of that assignment, with the Lead's claims and a gate's output.
     const claims = { criteria: [{ id: "A1", status: "met" as const, evidence: "Saw three attempts." }], gaps: "none" };
     const submission = work.submit({ assignmentId: one.id, head: "aaa", claims }).submission;
     work.moveSubmission(submission.id, ["queued"], "returned", { reason: "gate_failed", detail: { gate: { name: "test" } } });
     work.insertGateRun({ project: PROJECT, submissionId: submission.id, requestId: null, gate: "test", gateHash: "h", required: true, commit: "aaa", attempt: 1, exitCode: 1, verdict: "fail", durationMs: 5, excerpt: "expected three", logPath: "/logs/1.log" });
     const submitted = () => [work.getSubmission(submission.id)?.claims, work.getSubmission(submission.id)?.detail, work.gateRunsOf(submission.id).map((run) => run.excerpt)];
-    // Nhiệm vụ đó là một ứng viên: đầu ra của cổng chạy trên nó là văn bản của nhiệm vụ đó.
+    // That task is a candidate: the output of a gate run on it is that task's text.
     work.insertGateRun({ project: PROJECT, submissionId: null, requestId: task.id, gate: "test", gateHash: "h", required: true, commit: "bbb", attempt: 1, exitCode: 4, verdict: "fail", durationMs: 5, excerpt: "expected three, as a candidate", logPath: "/logs/2.log" });
     const candidateRun = () => work.gateRunsOfRequest(task.id).map((run) => [run.excerpt, run.verdict, run.exitCode]);
 
@@ -444,7 +440,7 @@ describe("text of delegated work past its retention", () => {
     });
     work.retireWorktree(one.worktreeId, "removed");
     work.moveAssignment(one.id, ["ending"], "ended");
-    // Việc đã kết thúc: nhiệm vụ trong cây hết hạn theo tuổi của chính nó; mục tiêu của phân công tính từ lúc việc kết thúc.
+    // The work has ended: tasks in the tree expire by their own age; the assignment's goal counts from the end of the work.
     time.now += KEEP;
     assert.deepEqual(candidateRun(), [["expected three, as a candidate", "fail", 4]]);
     assert.deepEqual(ledger.expire(KEEP), { tasks: 1, mail: 0, intents: 0, assignments: 0, approvals: 0, more: false });
@@ -453,10 +449,10 @@ describe("text of delegated work past its retention", () => {
     assert.deepEqual(ledger.expire(KEEP), { tasks: 0, mail: 0, intents: 0, assignments: 1, approvals: 0, more: false });
     const gone = work.getAssignment(one.id);
     assert.deepEqual([ledger.getRequest(task.id)?.body, gone?.body, gone?.title, gone?.brief.acceptance, gone?.expiredAt], ["", "", "Retry the login", ["It retries."], time.now]);
-    // Lời khai và đầu ra của cổng là văn bản của agent: chúng đi cùng mục tiêu. Kết luận, commit và mã thoát ở lại.
+    // Claims and gate output are agent text: they go with the goal. Verdicts, commits and exit codes stay.
     const run = work.gateRunsOf(submission.id)[0];
     assert.deepEqual([submitted(), work.getSubmission(submission.id)?.reason, run?.verdict, run?.exitCode, run?.commit], [[{ criteria: [], gaps: "" }, null, [""]], "gate_failed", "fail", 1, "aaa"]);
-    // Lời của người đi sau phân công cuối cùng còn trỏ tới nó.
+    // The person's words after the last assignment still point at it.
     assert.equal(ledger.expire(KEEP).intents, 1);
     assert.notEqual(ledger.getIntent(said.id)?.expiredAt, null);
     assert.deepEqual(ledger.check(), []);

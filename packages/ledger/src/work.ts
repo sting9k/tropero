@@ -4,10 +4,9 @@ import type { Brief, Claims, LeadMode, ResultWork } from "./ledger.ts";
 
 type Row = Record<string, unknown>;
 
-/** Phần của sổ cái mà một kho con cần: chạy SQL trong cùng kết nối, cùng giao dịch và cùng đồng hồ với `Ledger`. */
+/** What a sub-store needs from the ledger: the same connection, transaction and clock as `Ledger`. */
 export interface Sql {
   run(sql: string, ...params: SQLInputValue[]): number;
-  /** Chạy một lệnh `INSERT` và trả `rowid` của dòng vừa thêm. */
   insert(sql: string, ...params: SQLInputValue[]): number;
   get(sql: string, ...params: SQLInputValue[]): Row | undefined;
   all(sql: string, ...params: SQLInputValue[]): Row[];
@@ -17,22 +16,16 @@ export interface Sql {
 
 export type WorktreeState = "preparing" | "ready" | "removed" | "kept";
 
-/** Một worktree do tropero tạo (D71). Ví dụ: `{ name: "lead-3-retry-login", branch: "tropero/lead-3-retry-login", target: "refs/heads/main", … }`. */
 export interface WorktreeRow {
   id: number;
   project: string;
   name: string;
   path: string;
-  /** Tên ngắn của nhánh, ví dụ `tropero/lead-3-retry-login`. */
   branch: string;
-  /** Commit mà nhánh mọc từ đó. */
   base: string;
-  /** Ref mà việc trên nhánh phải nằm trong đó thì gỡ mới không mất gì; `null`: không có nơi nào như thế. */
   target: string | null;
-  /** Phiên làm việc trong worktree: Lead của một phân công, hoặc một agent cách ly. `null` khi phiên chưa mở. */
   sessionId: SessionId | null;
   state: WorktreeState;
-  /** Ref giữ các commit chưa tích hợp của một worktree đã gỡ. */
   keptRef: string | null;
   note: string | null;
   createdAt: number;
@@ -40,33 +33,25 @@ export interface WorktreeRow {
 }
 
 export type AssignmentState = "preparing" | "open" | "ending" | "ended" | "failed";
-/** Các trạng thái mà một phân công còn chiếm chỗ của dự án. */
 export const STANDING_ASSIGNMENTS: readonly AssignmentState[] = ["preparing", "open", "ending"];
 
-/** Một phân công (D69): việc một Manager giao cho một Lead làm trong worktree riêng. */
 export interface AssignmentRow {
   id: number;
   project: string;
   worktreeId: number;
-  /** Tên của Lead, ví dụ `lead-3`: cấp lúc giao, trước khi phiên của nó mở. */
   handle: string;
   leadId: SessionId | null;
-  /** Ghế Manager đã giao, và phiên host thứ mấy của ghế đó: để truy vết, không để kiểm quyền. */
   delegatedBy: SessionId;
   delegatedGeneration: number;
   provider: string;
   mode: LeadMode;
-  /** Thư mục làm việc của Lead bên trong worktree. */
   cwd: string;
   title: string;
-  /** Mục tiêu như Manager viết. Rỗng khi đã hết hạn lưu. */
   body: string;
   brief: Brief;
-  /** Bản ghi lời của người với ghế Manager lúc giao (D70). */
   intentId: number | null;
   state: AssignmentState;
   note: string | null;
-  /** Số lần nộp bị trả về liền nhau. */
   returns: number;
   createdAt: number;
   openedAt: number | null;
@@ -76,7 +61,6 @@ export interface AssignmentRow {
 
 export type ApprovalState = "open" | "approved" | "denied" | "canceled" | "expired";
 
-/** Một mục chờ người duyệt (D73). Ví dụ: `{ id: 4, kind: "remove_worktree", subject: "worktree:12", confirm: "tropero/lead-3-retry-login", … }`. */
 export interface ApprovalRow {
   id: number;
   kind: string;
@@ -84,53 +68,37 @@ export interface ApprovalRow {
   subject: string;
   askedBy: SessionId | null;
   body: string;
-  /** Chữ người phải gõ lại khi duyệt một việc làm mất dữ liệu. */
   confirm: string | null;
-  /** Bản ghi lời người mà phiên xin đang mang lúc xin (D103); `null` với mục do tropero tự đặt. */
   intentId: number | null;
-  /** Đúng thứ sẽ được làm khi người duyệt, đã phân tích từ JSON; `null` với loại đọc lại mọi thứ từ sổ cái lúc duyệt. */
   payload: unknown;
   state: ApprovalState;
   decidedBy: string | null;
   note: string | null;
   createdAt: number;
-  /** Mục do một phiên xin: quá mốc này mà chưa ai quyết thì hết hạn (D103). */
   expiresAt: number | null;
   decidedAt: number | null;
-  /** Việc người đã duyệt làm xong lúc nào, và kết cục một dòng. */
   finishedAt: number | null;
   outcome: string | null;
-  /** Việc đã được duyệt đang làm tới đâu, do loại mục tự ghi; `null` khi chưa bắt đầu hoặc loại không cần. */
   progress: unknown;
 }
 
 export type SubmissionState = "queued" | "checking" | "waiting" | "returned" | "integrating" | "integrated" | "withdrawn";
-/** Các trạng thái mà một lần nộp còn nằm trong hàng đợi của dự án. Mỗi phân công có nhiều nhất một lần nộp như thế. */
+/** At most one standing submission per assignment. */
 export const STANDING_SUBMISSIONS: readonly SubmissionState[] = ["queued", "checking", "waiting", "integrating"];
-/** Lý do một lần nộp bị trả về Lead (D75, D87): một tập đóng, để Lead và Manager đọc cùng một nghĩa. */
 export const RETURN_REASONS = ["out_of_lane", "base_moved", "conflict", "gate_failed", "branch_moved", "declined"] as const;
 export type ReturnReason = (typeof RETURN_REASONS)[number];
 
-/** Một lần nộp (D75). Ví dụ: `{ head: "4f2a…", targetAt: "9c1e…", candidate: "4f2a…", state: "waiting", … }`. */
 export interface SubmissionRow {
   id: number;
   assignmentId: number;
-  /** Đầu nhánh mà Lead nộp. */
   head: string;
-  /** Đầu nhánh đích lúc ứng viên được dựng; `null` khi chưa xét. */
   targetAt: string | null;
-  /** Commit sẽ thành đầu nhánh đích: chính `head`, hoặc commit merge do tropero dựng. */
   candidate: string | null;
-  /** Lời khai của Lead theo từng tiêu chí. Rỗng khi đã hết hạn lưu. */
   claims: Claims;
   state: SubmissionState;
-  /** `returned`: một trong `RETURN_REASONS`. `withdrawn`: vì sao, ví dụ `superseded`. */
   reason: string | null;
-  /** Dữ kiện riêng của kết cục hoặc của việc đang chờ, do lớp điều phối đọc. */
   detail: unknown;
-  /** Ai đã quyết cho tích hợp: tên ghế Manager, hoặc `the user`. Còn giữ khi lần nộp quay lại hàng đợi vì nhánh đích đã đổi. */
   decidedBy: string | null;
-  /** Commit đã thành đầu nhánh đích. */
   integratedAs: string | null;
   createdAt: number;
   checkedAt: number | null;
@@ -138,11 +106,9 @@ export interface SubmissionRow {
   settledAt: number | null;
 }
 
-/** Một lần thử của một cổng trên một commit (D74). */
 export interface GateRunRow {
   id: number;
   project: string;
-  /** Lần chạy là của một lần nộp, hoặc của một ứng viên (`requestId`). */
   submissionId: number | null;
   requestId: RequestId | null;
   gate: string;
@@ -153,34 +119,24 @@ export interface GateRunRow {
   exitCode: number | null;
   verdict: "pass" | "fail" | "timed_out" | "error" | "flaky";
   durationMs: number;
-  /** Đoạn đầu và đoạn cuối của đầu ra. Rỗng khi đã hết hạn lưu. */
   excerpt: string;
   logPath: string;
   createdAt: number;
 }
 
-/** Một nhóm ứng viên cho cùng một việc (D79, D91): N agent, mỗi agent một worktree, cùng một lời giao. */
 export interface ContestRow {
   id: number;
   ownerId: SessionId;
   project: string;
   title: string;
-  /** Commit mọi ứng viên mọc ra. */
   base: string;
-  /** Commit mà cổng của nhóm được đọc ở đó. */
   gatesAt: string;
-  /** Số ứng viên chủ đã xin; số đã mở là số mục của nhóm. */
   asked: number;
   state: "open" | "judged" | "void";
   createdAt: number;
   judgedAt: number | null;
 }
 
-/**
- * Kết cục của một ứng viên sau lần xét. `listed`: có trong bảng. `same_as`: cùng tree với một bản được liệt kê.
- * `gate_failed`: trượt một cổng bắt buộc. `no_result`: không có báo cáo dùng được. `no_commit`: nhánh không có commit nào của nó.
- * `unread`: tropero không đọc được nhánh.
- */
 export type ContestOutcome = "listed" | "same_as" | "gate_failed" | "no_result" | "no_commit" | "unread";
 
 export interface ContestEntryDetail {
@@ -189,21 +145,17 @@ export interface ContestEntryDetail {
   files?: number;
   insertions?: number;
   deletions?: number;
-  /** Nhiệm vụ của ứng viên mà cổng đã chạy trên đầu nhánh của nó: chính nó, hoặc bản cùng tree với nó. */
   ranAs?: RequestId;
 }
 
 export interface ContestEntryRow {
   contestId: number;
   requestId: RequestId;
-  /** Nhãn trong bảng (`A`, `B`, `C`). Bản trùng mang nhãn của bản nó trùng; bản bị loại không có nhãn. */
   label: string | null;
-  /** `null`: chưa xét. */
   outcome: ContestOutcome | null;
   detail: ContestEntryDetail;
 }
 
-/** Một việc cần Manager quyết về một phân công (D76). */
 export interface WorkReportRow {
   id: number;
   assignmentId: number;
@@ -220,7 +172,6 @@ const APPROVAL_COLUMNS = "id, kind, project, subject, asked_by, intent_id, body,
 const REPORT_COLUMNS = "id, assignment_id, event, detail, message_id, created_at";
 const SUBMISSION_COLUMNS = "id, assignment_id, head, target_at, candidate, claims, state, reason, detail, decided_by, integrated_as, created_at, checked_at, decided_at, settled_at";
 const GATE_RUN_COLUMNS = "id, project, submission_id, request_id, gate, gate_hash, required, commit_sha, attempt, exit_code, verdict, duration_ms, excerpt, log_path, created_at";
-/** Lời khai của một lần nộp đã hết hạn lưu. */
 const NO_CLAIMS = JSON.stringify({ criteria: [], gaps: "" } satisfies Claims);
 
 const text = (value: unknown) => (value === null || value === undefined ? null : String(value));
@@ -377,10 +328,7 @@ const STANDING = quoted(STANDING_ASSIGNMENTS);
 const IN_QUEUE = quoted(STANDING_SUBMISSIONS);
 const qualified = (columns: string, alias: string) => columns.split(", ").map((column) => `${alias}.${column}`).join(", ");
 
-/**
- * Sổ của việc Manager giao (G9): worktree, phân công, mục chờ duyệt, báo cáo lên Manager. Một phần của `Ledger`
- * (`ledger.work`), dùng chung kết nối và giao dịch với nó; tách file để mỗi nhóm bảng có một nơi đọc.
- */
+/** Part of `Ledger` (`ledger.work`), sharing its connection and transactions. */
 export class WorkStore {
   private readonly sql: Sql;
 
@@ -388,9 +336,8 @@ export class WorkStore {
     this.sql = sql;
   }
 
-  // --- Worktree (D71) ---
 
-  /** Ghi một worktree sắp được tạo. Gọi trước khi chạm Git: chết giữa chừng thì dòng này nói cần dọn gì. */
+  /** Called before Git is touched: after a crash the row says what to clean up. */
   insertWorktree(input: { project: string; name: string; path: string; branch: string; base: string; target: string | null }): WorktreeRow {
     const id = this.sql.insert(
       "INSERT INTO worktrees (project, name, path, branch, base, target, state, created_at) VALUES (?, ?, ?, ?, ?, ?, 'preparing', ?)",
@@ -410,24 +357,21 @@ export class WorkStore {
     return row ? toWorktree(row) : null;
   }
 
-  /** Tên này đã từng được dùng trong dự án chưa: tên và nhánh không bao giờ dùng lại. */
+  /** Names and branches are never used again in a project. */
   worktreeNameTaken(project: string, name: string): boolean {
     return this.sql.get("SELECT 1 FROM worktrees WHERE project = ? AND name = ?", project, name) !== undefined;
   }
 
-  /** Worktree mang nhánh này, còn đứng hay đã gỡ: tên nhánh không bao giờ dùng lại, nên nhiều nhất có một. */
   worktreeOnBranch(project: string, branch: string): WorktreeRow | null {
     const row = this.sql.get(`SELECT ${WORKTREE_COLUMNS} FROM worktrees WHERE project = ? AND branch = ?`, project, branch);
     return row ? toWorktree(row) : null;
   }
 
-  /** Worktree mà một phiên đang làm việc trong đó. */
   worktreeOf(sessionId: SessionId): WorktreeRow | null {
     const row = this.sql.get(`SELECT ${WORKTREE_COLUMNS} FROM worktrees WHERE session_id = ?`, sessionId);
     return row ? toWorktree(row) : null;
   }
 
-  /** Worktree còn đứng trên đĩa theo sổ cái (`preparing` hoặc `ready`), cũ trước. */
   standingWorktrees(project?: string): WorktreeRow[] {
     const rows = project === undefined
       ? this.sql.all(`SELECT ${WORKTREE_COLUMNS} FROM worktrees WHERE state IN ('preparing', 'ready') ORDER BY id`)
@@ -435,24 +379,20 @@ export class WorkStore {
     return rows.map(toWorktree);
   }
 
-  /** Thư mục đã sẵn và phiên của nó đã mở. */
   readyWorktree(id: number, sessionId: SessionId): void {
     this.sql.run("UPDATE worktrees SET state = 'ready', session_id = ? WHERE id = ? AND state = 'preparing'", sessionId, id);
   }
 
-  /** Kết quả chưa được đo của các phiên có worktree riêng (D90), cũ trước. */
   unmeasuredResults(): Array<{ id: string; sessionId: SessionId }> {
     return this.sql
       .all("SELECT r.id, r.session_id FROM results r JOIN worktrees w ON w.session_id = r.session_id WHERE r.work IS NULL ORDER BY r.result_index")
       .map((row) => ({ id: row.id as string, sessionId: asSessionId(row.session_id as string) }));
   }
 
-  /** Ghi số đo trên nhánh vào một kết quả, một lần: kết quả đã có số đo thì giữ nguyên. */
   setResultWork(resultId: string, work: ResultWork): void {
     this.sql.run("UPDATE results SET work = ? WHERE id = ? AND work IS NULL", JSON.stringify(work), resultId);
   }
 
-  /** Worktree rời khỏi tay tropero: đã gỡ (`removed`, kèm ref lưu nếu có), hoặc người không cho gỡ (`kept`). */
   retireWorktree(id: number, state: "removed" | "kept", detail: { keptRef?: string | null; note?: string | null } = {}): void {
     this.sql.run(
       "UPDATE worktrees SET state = ?, kept_ref = ?, note = ?, removed_at = ? WHERE id = ? AND state IN ('preparing', 'ready')",
@@ -464,7 +404,6 @@ export class WorkStore {
     );
   }
 
-  // --- Phân công (D69) ---
 
   insertAssignment(input: {
     project: string;
@@ -504,13 +443,11 @@ export class WorkStore {
     return row ? toAssignment(row) : null;
   }
 
-  /** Phân công mang tên Lead này, ở bất kỳ trạng thái nào. */
   assignmentNamed(handle: string): AssignmentRow | null {
     const row = this.sql.get(`SELECT ${ASSIGNMENT_COLUMNS} FROM assignments WHERE handle = ?`, handle);
     return row ? toAssignment(row) : null;
   }
 
-  /** Phân công mà một Lead đang hoặc đã mang. */
   assignmentOf(leadId: SessionId): AssignmentRow | null {
     const row = this.sql.get(`SELECT ${ASSIGNMENT_COLUMNS} FROM assignments WHERE lead_id = ?`, leadId);
     return row ? toAssignment(row) : null;
@@ -521,7 +458,6 @@ export class WorkStore {
     return row ? toAssignment(row) : null;
   }
 
-  /** Phân công còn chiếm chỗ (`preparing`, `open`, `ending`), cũ trước; bỏ `project` thì của mọi dự án. */
   standingAssignments(project?: string): AssignmentRow[] {
     const rows = project === undefined
       ? this.sql.all(`SELECT ${ASSIGNMENT_COLUMNS} FROM assignments WHERE state IN (${STANDING}) ORDER BY id`)
@@ -529,14 +465,13 @@ export class WorkStore {
     return rows.map(toAssignment);
   }
 
-  /** Phiên của Lead đã mở: phân công bắt đầu. Trả `false` khi phân công không còn ở `preparing`. */
   openAssignment(id: number, leadId: SessionId): boolean {
     return this.sql.run("UPDATE assignments SET state = 'open', lead_id = ?, opened_at = ? WHERE id = ? AND state = 'preparing'", leadId, this.sql.now(), id) === 1;
   }
 
   /**
-   * Chuyển trạng thái một phân công, chỉ khi nó đang ở một trong các trạng thái `from`. `ended` và `failed` là điểm cuối.
-   * Trả `false` khi phân công đã ở trạng thái khác: người gọi khác đã đi trước.
+   * Only from one of the states `from`; `ended` and `failed` are final.
+   * `false`: the assignment is in another state, another caller went first.
    */
   moveAssignment(id: number, from: readonly AssignmentState[], to: AssignmentState, note: string | null = null): boolean {
     const final = to === "ended" || to === "failed";
@@ -552,11 +487,10 @@ export class WorkStore {
     );
   }
 
-  // --- Nộp và tích hợp (D75) ---
 
   /**
-   * Ghi một lần nộp vào hàng đợi của dự án. Lần nộp trước của cùng phân công mà chưa có kết cục (đang chờ xét, đang xét, hoặc
-   * đã qua cổng và chờ quyết) bị rút: Lead nộp lại nghĩa là bản cũ không còn là thứ nó muốn tích hợp. Trả cả các lần bị rút.
+   * An earlier submission of the same assignment with no outcome yet (waiting to be checked, being checked, or passed and waiting for a decision)
+   * is withdrawn: submitting again means the old one is no longer what the Lead wants integrated.
    */
   submit(input: { assignmentId: number; head: string; claims: Claims }): { submission: SubmissionRow; withdrawn: SubmissionRow[] } {
     return this.sql.transaction(() => {
@@ -580,36 +514,27 @@ export class WorkStore {
     return row ? toSubmission(row) : null;
   }
 
-  /** Lần nộp còn trong hàng đợi của một phân công; `null` khi không có. */
   standingSubmission(assignmentId: number): SubmissionRow | null {
     const row = this.sql.get(`SELECT ${SUBMISSION_COLUMNS} FROM submissions WHERE assignment_id = ? AND state IN (${IN_QUEUE}) ORDER BY id DESC LIMIT 1`, assignmentId);
     return row ? toSubmission(row) : null;
   }
 
-  /** Mọi lần nộp của một phân công, cũ trước. */
   submissionsOf(assignmentId: number): SubmissionRow[] {
     return this.sql.all(`SELECT ${SUBMISSION_COLUMNS} FROM submissions WHERE assignment_id = ? ORDER BY id`, assignmentId).map(toSubmission);
   }
 
-  /**
-   * Lần nộp của một dự án mà tropero còn nợ việc: `queued` (chưa xét) và `integrating` (đã có quyết định, ref chưa ghi), cũ trước.
-   * `waiting` không nằm ở đây: nó chờ một quyết định, không chờ tropero.
-   */
+  /** `waiting` is not here: it waits for a decision, not for tropero. */
   pendingSubmissions(project: string): SubmissionRow[] {
     return this.sql
       .all(`SELECT ${qualified(SUBMISSION_COLUMNS, "s")} FROM submissions s JOIN assignments a ON a.id = s.assignment_id WHERE a.project = ? AND s.state IN ('queued', 'integrating') ORDER BY s.id`, project)
       .map(toSubmission);
   }
 
-  /** Các dự án có lần nộp mà tropero còn nợ việc. */
   projectsWithPendingSubmissions(): string[] {
     return this.sql.all("SELECT DISTINCT a.project FROM submissions s JOIN assignments a ON a.id = s.assignment_id WHERE s.state IN ('queued', 'integrating')").map((row) => String(row.project));
   }
 
-  /**
-   * Chuyển trạng thái một lần nộp, chỉ khi nó đang ở một trong các trạng thái `from`; `patch` ghi các cột đi kèm.
-   * Trả `false` khi nó đã ở trạng thái khác: Lead vừa nộp bản mới, hoặc phân công vừa kết thúc.
-   */
+  /** Only from one of the states `from`. `false`: the Lead just submitted again, or the assignment just ended. */
   moveSubmission(
     id: number,
     from: readonly SubmissionState[],
@@ -635,33 +560,28 @@ export class WorkStore {
     return this.sql.run(`UPDATE submissions SET ${sets.join(", ")} WHERE id = ? AND state IN (${quoted(from)})`, ...params, id) === 1;
   }
 
-  /** Ghi thêm dữ kiện vào một lần nộp mà không đổi trạng thái của nó, ví dụ lý do nó đang phải chờ. */
   noteSubmission(id: number, detail: unknown): void {
     this.sql.run("UPDATE submissions SET detail = ? WHERE id = ?", detail === null ? null : JSON.stringify(detail), id);
   }
 
-  /** Lúc khởi động: lần nộp đang xét dở là của một tiến trình đã chết; nó quay lại hàng đợi và được xét lại từ đầu. */
+  /** At start: a submission being checked belongs to a process that died; it goes back to the queue and is checked again from the start. */
   requeueChecking(): number {
     return this.sql.run("UPDATE submissions SET state = 'queued' WHERE state = 'checking'");
   }
 
-  /** Rút mọi lần nộp còn trong hàng đợi của một phân công, khi phân công kết thúc. */
   withdrawSubmissions(assignmentId: number, reason: string): void {
     this.sql.run(`UPDATE submissions SET state = 'withdrawn', reason = ?, settled_at = ? WHERE assignment_id = ? AND state IN (${IN_QUEUE})`, reason, this.sql.now(), assignmentId);
   }
 
-  /** Thêm một lần bị trả về liền nhau của một phân công; trả số mới. */
   noteReturn(assignmentId: number): number {
     this.sql.run("UPDATE assignments SET returns = returns + 1 WHERE id = ?", assignmentId);
     return Number(this.sql.get("SELECT returns FROM assignments WHERE id = ?", assignmentId)?.returns ?? 0);
   }
 
-  /** Một lần nộp đã qua cổng: chuỗi bị trả về liền nhau dừng ở đây. */
   clearReturns(assignmentId: number): void {
     this.sql.run("UPDATE assignments SET returns = 0 WHERE id = ? AND returns <> 0", assignmentId);
   }
 
-  // --- Cổng (D74) ---
 
   insertGateRun(input: {
     project: string;
@@ -697,17 +617,15 @@ export class WorkStore {
     );
   }
 
-  /** Mọi lần thử của các cổng đã chạy cho một lần nộp, theo thứ tự chạy. Dòng của lần thử cuối của một cổng mang kết luận của cổng đó. */
+  /** The row of a gate's last try carries that gate's verdict. */
   gateRunsOf(submissionId: number): GateRunRow[] {
     return this.sql.all(`SELECT ${GATE_RUN_COLUMNS} FROM gate_runs WHERE submission_id = ? ORDER BY id`, submissionId).map(toGateRun);
   }
 
-  /** Mọi lần thử của các cổng đã chạy trên đầu nhánh của một ứng viên, theo thứ tự chạy. Xét lại sau khi tropero chết thì có thêm dòng. */
   gateRunsOfRequest(requestId: RequestId): GateRunRow[] {
     return this.sql.all(`SELECT ${GATE_RUN_COLUMNS} FROM gate_runs WHERE request_id = ? ORDER BY id`, requestId).map(toGateRun);
   }
 
-  // --- Nhóm ứng viên (D79, D91) ---
 
   insertContest(input: { ownerId: SessionId; project: string; title: string; base: string; gatesAt: string; asked: number }): ContestRow {
     const id = this.sql.insert(
@@ -723,7 +641,6 @@ export class WorkStore {
     return this.getContest(id) as ContestRow;
   }
 
-  /** Một ứng viên đã mở: nhiệm vụ của nó thuộc nhóm này. */
   addContestEntry(contestId: number, requestId: RequestId): void {
     this.sql.run("INSERT INTO contest_entries (request_id, contest_id) VALUES (?, ?)", requestId, contestId);
   }
@@ -733,29 +650,25 @@ export class WorkStore {
     return row ? toContest(row) : null;
   }
 
-  /** Các nhóm chưa có kết luận, cũ trước. */
   openContests(): ContestRow[] {
     return this.sql.all(`SELECT ${CONTEST_COLUMNS} FROM contests WHERE state = 'open' ORDER BY id`).map(toContest);
   }
 
-  /** Các ứng viên của một nhóm, theo thứ tự được mở. */
   contestEntries(contestId: number): ContestEntryRow[] {
     return this.sql.all("SELECT request_id, contest_id, label, outcome, detail FROM contest_entries WHERE contest_id = ? ORDER BY rowid", contestId).map(toContestEntry);
   }
 
-  /** Mục của một agent trong nhóm nó là ứng viên; `null`: agent thường. */
   contestEntryOfSession(sessionId: SessionId): ContestEntryRow | null {
     const row = this.sql.get("SELECT e.request_id, e.contest_id, e.label, e.outcome, e.detail FROM contest_entries e JOIN requests q ON q.id = e.request_id WHERE q.target_id = ?", sessionId);
     return row ? toContestEntry(row) : null;
   }
 
-  /** Nhóm mà một nhiệm vụ là ứng viên của nó; `null`: nhiệm vụ thường. */
   contestOfRequest(requestId: RequestId): ContestRow | null {
     const row = this.sql.get(`SELECT ${CONTEST_COLUMNS.split(", ").map((column) => `c.${column}`).join(", ")} FROM contests c JOIN contest_entries e ON e.contest_id = c.id WHERE e.request_id = ?`, requestId);
     return row ? toContest(row) : null;
   }
 
-  /** Ghi kết luận của một lần xét, một lần: nhóm đã có kết luận hoặc đã bị bỏ thì không gì đổi, và hàm trả `false`. */
+  /** Once: a contest already judged or voided does not change, and this returns `false`. */
   judgeContest(id: number, entries: ReadonlyArray<Pick<ContestEntryRow, "requestId" | "label" | "outcome" | "detail">>): boolean {
     return this.sql.transaction(() => {
       if (this.sql.run("UPDATE contests SET state = 'judged', judged_at = ? WHERE id = ? AND state = 'open'", this.sql.now(), id) === 0) return false;
@@ -766,22 +679,19 @@ export class WorkStore {
     });
   }
 
-  /** Bỏ một nhóm chưa có kết luận: chủ đã đóng, hoặc không ứng viên nào mở được. */
   voidContest(id: number): boolean {
     return this.sql.run("UPDATE contests SET state = 'void' WHERE id = ? AND state = 'open'", id) > 0;
   }
 
-  /** Bỏ phần văn bản của các lần nộp và lần chạy cổng của một phân công đã hết hạn lưu (D64); dòng và kết luận ở lại. */
   expireSubmissions(assignmentId: number): void {
     this.sql.run("UPDATE gate_runs SET excerpt = '' WHERE submission_id IN (SELECT id FROM submissions WHERE assignment_id = ?)", assignmentId);
     this.sql.run("UPDATE submissions SET claims = ?, detail = NULL WHERE assignment_id = ?", NO_CLAIMS, assignmentId);
   }
 
-  // --- Hàng chờ duyệt (D73) ---
 
   /**
-   * Thêm một mục chờ người duyệt. Mỗi thứ (`kind` và `subject`) có nhiều nhất một mục đang mở, và một mục không đổi sau khi viết
-   * (D95): xin lại thì nhận lại đúng mục cũ. Nội dung đã khác thì bên xin rút mục cũ trước.
+   * At most one open item per `kind` and `subject`, and an item never changes once written (D95): asking again returns the same item.
+   * If the content changed, the asker withdraws the old item first.
    */
   askApproval(input: { kind: string; project: string | null; subject: string; askedBy: SessionId | null; body: string; confirm: string | null; intentId?: number | null; payload?: unknown; expiresAt?: number | null }): ApprovalRow {
     return this.sql.transaction(() => {
@@ -809,13 +719,11 @@ export class WorkStore {
     return row ? toApproval(row) : null;
   }
 
-  /** Mục gần nhất về một thứ, ở bất kỳ trạng thái nào. */
   latestApprovalFor(kind: string, subject: string): ApprovalRow | null {
     const row = this.sql.get(`SELECT ${APPROVAL_COLUMNS} FROM approvals WHERE kind = ? AND subject = ? ORDER BY id DESC LIMIT 1`, kind, subject);
     return row ? toApproval(row) : null;
   }
 
-  /** Mục đang chờ, cũ trước. */
   openApprovals(): ApprovalRow[] {
     return this.sql.all(`SELECT ${APPROVAL_COLUMNS} FROM approvals WHERE state = 'open' ORDER BY id`).map(toApproval);
   }
@@ -825,17 +733,17 @@ export class WorkStore {
     return row ? toApproval(row) : null;
   }
 
-  /** Ghi quyết định cho một mục đang mở. Trả `false` khi mục đã được quyết: hai lệnh duyệt chạy sát nhau thì chỉ một lệnh thắng. */
+  /** `false`: already decided. Of two approvals at the same moment only one wins. */
   decideApproval(id: number, state: Exclude<ApprovalState, "open">, by: string, note: string | null = null): boolean {
     return this.sql.run("UPDATE approvals SET state = ?, decided_by = ?, note = ?, decided_at = ? WHERE id = ? AND state = 'open'", state, by, note, this.sql.now(), id) === 1;
   }
 
-  /** Trả một mục về `open` khi việc người đã duyệt không làm được: quyết định chưa có hiệu lực nào. */
+  /** The approved work could not be done: the decision never took effect. */
   reopenApproval(id: number, note: string): void {
     this.sql.run("UPDATE approvals SET state = 'open', decided_by = NULL, decided_at = NULL, note = ? WHERE id = ? AND state = 'approved'", note, id);
   }
 
-  /** Các mục đang mở đã quá hạn: chuyển sang `expired` và trả về. Không gì được làm cho một mục hết hạn. */
+  /** Nothing is done for an expired item. */
   expireApprovals(): ApprovalRow[] {
     return this.sql.transaction(() => {
       const now = this.sql.now();
@@ -846,10 +754,9 @@ export class WorkStore {
   }
 
   /**
-   * Bỏ lời xin của các mục đã có kết cục trước `before` (D64): mục, quyết định, lý do và kết cục ở lại. Mục còn mở giữ lời xin dù cũ
-   * tới đâu, và mục đã duyệt mà việc chưa xong cũng vậy: nó có thể trở lại hàng chờ với đúng lời đó. Việc chưa xong là: kết cục
-   * chưa được ghi, hoặc worktree mà mục nói tới (`subject` dạng `worktree:<id>`) còn đứng. Lần gỡ đã duyệt được nhận ra bằng chính
-   * lời xin đó khi tropero làm nốt sau một lần chết.
+   * D64: items with an outcome before `before` lose their request text; item, decision, reason and outcome stay. An open item keeps its text
+   * however old, and so does an approved one whose work is unfinished: it may go back to the queue with exactly that text. Unfinished means no
+   * outcome recorded, or the worktree it names (`subject` `worktree:<id>`) still stands. After a crash an approved removal is recognised by that text.
    */
   expireApprovalText(before: number, limit: number): number {
     return this.sql.run(
@@ -861,35 +768,33 @@ export class WorkStore {
     );
   }
 
-  /** Việc người đã duyệt đã làm xong. Trả `false` khi đã ghi rồi: làm nốt sau một lần chết không ghi kết cục hai lần. */
+  /** `false`: already recorded, so finishing after a crash does not record the outcome twice. */
   finishApproval(id: number, outcome: string): boolean {
     return this.sql.run("UPDATE approvals SET finished_at = ?, outcome = ? WHERE id = ? AND state = 'approved' AND finished_at IS NULL", this.sql.now(), outcome, id) === 1;
   }
 
-  /** Việc đã được duyệt đang làm tới đâu, do loại mục tự ghi: lần khởi động sau đọc lại để làm nốt và dọn phần dở. */
+  /** Written by the item's kind: the next start reads it to finish the work and clean up what was half done. */
   noteApprovalProgress(id: number, progress: unknown): void {
     this.sql.run("UPDATE approvals SET progress = ? WHERE id = ? AND state = 'approved' AND finished_at IS NULL", JSON.stringify(progress), id);
   }
 
   /**
-   * Lời từ chối của người là lời mới nhất của họ (D103): mục bị từ chối ghi lại bản ghi lời của phiên xin tại lúc đó, nên phiên
-   * chỉ xin lại được cùng việc khi người đã nói thêm điều gì sau lời từ chối.
+   * A refusal is the person's latest word (D103): the item records the asking session's intent at that moment, so the session can ask
+   * for the same thing again only after the person has said something since.
    */
   rebaseApproval(id: number, intentId: number | null): void {
     this.sql.run("UPDATE approvals SET intent_id = ? WHERE id = ?", intentId, id);
   }
 
-  /** Các mục đang mở do một phiên xin, cũ trước. */
   openApprovalsBy(askedBy: SessionId): ApprovalRow[] {
     return this.sql.all(`SELECT ${APPROVAL_COLUMNS} FROM approvals WHERE state = 'open' AND asked_by = ? ORDER BY id`, askedBy).map(toApproval);
   }
 
-  /** Mục mang sẵn việc phải làm (`payload`) mà người đã duyệt nhưng việc chưa xong: tropero chết giữa chừng. Cũ trước. */
+  /** Approved items carrying a `payload` whose work is unfinished: tropero died midway. */
   unfinishedApprovals(): ApprovalRow[] {
     return this.sql.all(`SELECT ${APPROVAL_COLUMNS} FROM approvals WHERE state = 'approved' AND finished_at IS NULL AND payload IS NOT NULL ORDER BY id`).map(toApproval);
   }
 
-  // --- Báo cáo lên Manager (D76) ---
 
   insertReport(input: { assignmentId: number; event: string; detail?: unknown }): WorkReportRow {
     const id = this.sql.insert(
@@ -902,7 +807,6 @@ export class WorkStore {
     return toReport(this.sql.get(`SELECT ${REPORT_COLUMNS} FROM work_reports WHERE id = ?`, id) as Row);
   }
 
-  /** Báo cáo chưa xếp vào tin nào của một dự án, cũ trước. */
   undeliveredReports(project: string): WorkReportRow[] {
     return this.sql
       .all(
@@ -912,12 +816,10 @@ export class WorkStore {
       .map(toReport);
   }
 
-  /** Các dự án có báo cáo chưa xếp vào tin nào. */
   projectsWithUndeliveredReports(): string[] {
     return this.sql.all("SELECT DISTINCT a.project FROM work_reports r JOIN assignments a ON a.id = r.assignment_id WHERE r.message_id IS NULL").map((row) => String(row.project));
   }
 
-  /** Có báo cáo cùng sự kiện của phân công này mà Manager chưa đọc không: chưa xếp vào tin nào, hoặc tin mang nó chưa có biên nhận. */
   reportWaiting(assignmentId: number, event: string): boolean {
     return (
       this.sql.get(
@@ -928,7 +830,6 @@ export class WorkStore {
     );
   }
 
-  /** Báo cáo gần nhất về một sự kiện của một phân công, đã giao hay chưa. */
   lastReport(assignmentId: number, event: string): WorkReportRow | null {
     const row = this.sql.get(`SELECT ${REPORT_COLUMNS} FROM work_reports WHERE assignment_id = ? AND event = ? ORDER BY id DESC LIMIT 1`, assignmentId, event);
     return row ? toReport(row) : null;
@@ -945,9 +846,8 @@ export class WorkStore {
   }
 
   /**
-   * Con trỏ báo cáo của một phân công với một ghế Manager (D76, D89): lúc dựng tin gần nhất mang báo cáo của nó mà ghế đó đã đọc.
-   * Suy ra từ biên nhận chứ không lưu, nên tin hỏng thì con trỏ đứng yên. `null`: ghế đó chưa đọc báo cáo nào về phân công này,
-   * kể cả khi Manager trước của dự án đã đọc.
+   * D76, D89: when the newest message carrying this assignment's reports that this Manager seat has read was built. Derived from receipts,
+   * not stored, so a failed message does not move it. `null`: this seat has read none, even if the project's previous Manager had.
    */
   reportCursor(assignmentId: number, readerId: SessionId): number | null {
     const row = this.sql.get(

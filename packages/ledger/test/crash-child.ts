@@ -1,10 +1,10 @@
-// Tiến trình con cho ca "bị giết giữa giao dịch". Không phải file kiểm thử.
+// The child process for the "killed in the middle of a transaction" case. Not a test file.
 import { asHostSessionId } from "@tropero/core";
 import { Ledger } from "@tropero/ledger";
 
 const ledger = Ledger.open(process.argv[2] as string);
 
-// Ý định được commit trước khi "chạm vào host".
+// The intent is committed before "touching the host".
 ledger.beginOperation("create_session", { label: "crash-test" });
 
 ledger.transaction(() => {

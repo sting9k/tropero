@@ -3,45 +3,32 @@ import type { Sql } from "./work.ts";
 
 type Row = Record<string, unknown>;
 
-/**
- * Một lần giao của một nguồn trigger (D114) sau khi qua cổng. `taken`: đã ghi, chưa làm gì. `asked`: đang là một mục chờ người
- * duyệt (mục đó nằm trong `approvals`, cùng `subject`). `acted`: đã tới một Manager. `held`: không làm gì, kèm lý do.
- */
 export type TriggerState = "taken" | "asked" | "acted" | "held";
 
 export interface TriggerDeliveryRow {
   id: number;
   source: string;
-  /** Id của lần giao do bên gửi đặt; cùng id tới lại là cùng một lần giao. */
   delivery: string;
-  /** Ngày theo giờ máy lúc nhận, ví dụ `2026-12-04`: trần mỗi ngày của nguồn đếm theo cột này. */
   day: string;
-  /** Sự kiện đã rút gọn, đã phân tích từ JSON. */
   event: unknown;
-  /** Dấu của khai báo nguồn lúc nhận: khai báo đã đổi thì lần giao này không được làm theo khai báo mới. */
   rule: string;
   state: TriggerState;
-  /** Với `held`: mã lý do, ví dụ `per_day`. */
   reason: string | null;
-  /** Manager đã nhận sự kiện, và sự kiện này có mở ghế đó không. */
   seatId: SessionId | null;
   opened: boolean;
   receivedAt: number;
   settledAt: number | null;
 }
 
-/** Điều sổ cái nhớ về một nguồn: ghế đã nghe lời dặn của nó, và mốc token của dự án ở lần kích hoạt đầu trong ngày. */
 export interface TriggerMark {
   source: string;
   seatId: SessionId | null;
   rule: string | null;
   day: string | null;
-  /** Dự án mà mốc của `day` được chụp. */
   dayProject: string | null;
   tokensBase: number;
 }
 
-/** Các lần giao bị giữ của một nguồn vì cùng một lý do. `latest`: vài lần gần nhất, mới trước. */
 export interface TriggerHeldGroup {
   source: string;
   reason: string;
@@ -66,7 +53,7 @@ const toDelivery = (row: Row): TriggerDeliveryRow => ({
   settledAt: (row.settled_at as number | null) ?? null,
 });
 
-/** Trigger từ ngoài trong sổ cái (G11): các lần giao đã qua cổng và điều đã làm với chúng. Bí mật của nguồn không nằm ở đây. */
+/** The source's secret is never stored here. */
 export class TriggerStore {
   private readonly sql: Sql;
 
@@ -84,16 +71,15 @@ export class TriggerStore {
     return row ? toDelivery(row) : null;
   }
 
-  /** Lần giao của nguồn này mang đúng thân này dưới một id khác: một bản chép lại của cùng các byte đã ký. */
+  /** The same body under another delivery id: a replay of the same signed bytes. */
   twin(source: string, digest: string, delivery: string): TriggerDeliveryRow | null {
     const row = this.sql.get("SELECT * FROM trigger_deliveries WHERE source = ? AND digest = ? AND delivery <> ? ORDER BY id LIMIT 1", source, digest, delivery);
     return row ? toDelivery(row) : null;
   }
 
   /**
-   * Ghi một lần giao vừa qua cổng. Lần giao đã có dòng thì dòng đó được thay bằng một dòng mới, mang id mới: người gọi chỉ làm thế
-   * với một lần giao chưa từng được làm (đang bị giữ, hoặc mục duyệt của nó đã hết hạn) mà bên gửi vừa gửi lại. Id vì thế xếp các
-   * lần giao theo lần nhận gần nhất.
+   * An existing row is replaced by a new one with a new id. Callers do that only for a delivery never acted on (held, or its approval expired)
+   * that the sender just sent again, so ids order deliveries by their latest arrival.
    */
   accept(input: { source: string; delivery: string; digest: string; day: string; event: unknown; rule: string; state: "taken" | "asked" | "held"; reason?: string | null }): TriggerDeliveryRow {
     const now = this.sql.now();
@@ -116,17 +102,16 @@ export class TriggerStore {
     });
   }
 
-  /** Số lần giao của một nguồn đã qua cổng trong một ngày và không bị giữ: thứ trần mỗi ngày đếm. */
+  /** What the daily cap counts: deliveries past the gate and not held. */
   countOn(source: string, day: string): number {
     return (this.sql.get("SELECT COUNT(*) AS n FROM trigger_deliveries WHERE source = ? AND day = ? AND state <> 'held'", source, day)?.n as number | undefined) ?? 0;
   }
 
-  /** Số lần giao của một nguồn đã được chuyển cho một Manager trong một ngày, tính theo ngày chuyển. */
   actedOn(source: string, day: string): number {
     return (this.sql.get("SELECT COUNT(*) AS n FROM trigger_deliveries WHERE source = ? AND acted_day = ? AND state = 'acted'", source, day)?.n as number | undefined) ?? 0;
   }
 
-  /** Ghi kết cục của một lần giao còn chờ. `day`: ngày nó được chuyển. `false`: nó đã có kết cục (một lần làm khác vừa xong trước). */
+  /** `false`: it already has an outcome (another run just finished first). */
   settle(id: number, end: { state: "acted"; seatId: SessionId; opened: boolean; day: string } | { state: "held"; reason: string }): boolean {
     const now = this.sql.now();
     if (end.state === "held") return this.sql.run("UPDATE trigger_deliveries SET state = 'held', reason = ?, settled_at = ? WHERE id = ? AND state IN ('taken', 'asked')", end.reason, now, id) === 1;
@@ -135,15 +120,15 @@ export class TriggerStore {
     );
   }
 
-  /** Các lần giao đã ghi mà chưa làm gì, cũ trước: việc của lần khởi động sau khi tiến trình chết giữa chừng. */
+  /** Deliveries recorded but not acted on: work for the next start after the process died midway. */
   waiting(): TriggerDeliveryRow[] {
     return this.sql.all("SELECT * FROM trigger_deliveries WHERE state = 'taken' ORDER BY id").map(toDelivery);
   }
 
   /**
-   * Ghế nhận vừa bị đóng. Các lần giao đã tới nó như một tin (loại `kind`, `ref_id` là id của lần giao) mà tin đó chưa có biên
-   * nhận, hoặc host đã từ chối hẳn, trở thành bị giữ với lý do `reason`: không có dấu hiệu nào là ai đã đọc chúng. `opening`: ghế
-   * chưa làm gì cả, nên lần giao đã mở nó cũng chưa được đọc. Mỗi dòng nhận id mới, như ở `accept`; giờ nhận giữ nguyên.
+   * The receiving seat just closed. Deliveries that reached it as a message (`kind`, `ref_id` = delivery id) with no receipt, or refused
+   * for good by the host, become held with `reason`: nothing shows anyone read them. `opening`: the seat did nothing at all, so the delivery
+   * that opened it was not read either. Each row gets a new id, as in `accept`; the arrival time stays.
    */
   giveBack(seatId: SessionId, kind: string, reason: string, opening: boolean): TriggerDeliveryRow[] {
     const now = this.sql.now();
@@ -177,20 +162,15 @@ export class TriggerStore {
     });
   }
 
-  /** Ghế này được mở bởi một lần giao còn tính là đã chuyển cho nó. */
   opened(seatId: SessionId): boolean {
     return this.sql.get("SELECT 1 AS n FROM trigger_deliveries WHERE seat_id = ? AND state = 'acted' AND opened = 1 LIMIT 1", seatId) !== undefined;
   }
 
-  /** Các lần giao đã chuyển cho một ghế từ `since`, mới trước: thứ bản bàn giao của ghế đó kể lại. */
   givenTo(seatId: SessionId, since: number, limit: number): TriggerDeliveryRow[] {
     return this.sql.all("SELECT * FROM trigger_deliveries WHERE seat_id = ? AND state = 'acted' AND settled_at >= ? ORDER BY id DESC LIMIT ?", seatId, since, limit).map(toDelivery);
   }
 
-  /**
-   * Các lần giao bị giữ từ `since` (tính theo lúc bị giữ), gom theo nguồn và lý do. Một lần giao được nhận sau đó không xoá chúng
-   * khỏi đây: mỗi lần bị giữ là một sự kiện không ai làm.
-   */
+  /** Grouped by source and reason. A later arrival does not remove them: each hold is an event nobody acted on. */
   held(since: number, latest = 3): TriggerHeldGroup[] {
     return this.sql
       .all("SELECT source, reason, COUNT(*) AS n, MIN(received_at) AS first, MAX(received_at) AS last FROM trigger_deliveries WHERE state = 'held' AND settled_at >= ? GROUP BY source, reason ORDER BY first, source, reason", since)
@@ -206,7 +186,6 @@ export class TriggerStore {
       }));
   }
 
-  /** Số lần giao của một nguồn trong một ngày, theo trạng thái. */
   tally(source: string, day: string): Record<TriggerState, number> {
     const tally: Record<TriggerState, number> = { taken: 0, asked: 0, acted: 0, held: 0 };
     for (const row of this.sql.all("SELECT state, COUNT(*) AS n FROM trigger_deliveries WHERE source = ? AND day = ? GROUP BY state", source, day)) tally[row.state as TriggerState] = row.n as number;
@@ -226,12 +205,10 @@ export class TriggerStore {
     };
   }
 
-  /** Ghế này đã nghe lời dặn của nguồn, đúng bản mang dấu `rule`. */
   noteHeard(source: string, seatId: SessionId, rule: string): void {
     this.sql.run("INSERT INTO trigger_sources (source, seat_id, rule) VALUES (?, ?, ?) ON CONFLICT(source) DO UPDATE SET seat_id = excluded.seat_id, rule = excluded.rule", source, seatId, rule);
   }
 
-  /** Mốc của một ngày mới, hoặc của một dự án mới trong ngày: token dự án đó đã dùng tính tới lần kích hoạt đầu. */
   noteDay(source: string, day: string, project: string, tokensBase: number): void {
     this.sql.run(
       "INSERT INTO trigger_sources (source, day, day_project, tokens_base) VALUES (?, ?, ?, ?) ON CONFLICT(source) DO UPDATE SET day = excluded.day, day_project = excluded.day_project, tokens_base = excluded.tokens_base",
@@ -242,7 +219,7 @@ export class TriggerStore {
     );
   }
 
-  /** Xoá các lần giao đã có kết cục và nhận trước `before`. Sau đó cùng id tới lại được coi là một lần giao mới. */
+  /** After this the same delivery id counts as a new delivery. */
   prune(before: number): number {
     return this.sql.run("DELETE FROM trigger_deliveries WHERE received_at < ? AND state <> 'taken'", before);
   }

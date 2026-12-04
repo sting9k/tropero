@@ -3,59 +3,44 @@ import type { Sql } from "./work.ts";
 
 type Row = Record<string, unknown>;
 
-/** Một tropero khác, sau một host khác (D111). `server`: `serverId` của host đó. */
 export interface RemoteHostRow {
   server: string;
-  /** Sổ cái của tropero đang giữ hộp thư ở host đó. `null`: chưa thấy tropero nào ở đó. */
   ledger: string | null;
-  /** Tên để gọi nó: tên người đặt lúc đăng ký ở máy này, không có thì tên nó tự xưng. */
   label: string;
-  /** Máy này gọi sang được host đó. Không thì mọi bản ghi giữa hai bên nằm trong hộp thư của máy này, và bên kia tới lấy. */
   routed: boolean;
-  /** Workspace hộp thư ở host đó, nhớ lại để không phải liệt kê mỗi vòng. */
   mailbox: string | null;
-  /** Nhịp đếm gần nhất nó công bố, và lúc (theo đồng hồ máy này) nhịp đó đổi lần cuối. */
   beat: number | null;
   heardAt: number | null;
 }
 
-/** Một ghế ở máy khác mà máy này đã thấy trong một danh bạ (D113). Dòng không bị xoá: thư cũ còn trỏ tới nó. */
 export interface RemoteSeatRow {
   id: number;
   server: string;
   ledger: string;
-  /** Id của ghế trong sổ cái của nó. */
   seat: string;
   handle: string;
   role: string;
-  /** Ghế đó có tool để viết cho peer, tức là trả lời được. */
   writes: boolean;
-  /** Còn trong danh bạ gần nhất của tropero đó. */
   listed: boolean;
 }
 
-/** `peer`: một thư của một ghế. `unread`: lời báo rằng một thư từ máy kia đã không được ai đọc trước khi ghế nhận bị đóng (D108). */
 export type RemoteKind = "peer" | "unread";
 export type RemoteAnswer = "accepted" | "refused";
 
-/** Một thứ máy này gửi sang máy khác (D112). `id` là số trong id của bản ghi trên đường. */
 export interface RemoteOutRow {
   id: number;
   kind: RemoteKind;
   toSeat: number;
-  /** `peer`: thư đi. `unread`: thư đã tới từ máy kia mà không ai đọc. */
   mailId: number;
-  /** Bản ghi liền trước của cùng ghế gửi tới cùng ghế nhận, chưa xong lúc bản ghi này được viết: bên nhận lấy theo thứ tự đó. */
   afterId: number | null;
   state: "queued" | RemoteAnswer;
   reason: string | null;
   createdAt: number;
-  /** Lúc ghế gửi được báo rằng thư vẫn chưa tới. */
   noticedAt: number | null;
   settledAt: number | null;
 }
 
-/** Một bản ghi máy này đã nhận từ máy khác, và câu trả lời đã cho. Không bao giờ bị xoá: bản ghi tới lại thì nhận đúng câu trả lời cũ. */
+/** Never deleted: a record that arrives again gets exactly the same answer. */
 export interface RemoteInRow {
   origin: string;
   originId: number;
@@ -110,7 +95,6 @@ const toIn = (row: Row): RemoteInRow => ({
   at: row.at as number,
 });
 
-/** Thư liên máy trong sổ cái (G11): tropero ở máy khác, ghế của chúng, thứ đang gửi đi và thứ đã nhận. */
 export class RemoteStore {
   private readonly sql: Sql;
 
@@ -118,7 +102,6 @@ export class RemoteStore {
     this.sql = sql;
   }
 
-  // --- Tropero ở máy khác ---
 
   hosts(): RemoteHostRow[] {
     return this.sql.all("SELECT * FROM remote_hosts ORDER BY server").map(toHost);
@@ -130,8 +113,8 @@ export class RemoteStore {
   }
 
   /**
-   * Ghi điều vừa thấy về một host. `heardAt` chỉ tiến khi nhịp đếm hay sổ cái của nó đổi: một danh bạ đứng yên là một tropero
-   * không còn chạy, dù host của nó vẫn trả lời.
+   * `heardAt` moves only when its beat or its ledger changes: a directory that stands still is a tropero that stopped running,
+   * even if its host still answers.
    */
   sawHost(seen: { server: string; label: string; routed: boolean; ledger: string | null; mailbox: string | null; beat: number | null }): RemoteHostRow {
     return this.sql.transaction(() => {
@@ -152,11 +135,10 @@ export class RemoteStore {
     });
   }
 
-  // --- Ghế ở máy khác ---
 
   /**
-   * Danh bạ mới nhất của tropero ở một host thay danh bạ cũ: ghế không còn trong đó thôi được kể. Dòng của nó ở lại chừng nào còn
-   * một thư hay một bản ghi gửi đi trỏ tới; không thì bị xoá, để danh bạ đổi liên tục không làm sổ cái lớn mãi.
+   * The newest directory replaces the old one. A seat that left it keeps its row while some mail or outgoing record points at it;
+   * otherwise the row is deleted, so a directory that keeps changing does not grow the ledger.
    */
   syncSeats(server: string, ledger: string, seats: ReadonlyArray<{ seat: string; handle: string; role: string; writes: boolean }>): void {
     this.sql.transaction(() => {
@@ -182,7 +164,7 @@ export class RemoteStore {
     });
   }
 
-  /** Quên một host không còn ghế nào được nhớ. `false`: còn dòng ghế trỏ về nó, nên tên của nó còn được cần. */
+  /** `false`: some seat row still points at it, so its name is still needed. */
   forgetHost(server: string): boolean {
     return this.sql.run("DELETE FROM remote_hosts WHERE server = ?1 AND NOT EXISTS (SELECT 1 FROM remote_seats s WHERE s.server = ?1)", server) === 1;
   }
@@ -197,14 +179,13 @@ export class RemoteStore {
     return row ? toSeat(row) : null;
   }
 
-  /** Ghế của một vai đang có trong danh bạ của các máy khác, theo host rồi theo tên. */
   listedSeats(role: string): RemoteSeatRow[] {
     return this.sql.all("SELECT * FROM remote_seats WHERE listed = 1 AND role = ? ORDER BY server, handle", role).map(toSeat);
   }
 
   /**
-   * Một ghế vừa thấy qua một bản ghi mà không có trong danh bạ: ghi lại để thư của nó có người gửi. Không đổi `listed`, và không
-   * đổi tên hay vai của một ghế đang trong danh bạ: danh bạ là nguồn của hai thứ đó.
+   * A seat seen in a record but not in the directory: recorded so its mail has a sender. Does not change `listed`, nor the name or role
+   * of a listed seat: the directory is the source of those.
    */
   metSeat(entry: { server: string; ledger: string; seat: string; handle: string; role: string }): RemoteSeatRow {
     this.sql.run(
@@ -218,9 +199,8 @@ export class RemoteStore {
     return this.seatOf(entry.ledger, entry.seat) as RemoteSeatRow;
   }
 
-  // --- Gửi đi ---
 
-  /** Xếp một bản ghi gửi sang máy khác. `sender`: ghế gửi của một thư, để nối nó sau thư liền trước của chính ghế đó tới cùng nơi. */
+  /** `sender`: chains the record after that seat's previous mail to the same place, so the other side takes them in order. */
   queue(entry: { kind: RemoteKind; toSeat: number; mailId: number; sender: SessionId | null }): RemoteOutRow {
     return this.sql.transaction(() => {
       const before =
@@ -248,30 +228,26 @@ export class RemoteStore {
     return row ? toOut(row) : null;
   }
 
-  /** Dòng gửi đi mang một thư của một ghế ở đây. */
   outOf(mailId: number): RemoteOutRow | null {
     const row = this.sql.get("SELECT * FROM remote_outbox WHERE mail_id = ? AND kind = 'peer'", mailId);
     return row ? toOut(row) : null;
   }
 
-  /** Mọi bản ghi chưa có câu trả lời, cũ trước. */
   queued(): RemoteOutRow[] {
     return this.sql.all("SELECT * FROM remote_outbox WHERE state = 'queued' ORDER BY id").map(toOut);
   }
 
-  /** Thư của một ghế đang chờ câu trả lời của một ghế ở máy khác, cũ trước. */
   queuedFrom(sender: SessionId, toSeat: number): Array<{ id: number; body: string }> {
     return this.sql
       .all("SELECT o.id, m.body FROM remote_outbox o JOIN mail m ON m.id = o.mail_id WHERE o.to_seat = ? AND o.state = 'queued' AND o.kind = 'peer' AND m.sender_id = ? ORDER BY o.id", toSeat, sender)
       .map((row) => ({ id: row.id as number, body: row.body as string }));
   }
 
-  /** Ghi câu trả lời của máy kia. `false`: bản ghi đã có câu trả lời từ trước, không gì đổi. */
+  /** `false`: already answered, nothing changes. */
   settle(id: number, state: RemoteAnswer, reason: string | null): boolean {
     return this.sql.run("UPDATE remote_outbox SET state = ?, reason = ?, settled_at = ? WHERE id = ? AND state = 'queued'", state, reason, this.sql.now(), id) === 1;
   }
 
-  /** Thư đã chờ từ trước `before` mà ghế gửi chưa được báo. */
   overdue(before: number): RemoteOutRow[] {
     return this.sql.all("SELECT * FROM remote_outbox WHERE state = 'queued' AND kind = 'peer' AND noticed_at IS NULL AND created_at < ? ORDER BY id", before).map(toOut);
   }
@@ -280,7 +256,6 @@ export class RemoteStore {
     this.sql.run("UPDATE remote_outbox SET noticed_at = ? WHERE id = ? AND noticed_at IS NULL", this.sql.now(), id);
   }
 
-  // --- Nhận về ---
 
   received(origin: string, originId: number): RemoteInRow | null {
     const row = this.sql.get("SELECT * FROM remote_inbox WHERE origin = ? AND origin_id = ?", origin, originId);
@@ -301,18 +276,16 @@ export class RemoteStore {
     return this.received(entry.origin, entry.originId) as RemoteInRow;
   }
 
-  /** Câu trả lời cho một bản ghi vừa phải viết lại vào hộp thư: quãng giữ nó ở đó tính lại từ bây giờ. */
+  /** The answer had to be written to the mailbox again: its keeping period restarts now. */
   answeredAgain(origin: string, originId: number): void {
     this.sql.run("UPDATE remote_inbox SET at = ? WHERE origin = ? AND origin_id = ?", this.sql.now(), origin, originId);
   }
 
-  /** Bản ghi gốc (của máy kia) đã mang một thư tới đây. */
   originOf(mailId: number): RemoteInRow | null {
     const row = this.sql.get("SELECT * FROM remote_inbox WHERE mail_id = ?", mailId);
     return row ? toIn(row) : null;
   }
 
-  /** Mỗi host: số ghế đang trong danh bạ của nó, và số bản ghi máy này gửi nó mà chưa có câu trả lời. */
   tally(): Map<string, { seats: number; queued: number }> {
     const tally = new Map<string, { seats: number; queued: number }>();
     const at = (server: string) => tally.get(server) ?? (tally.set(server, { seats: 0, queued: 0 }).get(server) as { seats: number; queued: number });

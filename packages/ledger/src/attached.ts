@@ -2,19 +2,17 @@ import { asSessionId, type HostSessionId, type SessionId } from "@tropero/core";
 import type { Sql } from "./work.ts";
 
 /**
- * Một phiên host người tự mở mà tropero đã gắn tool (D121). `sessionId` là id tropero giữ chỗ cho nó: token của phiên trỏ vào id đó,
- * còn dòng `sessions` chỉ có từ lời gọi tool đầu tiên (D122). `generation` tăng mỗi lần id giữ chỗ được thay, vì ghế cũ đã đóng hoặc
- * đã sang một phiên host khác: token của một đời không bao giờ mở được ghế của đời khác.
+ * A host session the person opened that tropero gave tools to (D121). `sessionId` is the id reserved for it: the session's token points there,
+ * and the `sessions` row exists only from the first tool call (D122). `generation` grows each time the reserved id is replaced because the old
+ * seat closed or moved to another host session: a token of one generation never opens the seat of another.
  */
 export interface AttachedRow {
   host: string;
   hostSessionId: HostSessionId;
   sessionId: SessionId;
   generation: number;
-  /** Provider như host gọi lúc mở phiên, ví dụ `claude`. Provider và model đầy đủ được đọc từ host lúc nhận phiên về. */
   provider: string;
   cwd: string;
-  /** Lần mở gần nhất của phiên host này. */
   attachedAt: number;
 }
 
@@ -30,7 +28,6 @@ const toAttached = (row: Row): AttachedRow => ({
   attachedAt: row.attached_at as number,
 });
 
-/** Các phiên mở tay đã được gắn tool (G12). */
 export class AttachedStore {
   private readonly sql: Sql;
 
@@ -43,13 +40,11 @@ export class AttachedStore {
     return row ? toAttached(row) : null;
   }
 
-  /** Phiên mở tay đang giữ chỗ id này. */
   bySession(sessionId: SessionId): AttachedRow | null {
     const row = this.sql.get("SELECT * FROM attached_sessions WHERE session_id = ?", sessionId);
     return row ? toAttached(row) : null;
   }
 
-  /** Ghi một lần mở: dòng mới, hoặc dòng cũ với id giữ chỗ, thư mục và mốc thời gian của lần này. */
   put(input: Omit<AttachedRow, "attachedAt">): AttachedRow {
     this.sql.run(
       "INSERT INTO attached_sessions (host, host_session_id, session_id, generation, provider, cwd, attached_at) VALUES (?, ?, ?, ?, ?, ?, ?) " +
@@ -66,8 +61,8 @@ export class AttachedStore {
   }
 
   /**
-   * Bỏ các phiên mở tay chưa từng gọi tool nào của tropero và không được mở lại từ `before`, cùng token của chúng. Phiên đã thành
-   * ghế thì dòng của nó ở lại: nó cho biết ghế đó đến từ đâu. Trả về số dòng đã bỏ.
+   * Removes hand-opened sessions that never called a tropero tool and were not opened again since `before`, with their tokens.
+   * A session that became a seat keeps its row: it tells where the seat came from.
    */
   prune(before: number): number {
     return this.sql.transaction(() => {

@@ -42,7 +42,7 @@ describe("ledger", () => {
 
   it("stays usable after a commit fails", () => {
     const ledger = Ledger.open(":memory:");
-    // Giả lập đĩa đầy đúng lúc COMMIT; không có cách nào gây ra lỗi này qua giao diện công khai.
+    // Simulates a full disk exactly at COMMIT; nothing in the public interface can cause this error.
     const db = (ledger as unknown as { db: { exec(sql: string): void } }).db;
     const exec = db.exec.bind(db);
     let failNext = true;
@@ -114,7 +114,7 @@ describe("ledger", () => {
     const session = ledger.insertSession(lead(1));
     const message = ledger.enqueueMessage({ recipientId: session.id, kind: "halt_notice", body: "first", behavior: "queue" });
     assert.deepEqual([ledger.rewriteMessage(message.id, "second"), ledger.getMessage(message.id)?.body], [true, "second"]);
-    // Một lần thử đã có: bản đó có thể đã tới người nhận, nên không được đổi nữa.
+    // One attempt exists: that copy may have reached the recipient, so it may no longer change.
     ledger.recordAttempt(message.id, { error: "host_unavailable" });
     assert.deepEqual([ledger.rewriteMessage(message.id, "third"), ledger.getMessage(message.id)?.body], [false, "second"]);
     ledger.close();
@@ -211,7 +211,7 @@ describe("ledger", () => {
   it("upgrades a ledger created by an older build without losing data", () => {
     const db = tempDb();
     try {
-      // Dựng sổ cái ở đúng phiên bản 1 bằng tay, như bản dựng trước G3 để lại.
+      // A ledger at exactly version 1, built by hand.
       const old = new DatabaseSync(db.file);
       old.exec(MIGRATIONS[0] as string);
       old.exec("PRAGMA user_version = 1");
@@ -233,7 +233,7 @@ describe("ledger", () => {
   it("upgrades a ledger with work in flight: open tasks keep the final-message rule and open questions stay open", () => {
     const db = tempDb();
     try {
-      // Sổ cái ở phiên bản 3 (bản dựng G4), có một nhiệm vụ đang chạy và một câu hỏi đang chờ trả lời.
+      // A ledger at version 3, with a running task and a question waiting for an answer.
       const old = new DatabaseSync(db.file);
       for (const migration of MIGRATIONS.slice(0, 3)) old.exec(migration);
       old.exec("PRAGMA user_version = 3");
@@ -249,7 +249,7 @@ describe("ledger", () => {
       const ledger = Ledger.open(db.file);
       assert.equal(ledger.schemaVersion(), MIGRATIONS.length);
       const [request] = ledger.openRequests(asSessionId("ses_scout"));
-      // Agent của bản cũ không được dặn gọi `report_result`: không được nhắc hay đánh trượt nó vì điều đó.
+      // An agent of that version was never told to call `report_result`: it must not be nudged or failed for that.
       assert.deepEqual([request?.reportMode, request?.ticket, request?.report, request?.nudges], ["message", null, null, 0]);
       const question = ledger.openQuestion(asSessionId("ses_scout"));
       assert.deepEqual([question?.body, question?.reminders, question?.escalations, question?.humanAt], ["Which one?", 0, 0, null]);
@@ -264,7 +264,7 @@ describe("ledger", () => {
   it("upgrades a ledger from before acceptance criteria: a report already filed, a stop by the owner and a failure keep their meaning", () => {
     const db = tempDb();
     try {
-      // Sổ cái ở phiên bản 6 (bản dựng G5): một agent đã gọi report_result với "failed" và chưa hết lượt, một agent bị chủ dừng, một agent hỏng.
+      // A ledger at version 6: one agent called report_result with "failed" and has not ended its turn, one was stopped by its owner, one broke.
       const old = new DatabaseSync(db.file);
       for (const migration of MIGRATIONS.slice(0, 6)) old.exec(migration);
       old.exec("PRAGMA user_version = 6");
@@ -287,10 +287,10 @@ describe("ledger", () => {
       const ledger = Ledger.open(db.file);
       assert.equal(ledger.schemaVersion(), MIGRATIONS.length);
       const open = ledger.openRequestOf(asSessionId("ses_a"));
-      // "failed" là lời của agent ở bản cũ; từ bản này trạng thái đó chỉ hệ thống ghi, còn agent nói "not_done".
+      // "failed" was an agent's word in that version; now only the system writes it, and the agent says "not_done".
       assert.deepEqual(open?.report, { status: "not_done", body: "The premise is wrong.", criteria: [], gaps: "", at: 5 });
       assert.deepEqual([open?.ticket, open?.nudges, open?.brief, open?.intentId, open?.turns, open?.tokens], ["tk-aaaaaa", 1, null, null, 0, 0]);
-      // Nhiệm vụ đang chạy lúc nâng cấp: mốc của nó là lúc nó được giao, và thời gian làm việc bắt đầu đếm từ 0.
+      // A task running during the upgrade: its mark is when it was given, and its working time starts at 0.
       assert.deepEqual([open?.taskAt, open?.activeMs], [3, 0]);
       assert.deepEqual(
         [asSessionId("ses_b"), asSessionId("ses_c")].map((id) => ledger.resultsOf(id).map((result) => [result.status, result.reason, result.body, result.claims])),
@@ -306,7 +306,7 @@ describe("ledger", () => {
   it("upgrades a ledger from before per-tree accounting: each agent lands in its lead's tree with what its tasks used, and alerts keep every field", () => {
     const db = tempDb();
     try {
-      // Sổ cái ở phiên bản 8 (bản dựng G6): một cây ba tầng đã dùng token, và một Lead khác chưa dùng gì.
+      // A ledger at version 8: a three-tier tree that has used tokens, and another Lead that has used none.
       const old = new DatabaseSync(db.file);
       for (const migration of MIGRATIONS.slice(0, 8)) old.exec(migration);
       old.exec("PRAGMA user_version = 8");
@@ -346,7 +346,7 @@ describe("ledger", () => {
   it("upgrades a ledger from before supervising seats: a Lead advised to renew keeps the advice, its message at the delivery cap keeps its count until the Lead is renewed, and what its session listed is unknown", () => {
     const db = tempDb();
     try {
-      // Sổ cái ở phiên bản 10 (bản dựng G7): một Lead được khuyên đổi phiên, còn một tin đã gửi năm lần chưa có biên nhận.
+      // A ledger at version 10: a Lead advised to renew, and a message sent five times without a receipt.
       const old = new DatabaseSync(db.file);
       for (const migration of MIGRATIONS.slice(0, 10)) old.exec(migration);
       old.exec("PRAGMA user_version = 10");
@@ -369,7 +369,7 @@ describe("ledger", () => {
       assert.equal(ledger.listedBy(lead), null);
       assert.deepEqual(ledger.check(), []);
 
-      // Phiên thay nó chưa nhận lần gửi nào: tin trở lại hàng chờ và trần đếm lại từ đây, còn số lần đã gửi vẫn nguyên.
+      // The new holder has received no send: the message goes back to the queue and the cap restarts here, while the send count stays.
       assert.equal(ledger.renewSession(lead, { from: asHostSessionId("h1"), to: asHostSessionId("h2"), mode: null, definitionHash: null, keepTokenHash: null }), true);
       assert.deepEqual([message()?.state, message()?.attempts, message()?.attemptsBase, message()?.lastAttemptAt], ["pending", 5, 5, null]);
       assert.deepEqual(ledger.check(), []);
@@ -382,7 +382,7 @@ describe("ledger", () => {
   it("upgrades a ledger from before mail between machines: every message keeps its ends, a message not yet read is still to be delivered, the next message gets a number never used before, and the ledger has one identity from then on", () => {
     const db = tempDb();
     try {
-      // Sổ cái ở phiên bản 26 (bản dựng G10): một thư đã đọc, một thư chưa giao, và thư số 9 đã bị xoá sau khi được đánh số.
+      // A ledger at version 26: one mail read, one not delivered, and mail number 9 deleted after it was numbered.
       const old = new DatabaseSync(db.file);
       for (const migration of MIGRATIONS.slice(0, 26)) old.exec(migration);
       old.exec("PRAGMA user_version = 26");
@@ -436,7 +436,7 @@ describe("ledger", () => {
     ledger.addOwnership(manager.id, root.id);
     ledger.addOwnership(root.id, relay.id);
     ledger.addOwnership(relay.id, worker.id);
-    // Một Lead do Manager quản vẫn là gốc của cây riêng: trần và thống kê tính theo từng Lead.
+    // A Lead managed by a Manager is still the root of its own tree: caps and statistics are per Lead.
     assert.deepEqual([root, relay, worker].map((session) => ledger.getSession(session.id)?.treeId), [root.id, root.id, root.id]);
     assert.equal(ledger.getSession(manager.id)?.treeId, manager.id);
 
@@ -475,7 +475,7 @@ describe("ledger", () => {
 
   it("tokens: what a session listed with its token is kept when it asked before its own row was written", () => {
     const ledger = Ledger.open(":memory:");
-    // Client của một phiên nối vào và hỏi danh sách tool ngay khi tiến trình của nó chạy: trước khi lời gọi tạo phiên trả về.
+    // A session's client connects and asks for its tools as soon as its process runs: before the create call returns.
     const id = asSessionId("ses_early");
     const token = ledger.issueToken(id);
     ledger.noteListed(token, ["delegate_agent", "list_agents"]);
@@ -582,7 +582,7 @@ describe("a message that fails", () => {
     assert.deepEqual(ledger.undeliveredNotices(owner.id).map((row) => row.id), [note.id]);
     assert.deepEqual(ledger.undeliveredMail(owner.id).map((row) => row.id), [mail.id]);
 
-    // Người nhận đã đóng: không còn ai để giao lại.
+    // The recipient is closed: nobody is left to deliver to.
     const second = carry();
     ledger.closeSession(owner.id);
     ledger.failMessage(second.id, "recipient is closed");
@@ -628,7 +628,6 @@ describe("text past its retention", () => {
   const DAY = 24 * 60 * 60_000;
   const KEEP = 90 * DAY;
 
-  /** Một sổ cái với một Lead, và cách tạo một nhiệm vụ đã xong của một agent mới. */
   function office() {
     const time = { now: 1_000 };
     const ledger = Ledger.open(":memory:", { clock: { now: () => time.now } });
@@ -688,7 +687,7 @@ describe("text past its retention", () => {
     );
     assert.deepEqual([expired(young.id), ledger.getRequest(young.id)?.body, expired(open.id), ledger.getRequest(open.id)?.body], [null, "Do the docs.", null, "Do the release."]);
 
-    // Một nhiệm vụ còn mở không hết hạn dù đã rất cũ; xong rồi thì quãng giữ tính từ lúc xong.
+    // An open task does not expire however old; once finished, the keeping period counts from then.
     time.now += 10 * KEEP;
     assert.equal(ledger.expire(KEEP).tasks, 1, "the docs task");
     assert.equal(expired(open.id), null);
@@ -699,17 +698,17 @@ describe("text past its retention", () => {
 
   it("the text stays while its owner has yet to receive it, and while unexpired work still points to it", () => {
     const { time, ledger, owner, start, report, receive, expired } = office();
-    // Kết quả chưa tới được chủ còn mở (ghế chờ được đổi phiên): còn nguyên cho tới khi có biên nhận.
+    // A result that has not reached its owner while the owner is open (waiting to renew): kept until there is a receipt.
     const held = start("held for the owner");
     const heldResult = report(held.id);
-    // Ghi chú chưa tới chủ cũng giữ cả nhiệm vụ lại.
+    // A note that has not reached the owner keeps the whole task too.
     const noted = start("with a note on its way");
     const note = ledger.insertNotice({ kind: "note", sessionId: noted.targetId, ownerId: owner.id, requestId: noted.id, body: "Heads up." });
     receive(owner.id, { results: [report(noted.id).id] });
-    // Kết quả đã báo thẳng trong một lời gọi tool: không có tin nào để chờ.
+    // A result answered directly in a tool call: there is no message to wait for.
     const inline = start("answered in the tool call");
     assert.ok(ledger.recordResult({ requestId: inline.id, status: "canceled", body: "stopped", inline: true, reason: "stopped" }));
-    // Chủ đã đóng: không còn ai để nhận.
+    // The owner is closed: nobody is left to receive.
     const parent = start("a parent that is gone");
     const orphan = start("for a closed owner", parent.targetId);
     report(orphan.id);
@@ -723,7 +722,7 @@ describe("text past its retention", () => {
     receive(owner.id, { results: [heldResult.id], notices: [note.id] });
     assert.equal(ledger.expire(KEEP).tasks, 2);
 
-    // Bằng chứng sống lâu bằng thứ dẫn chiếu tới nó: đính kèm vào một lời giao, hoặc gửi kèm một báo cáo.
+    // Evidence lives as long as what refers to it: an attachment to a task, or a report handing it up.
     const source = start("the survey");
     const sourceResult = report(source.id);
     const inner = start("the inner check");
@@ -760,7 +759,7 @@ describe("text past its retention", () => {
     assert.deepEqual(ledger.expire(KEEP), { tasks: 0, mail: 1, intents: 0, assignments: 0, approvals: 0, more: false });
     const rows = () => ledger.unreceivedMail(manager.id).concat(ledger.unreceivedMail(owner.id)).map((row) => [row.id, row.body, row.expiredAt]);
     assert.deepEqual(rows(), [[waiting.id, "And the scope.", null], [down.id, "Noted.", null], [recent.id, "Anything new?", null]], "unread mail for an open seat is kept, however old");
-    // Bản bàn giao chỉ kể thư còn chữ.
+    // The handover tells only mail that still has its text.
     assert.deepEqual(ledger.recentMailOf(manager.id, 10).map((row) => row.id), [waiting.id, down.id, recent.id]);
 
     ledger.closeSession(manager.id);
@@ -794,7 +793,7 @@ describe("text past its retention", () => {
     assert.equal(ledger.getIntent(latest.id)?.expiredAt, null);
     assert.equal(ledger.latestIntent(owner.id)?.id, latest.id);
 
-    // Phiên gốc đã đóng: bản mới nhất của nó cũng hết hạn, tính từ lúc đóng.
+    // The root session is closed: its latest record expires too, counted from the close.
     ledger.closeSession(owner.id);
     time.now += KEEP;
     assert.equal(ledger.expire(KEEP).intents, 0);
