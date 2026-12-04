@@ -550,7 +550,7 @@ Totals for version `1.0.0-rc.1` (ledger format 32):
 
 | Suite | Result |
 | --- | --- |
-| Fake host (`npm run check`) | 787 cases, green |
+| Fake host (`npm run check`) | 788 cases, green |
 | Real Paseo (`npm run test:paseo`) | 13 suites, 98 cases, green on Paseo 0.18.2 and on 0.19.1, with Claude Code 2.1.317 and Pi 1.7.0 |
 | Simulated long run | 44 days, 163 sessions, 88 tasks: every in-memory table back to zero or to the number of open sessions; ledger grows 40 kB a day in outline rows, and all text leaves after the retention time |
 | Real long run | 3 hours, 45 tasks, 0 reminders, 0 error lines; daemon memory 126 MB at minute 15 and 142 MB at the end; ledger 644 kB to 1 104 kB, about 10 kB a task |
