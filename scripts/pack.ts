@@ -5,15 +5,13 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
 /**
- * Dựng bản cài của tropero (D125): một gói JavaScript có đúng cây thư mục của repo. Node không bỏ kiểu cho file `.ts` nằm dưới
- * `node_modules`, nên mỗi file nguồn được dịch thành một file `.js` cùng chỗ; thứ không phải mã (định nghĩa agent, playbook, plugin)
- * đi theo nguyên dạng.
+ * The installable build (D125). Node does not strip types from a `.ts` file under `node_modules`, so each source file is
+ * compiled to a `.js` file in the same place; what is not code (agent definitions, playbooks, the plugin) is copied as it is.
  */
 
 const SCOPE = "@tropero/";
-/** Thư mục của một gói không đi vào bản cài: nguồn được dịch riêng, phần còn lại chỉ dùng khi phát triển. */
 const NOT_SHIPPED = new Set(["src", "test", "contract", "node_modules"]);
-/** File chỉ dùng để kiểm kiểu lúc phát triển. Plugin do Paseo biên dịch, với cấu hình của Paseo. */
+/** Paseo compiles the plugin itself, with its own configuration, so the plugin's type-check file is not shipped. */
 const DEV_FILES = new Set(["tsconfig.json"]);
 const BIN = "packages/cli/src/main.js";
 
@@ -28,10 +26,8 @@ interface Manifest {
 }
 
 export interface Built {
-  /** Thư mục của gói đã dựng. */
   dir: string;
   version: string;
-  /** Phụ thuộc lúc chạy của gói: hợp các phụ thuộc ngoài của mọi gói trong repo. */
   dependencies: Record<string, string>;
 }
 
@@ -42,7 +38,7 @@ function filesUnder(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? filesUnder(path.join(dir, entry.name)) : [path.join(dir, entry.name)]));
 }
 
-/** Dựng gói vào `outDir`, thay mọi thứ đang có ở đó. `public`: gói phát hành được; mặc định nó mang `private` để không ai lỡ tay phát hành. */
+/** `public`: a publishable package. By default it carries `private`, so nobody publishes it by accident. */
 export function build(repo: string, outDir: string, options: { public?: boolean } = {}): Built {
   const root = readJson(path.join(repo, "package.json"));
   const packages = readdirSync(path.join(repo, "packages"), { withFileTypes: true })
@@ -50,7 +46,6 @@ export function build(repo: string, outDir: string, options: { public?: boolean 
     .map((entry) => ({ dir: path.join("packages", entry.name), manifest: readJson(path.join(repo, "packages", entry.name, "package.json")) }));
   const byName = new Map(packages.map((entry) => [entry.manifest.name, entry]));
 
-  /** Lời import như nó phải đứng trong file `.js` ở `from` (đường tính từ gốc repo). */
   const rewrite = (specifier: string, from: string): string => {
     if (specifier.startsWith(".")) {
       if (!specifier.endsWith(".ts")) throw new Error(`${from}: the relative import "${specifier}" does not name a .ts file`);
@@ -96,7 +91,7 @@ export function build(repo: string, outDir: string, options: { public?: boolean 
       dependencies[name] = range;
     }
     for (const entry of readdirSync(path.join(repo, dir), { withFileTypes: true })) {
-      // Ở gốc một gói, chỉ tài liệu đi theo: README của cả bản cài dẫn tới chúng.
+      // At the root of a package only documents are shipped: the documents of the build link to them.
       if (entry.isDirectory() ? NOT_SHIPPED.has(entry.name) : !entry.name.endsWith(".md")) continue;
       cpSync(path.join(repo, dir, entry.name), path.join(outDir, dir, entry.name), { recursive: true, filter: (source) => !DEV_FILES.has(path.basename(source)) });
     }
@@ -106,7 +101,7 @@ export function build(repo: string, outDir: string, options: { public?: boolean 
       const emitted = ts.transpileModule(readFileSync(file, "utf8"), {
         fileName: from,
         reportDiagnostics: true,
-        // `transpileModule` không đọc `package.json`, nên phải nói thẳng rằng đầu ra là ES module.
+        // `transpileModule` does not read `package.json`, so the output format (ES module) has to be stated.
         compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2024, verbatimModuleSyntax: true, newLine: ts.NewLineKind.LineFeed },
         transformers: { before: [rewriter(from)] },
       });
@@ -140,7 +135,7 @@ if (import.meta.main) {
   const repo = fileURLToPath(new URL("..", import.meta.url));
   const dist = path.join(repo, "dist");
   const built = build(repo, path.join(dist, "tropero"), { public: process.argv.includes("--public") });
-  // Bản dựng trước không nằm lại: README bảo cài `dist/tropero-*.tgz`, và lệnh đó chỉ đúng khi ở đó có một file.
+  // No earlier build stays behind: the README says to install `dist/tropero-*.tgz`, which is only right with one file there.
   for (const file of readdirSync(dist)) if (file.endsWith(".tgz")) rmSync(path.join(dist, file));
   const tarball = execFileSync("npm", ["pack", "--pack-destination", dist], { cwd: built.dir, encoding: "utf8" }).trim().split("\n").at(-1) as string;
   const size = Math.round(statSync(path.join(dist, tarball)).size / 1024);
