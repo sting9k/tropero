@@ -81,3 +81,16 @@ describe("the documents", () => {
     assert.deepEqual(broken, []);
   });
 });
+
+describe("every tracked file", () => {
+  // Everything in the repository is English. The letters below exist only in Vietnamese, so French or German text still passes.
+  it("is free of Vietnamese text", () => {
+    const vietnamese = /[\u0102\u0103\u0110\u0111\u01A0\u01A1\u01AF\u01B0\u1EA0-\u1EF9]/;
+    const found = tracked().flatMap((file) =>
+      read(file)
+        .split("\n")
+        .flatMap((line, index) => (vietnamese.test(line) ? [`${file}:${index + 1}`] : [])),
+    );
+    assert.deepEqual(found, []);
+  });
+});
