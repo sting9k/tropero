@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
 
 /**
- * Chạy git đồng bộ, trả stdout; ném lỗi kèm stderr khi git thất bại. Chỉ để định vị dự án (D81): mọi lệnh Git khác của tropero
- * đi qua `@tropero/git` và không chặn vòng sự kiện. Thư mục được hỏi có thể do một phiên chọn, trước khi dự án được tin: lệnh
- * không chạy hook hay fsmonitor của repo đó, và một Git không trả lời thì bị dừng sau 10 giây thay vì giữ cả tiến trình đứng yên.
+ * Runs git synchronously and returns stdout; throws with stderr when git fails. Only for locating a project (D81): every other
+ * Git command of tropero goes through `@tropero/git` and does not block the event loop. The directory asked about may have been
+ * chosen by a session before the project is trusted: the command runs no hook and no fsmonitor of that repository, and a Git that
+ * does not answer is stopped after 10 seconds instead of freezing the whole process.
  */
 export function git(cwd: string, args: string[]): string {
   try {

@@ -22,19 +22,14 @@ import { NEVER_SENT } from "./adapter.ts";
 
 export interface FakeHostOptions {
   capabilities?: Partial<ProviderCapabilities>;
-  /** Như Pi: khi khởi động lại, tin đang xếp hàng được ghi vào transcript với `turnId` rỗng. Mặc định (như Claude): tin biến mất. */
   queueSurvivesRestart?: boolean;
-  /** Như Pi: khi khởi động lại, lượt bị giết được báo `failed`. Mặc định (như Claude): không báo gì. */
   restartReportsFailure?: boolean;
-  /** Sự kiện kết thúc lượt không mang `turnId`. */
   eventsOmitTurnId?: boolean;
-  /** Model theo provider. Mặc định: provider `fake` có `model`, không có mức suy luận nào. */
   models?: Record<string, HostModel[]>;
-  /** Danh tính của host này (mặc định `srv_fake`). Hai host nối nhau bằng `link` phải khác nhau. */
   serverId?: string;
 }
 
-/** Nơi một lời gọi sang host đã đăng ký hỏng: trước khi phép ghi áp; phép ghi đã áp mà câu trả lời mất; lúc đọc. */
+/** Where a call to a registered host fails: before the write is applied; after it is applied, with the answer lost; on a read. */
 export type RouteFault = "before_write" | "after_write" | "read";
 
 interface FakeWorkspace {
@@ -75,13 +70,13 @@ function parseSteer(text: string): string | null {
 }
 
 /**
- * Host giả trong bộ nhớ. "Agent" giả hiểu các chỉ dẫn sau trong prompt:
- * - `Reply with exactly PONG` → trả lời `PONG` (mặc định `OK`).
- * - `[[sleep:300]]` → lượt kéo dài 300 ms (mặc định 20).
- * - `[[fail:rate limited]]` → lượt thất bại với lỗi đó, phiên chuyển sang `error`.
- * - `[[tool]]` → trước câu trả lời có một câu dẫn và một lời gọi tool.
- * - `[[tokens:5000]]` → lượt đó dùng 5 000 token vào (mặc định 0).
- * - tin steer `append the word X` → thêm ` X` vào cuối câu trả lời.
+ * An in-memory fake host. The fake "agent" understands these directives in a prompt:
+ * - `Reply with exactly PONG` → answers `PONG` (default `OK`).
+ * - `[[sleep:300]]` → the turn lasts 300 ms (default 20).
+ * - `[[fail:rate limited]]` → the turn fails with that error and the session goes to `error`.
+ * - `[[tool]]` → a lead-in sentence and one tool call come before the answer.
+ * - `[[tokens:5000]]` → that turn uses 5 000 input tokens (default 0).
+ * - a steer message `append the word X` → adds ` X` to the end of the answer.
  */
 export class FakeHost implements HostAdapter {
   private connected = false;
@@ -91,7 +86,6 @@ export class FakeHost implements HostAdapter {
   private readonly sessions = new Map<string, FakeSessionState>();
   private readonly specs = new Map<string, SessionSpec>();
   private readonly workspaces = new Map<string, FakeWorkspace>();
-  /** Các host đã đăng ký ở host này, theo `serverId`. `faults`: các lỗi còn chờ xảy ra trên đường tới nó, mỗi lời gọi tiêu một cái. */
   private readonly links = new Map<string, { host: FakeHost; label: string; cut: boolean; faults: RouteFault[] }>();
   private renameFailure: string | null = null;
   private readonly stuck = new Map<string, string>();
@@ -175,7 +169,7 @@ export class FakeHost implements HostAdapter {
     }
     const parent = spec.parentId ? this.state(spec.parentId, "host.createSession") : null;
     const id = asHostSessionId(`fake_${++this.counter}`);
-    // Như Paseo: mỗi phiên gốc một workspace mới, tên là mấy chữ đầu của prompt; phiên con ở thư mục của cha thì chung workspace với cha.
+    // As Paseo: each root session gets a new workspace named after the first words of the prompt; a child in its parent's directory shares the parent's workspace.
     const workspaceId = spec.workspaceId ?? (parent && parent.session.cwd === spec.cwd ? parent.session.workspaceId : `ws_auto_${this.counter}`);
     if (workspaceId !== null && !this.workspaces.has(workspaceId)) {
       this.workspaces.set(workspaceId, { title: (spec.prompt ?? "").slice(0, 60) || path.basename(spec.cwd), directory: spec.cwd, archived: false, notes: {} });
@@ -212,7 +206,7 @@ export class FakeHost implements HostAdapter {
     return [...this.sessions.values()].filter((s) => !s.session.archived).map((s) => ({ ...s.session }));
   }
 
-  /** Như Paseo: mỗi thư mục từng có workspace là một dự án, kể cả khi workspace đó đã bị archive. */
+  /** As Paseo: every directory that ever had a workspace is a project, even when that workspace is archived. */
   private projectAt(directory: string): HostProject {
     return { id: `project:${directory}`, name: path.basename(directory), root: directory, kind: existsSync(path.join(directory, ".git")) ? "git" : "non_git" };
   }
@@ -248,7 +242,7 @@ export class FakeHost implements HostAdapter {
 
   async openWorkspace(directory: string, title: string): Promise<WorkspaceNotes> {
     this.requireConnected("host.openWorkspace");
-    // Như Paseo: nhiều workspace ở một thư mục thì cái cũ nhất được trả; cái đã archive được mở lại, ghi chú còn nguyên.
+    // As Paseo: with several workspaces in one directory the oldest is returned; an archived one is reopened with its notes intact.
     let id = [...this.workspaces].find(([, workspace]) => workspace.directory === directory)?.[0];
     if (id === undefined) {
       id = `ws_open_${++this.counter}`;
@@ -260,7 +254,6 @@ export class FakeHost implements HostAdapter {
     return { id, directory, notes: structuredClone(workspace.notes) };
   }
 
-  /** Host mà một phép trên workspace chạy ở đó, sau khi đường tới nó đã cho qua (hoặc đã hỏng theo lỗi đang chờ). */
   private async across<T>(operation: string, server: string | undefined, kind: "read" | "write", run: (host: FakeHost) => T): Promise<T> {
     this.requireConnected(operation);
     if (server === undefined) return run(this);
@@ -291,7 +284,7 @@ export class FakeHost implements HostAdapter {
 
   async patchWorkspace(id: string, patch: Record<string, unknown>, server?: string): Promise<void> {
     await this.across("host.patchWorkspace", server, "write", (host) => {
-      // Như Paseo: workspace đã archive vẫn nhận ghi chú.
+      // As Paseo: an archived workspace still takes notes.
       const workspace = host.workspaces.get(id);
       if (!workspace) throw new TroperoError({ category: "target_not_found", operation: "host.patchWorkspace", message: "Workspace not found" });
       for (const [key, value] of Object.entries(structuredClone(patch))) {
@@ -306,7 +299,7 @@ export class FakeHost implements HostAdapter {
     const state = this.state(id, "host.deliver");
     if (state.seen.has(delivery.messageId)) return { accepted: true };
     if (state.session.archived) {
-      // Như Paseo (đo ngày 2026-12-03): tin gửi vào phiên đã dừng hẳn mở lại phiên đó, còn nguyên lịch sử; `turnId` cũ thì đã mất.
+      // As Paseo (measured): a message sent to a session stopped for good reopens it with its history intact; the old `turnId`s are gone.
       for (const entry of state.transcript) entry.turnId = null;
       state.session = { ...state.session, archived: false, status: "idle" };
       this.emit({ type: "session", session: { ...state.session } });
@@ -370,7 +363,7 @@ export class FakeHost implements HostAdapter {
     this.emit({ type: "session", session: { ...state.session } });
   }
 
-  /** Như Paseo (đo ngày 2026-12-03): dừng hẳn một phiên thì mọi phiên con còn gắn với nó cũng bị dừng hẳn. */
+  /** As Paseo (measured): stopping a session for good also stops for good every child still attached to it. */
   private archive(state: FakeSessionState): void {
     if (state.turn) this.abortTurn(state, true);
     state.queue = [];
@@ -397,17 +390,16 @@ export class FakeHost implements HostAdapter {
     const transcript = this.state(id, "host.readLastTurn").transcript;
     const turnId = transcript.at(-1)?.turnId ?? null;
     if (turnId !== null) return transcript.filter((entry) => entry.turnId === turnId).map((entry) => ({ ...entry }));
-    // Sau khi khởi động lại không còn `turnId`: lấy từ loạt mục user cuối cùng trở đi.
+    // After a restart no `turnId` is left: start from the last run of user entries.
     let start = transcript.findLastIndex((entry) => entry.role === "user");
     while (start > 0 && transcript[start - 1]?.role === "user") start--;
     return transcript.slice(Math.max(start, 0)).map((entry) => ({ ...entry }));
   }
 
-  // --- Điều khiển cho kiểm thử ---
 
-  /** Mô phỏng host khởi động lại, theo hành vi đo được trên Paseo 0.18.2. */
+  /** Simulates a host restart, following the behaviour measured on Paseo 0.18.2. */
   async simulateRestart(downMs = 30): Promise<void> {
-    // Sự kiện lúc tắt tới trước khi kết nối đứt.
+    // The shutdown events arrive before the connection drops.
     for (const state of this.sessions.values()) {
       if (state.turn) {
         clearTimeout(state.turn.timer);
@@ -416,9 +408,9 @@ export class FakeHost implements HostAdapter {
           this.emit({ type: "turn_ended", sessionId: state.session.id, outcome: { kind: "failed", error: "agent process exited" }, turnId: null, usage: null });
         }
       }
-      // `turnId` chỉ nằm trong bộ nhớ của host: sau khi khởi động lại, mọi mục cũ đều mất nó.
+      // `turnId` lives only in the host's memory: after a restart every old entry has lost it.
       for (const entry of state.transcript) entry.turnId = null;
-      // Tin đang xếp hàng không bao giờ được xử lý. `seen` giữ nguyên: gửi lại cùng id sẽ bị bỏ qua.
+      // Queued messages are never processed. `seen` is kept: a resend with the same id will be ignored.
       const orphans = state.queue.splice(0);
       if (this.options.queueSurvivesRestart) {
         for (const orphan of orphans) state.transcript.push({ role: "user", text: orphan.text, turnId: null });
@@ -445,45 +437,41 @@ export class FakeHost implements HostAdapter {
     this.emit({ type: "connection", state: "connected" });
   }
 
-  /** Làm cho `terminate` của một phiên thất bại với lỗi này; `null` để bỏ. */
   failTerminate(id: HostSessionId, reason: string | null): void {
     if (reason === null) this.stuck.delete(id);
     else this.stuck.set(id, reason);
   }
 
-  /** Người archive một workspace trong app của host: nó rời danh sách, và không phiên nào tạo được trong nó nữa. */
+  /** A person archives a workspace in the host's app: it leaves the list, and no session can be created in it any more. */
   archiveWorkspace(id: string): void {
     const workspace = this.workspaces.get(id);
     if (workspace) workspace.archived = true;
   }
 
-  /** Người đăng ký `other` ở host này: từ đây gọi sang được nó, còn nó không gọi ngược lại được. */
+  /** A person registers `other` on this host: from here it can be called, and it cannot call back. */
   link(other: FakeHost, label: string): void {
     this.links.set(other.serverId, { host: other, label, cut: false, faults: [] });
   }
 
-  /** Cắt hoặc nối lại đường tới một host đã đăng ký. */
   cutLink(serverId: string, cut: boolean): void {
     const link = this.links.get(serverId);
     if (link) link.cut = cut;
   }
 
-  /** Lời gọi kế tiếp thuộc loại đó sang host này hỏng ở điểm `fault`; gọi nhiều lần thì các lỗi xếp hàng. */
+  /** The next call of that kind to this host fails at the point `fault`; several calls queue several failures. */
   failRoute(serverId: string, fault: RouteFault): void {
     this.links.get(serverId)?.faults.push(fault);
   }
 
-  /** Làm cho mọi lần đổi tên workspace thất bại như khi host không trả lời; `null` để bỏ. */
   failRename(reason: string | null): void {
     this.renameFailure = reason;
   }
 
-  /** Cấu hình đã dùng để tạo phiên; để kiểm thử soi lại. */
   specOf(id: HostSessionId): SessionSpec | null {
     return this.specs.get(id) ?? null;
   }
 
-  /** Tiến trình của agent chết: lượt đang chạy (nếu có) thất bại và phiên chuyển sang `error`. */
+  /** The agent's process dies: the running turn (if any) fails and the session goes to `error`. */
   simulateCrash(id: HostSessionId, error = "agent process exited"): void {
     const state = this.sessions.get(id);
     if (!state) return;
@@ -496,7 +484,6 @@ export class FakeHost implements HostAdapter {
     this.emit({ type: "turn_ended", sessionId: id, outcome: { kind: "failed", error }, turnId, usage: null });
   }
 
-  /** Đặt kích thước context host báo cho một phiên, ví dụ để mô phỏng một lần nén. */
   simulateContext(id: HostSessionId, contextWindowUsedTokens: number): void {
     const state = this.sessions.get(id);
     if (!state) return;
@@ -504,14 +491,12 @@ export class FakeHost implements HostAdapter {
     this.emit({ type: "session", session: { ...state.session } });
   }
 
-  /** Xoá hẳn phiên khỏi host, như khi người dùng xoá agent bằng tay. */
   simulateDeletion(id: HostSessionId): void {
     const state = this.sessions.get(id);
     if (state?.turn) clearTimeout(state.turn.timer);
     this.sessions.delete(id);
   }
 
-  // --- Nội bộ ---
 
   private requireConnected(operation: string): void {
     if (!this.connected) {
@@ -531,7 +516,7 @@ export class FakeHost implements HostAdapter {
     for (const listener of [...this.listeners]) listener(event);
   }
 
-  /** Host không báo `turnId` trong sự kiện thì người nghe phải tự suy ra lượt nào vừa kết thúc. */
+  /** When the host gives no `turnId` in events, the listener has to work out which turn just ended. */
   private eventTurnId(turnId: string): string | null {
     return this.options.eventsOmitTurnId ? null : turnId;
   }
@@ -577,10 +562,10 @@ export class FakeHost implements HostAdapter {
     }
     const text = turn.replies.join("\n") + turn.appended.map((word) => ` ${word}`).join("");
     state.transcript.push({ role: "assistant", text, turnId: turn.id });
-    // Ước lượng thô như một host thật báo: mỗi token khoảng bốn ký tự.
+    // A rough estimate, as a real host reports: about four characters per token.
     const contextWindowUsedTokens = Math.ceil(state.transcript.reduce((sum, entry) => sum + entry.text.length, 0) / 4);
     const perSession = this.capabilities(state.session.provider).usage === "session";
-    // Như Pi: sự kiện không mang token, còn số của phiên là tổng cộng dồn. Như Claude: sự kiện mang token của riêng lượt.
+    // As Pi: events carry no tokens, and the session's figure is a running total. As Claude: events carry the tokens of that turn.
     const usage = perSession
       ? { inputTokens: (state.session.usage?.inputTokens ?? 0) + turn.tokens, outputTokens: 0, contextWindowUsedTokens }
       : { inputTokens: turn.tokens, outputTokens: 0, contextWindowUsedTokens };

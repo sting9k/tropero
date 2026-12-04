@@ -5,31 +5,22 @@ import { assistantText, type HostAdapter, type HostEvent, type SessionSpec, type
 
 export interface BusyTurn {
   prompt: string;
-  /** Xong khi lượt chắc chắn đang ở giữa chừng. */
+  /** Resolves once the turn is certainly in progress. */
   started(): Promise<void>;
 }
 
-/** Phần khác nhau giữa các host khi chạy cùng một bộ hợp đồng. */
 export interface ContractHarness {
   host: HostAdapter;
   provider: string;
   cwd: string;
   turnTimeoutMs: number;
-  /** Khoảng lặng để khẳng định "không có gì xảy ra". */
   quietMs: number;
   replyPrompt(word: string): string;
   steerPrompt(word: string): string;
-  /** Cấu hình phiên cần thêm để tạo lượt chạy lâu, và cách tạo lượt đó. */
   busySession(): { spec: Partial<SessionSpec>; busy(word: string): BusyTurn };
-  /** Một thư mục khác `cwd`, ví dụ một worktree của cùng repo. `null`: bỏ qua ca phiên con ở thư mục riêng. */
   otherCwd: string | null;
-  /** `null`: bỏ qua ca khởi động lại. */
   restartHost: (() => Promise<void>) | null;
-  /**
-   * Một host mà `host` đã đăng ký, nhìn từ chính nó: `host` gọi sang nó bằng `serverId` của nó. `null`: bỏ qua ca hai host.
-   */
   peer: HostAdapter | null;
-  /** Một thư mục chưa có workspace nào, mới ở mỗi lần gọi. */
   freshDirectory(): string;
   dispose(): Promise<void>;
 }
@@ -52,7 +43,7 @@ function record(host: HostAdapter) {
   };
 }
 
-/** Thăm dò tới khi `probe` trả giá trị thật. Lỗi `host_unavailable` coi là "chưa". */
+/** Polls until `probe` returns a real value. A `host_unavailable` error counts as "not yet". */
 async function until<T>(probe: () => Promise<T | null | false | undefined>, timeoutMs: number, what: string): Promise<T> {
   const deadline = Date.now() + timeoutMs;
   let lastError: unknown = null;
@@ -74,7 +65,7 @@ async function until<T>(probe: () => Promise<T | null | false | undefined>, time
 const userEntries = (entries: TranscriptEntry[], needle: string) =>
   entries.filter((entry) => entry.role === "user" && entry.text.includes(needle));
 
-/** Bộ hợp đồng cho mọi HostAdapter. Mỗi ca khoá một hành vi đã đo ở giai đoạn 0. */
+/** The contract for every HostAdapter. Each case pins one behaviour measured on real Paseo. */
 export function defineHostContract(name: string, setup: () => Promise<ContractHarness>, options: ContractOptions = {}): void {
   describe(`HostAdapter contract: ${name}`, { skip: options.skip ?? false }, () => {
     let h: ContractHarness;
@@ -202,7 +193,7 @@ export function defineHostContract(name: string, setup: () => Promise<ContractHa
       const { id, directory } = await h.host.openWorkspace(h.freshDirectory(), "contract · notes");
       const key = `contract.${nextMessageId()}`;
       await h.host.patchWorkspace(id, { [key]: { n: 1, list: ["a"] }, "contract.other": "kept", "contract.gone": true });
-      // Hai lời vá cùng lúc trên hai khoá khác nhau: không bên nào mất gì.
+      // Two patches at the same moment on two different keys: neither side loses anything.
       await Promise.all([h.host.patchWorkspace(id, { [key]: { n: 2 }, "contract.gone": null }), h.host.patchWorkspace(id, { "contract.also": [1, 2] })]);
       const notes = { [key]: { n: 2 }, "contract.other": "kept", "contract.also": [1, 2] };
       assert.deepEqual(await h.host.readWorkspace(id), { id, directory, notes });
@@ -270,7 +261,7 @@ export function defineHostContract(name: string, setup: () => Promise<ContractHa
         const messageId = nextMessageId();
         const text = h.replyPrompt("ALPHA");
         await h.host.deliver(session.id, { messageId, text, behavior: "queue" }, { timeoutMs: 5_000 });
-        // Lệnh gửi lại có thể treo tới khi tin gốc được giao, nên chỉ chờ ngắn.
+        // The resend may hang until the original message is delivered, so wait only briefly.
         await h.host.deliver(session.id, { messageId, text, behavior: "queue" }, { timeoutMs: 1_500 });
         const transcript = await replied(session.id, "ALPHA");
         const reply = assistantText(transcript);
@@ -319,7 +310,7 @@ export function defineHostContract(name: string, setup: () => Promise<ContractHa
       }
     });
 
-    // Lệnh dừng của người (D102) dựa vào điều này: huỷ lượt xong thì không gì tự chạy tiếp, kể cả tin đang xếp hàng trên host.
+    // The person's halt (D102) relies on this: once a turn is cancelled nothing runs by itself, not even a message queued on the host.
     it("a message queued behind a cancelled turn starts no turn by itself: it is read with the next message, before it", async () => {
       const { spec, busy } = h.busySession();
       const session = await create(spec);
@@ -334,7 +325,7 @@ export function defineHostContract(name: string, setup: () => Promise<ContractHa
       assert.ok(!assistantText(await h.host.readTranscript(session.id)).includes("QUEUEDONE"), "the queued message must not run on its own");
 
       await h.host.deliver(session.id, { messageId: nextMessageId(), text: h.replyPrompt("LATER"), behavior: "queue" });
-      // Model trả lời câu nào trong hai câu là việc của model; điều được ghim là thứ tự hai tin trong transcript.
+      // Which of the two messages the model answers is up to the model; what is pinned is the order of the two in the transcript.
       const users = async () => (await h.host.readTranscript(session.id)).filter((entry) => entry.role === "user").map((entry) => (/QUEUEDONE|LATER/.exec(entry.text) ?? ["other"])[0]);
       await until(async () => (await users()).includes("LATER"), h.turnTimeoutMs, "the next message to be read");
       assert.deepEqual((await users()).slice(-2), ["QUEUEDONE", "LATER"]);
@@ -431,7 +422,7 @@ export function defineHostContract(name: string, setup: () => Promise<ContractHa
         await until(async () => h.host.isConnected(), 60_000, "the connection to come back");
         const fresh = await until(async () => h.host.getSession(session.id), 60_000, "the session to be readable again");
         assert.equal(fresh.status, "closed");
-        // Claude không phát sự kiện nào; Pi báo `failed`. Điều cấm là báo `completed`.
+        // Claude emits no event; Pi reports `failed`. What is forbidden is reporting `completed`.
         assert.ok(!rec.turnEnds(session.id).some((e) => e.outcome.kind === "completed"), "a killed turn must not be reported completed");
         const connection = rec.events.filter((e) => e.type === "connection").map((e) => e.state);
         assert.deepEqual(connection.slice(0, 2), ["disconnected", "connected"]);
