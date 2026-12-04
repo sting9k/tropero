@@ -138,7 +138,7 @@ export class TriggerFiles {
 
   /**
    * Returns the secret to print exactly once. `replace`: changes an existing source and keeps its secret (returns `null`),
-   * so the person need not set up the webhook again just to raise a cap.
+   * so the user need not set up the webhook again just to raise a cap.
    */
   add(source: TriggerSource, options: { replace: boolean }): string | null {
     return this.locked(() => this.addLocked(source, options));

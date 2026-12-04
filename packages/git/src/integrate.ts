@@ -48,7 +48,7 @@ export interface AdvanceSpec {
 
 /**
  * Moves the target branch to the candidate (D75). Not checked out anywhere: compare-and-set on the ref. Checked out in a clean
- * directory: `merge --ff-only` there, so the person's files move with the ref. Never `update-ref` a checked-out branch: Git accepts it,
+ * directory: `merge --ff-only` there, so the user's files move with the ref. Never `update-ref` a checked-out branch: Git accepts it,
  * and that directory then shows the integrated work as a staged deletion.
  */
 export async function advanceBranch(repo: string, spec: AdvanceSpec): Promise<Advance> {

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { fileAt, validRebuildable } from "@tropero/git";
 
 export const DECLARATION_FILE = ".tropero/project.json";
-/** Everything under this directory is the person's: a branch that touches it is integrated only with the person's approval. */
+/** Everything under this directory is the user's: a branch that touches it is integrated only with the user's approval. */
 export const DECLARATION_DIR = ".tropero/";
 
 export const GATE_TIMEOUT_DEFAULT = 600;

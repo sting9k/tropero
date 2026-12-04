@@ -46,7 +46,7 @@ export const inboxItem = z.object({
 });
 
 const down = z.object({ ok: z.literal(false), why: z.string() });
-/** The outcome of what the person just did: `said` is the exact sentence the command line prints. */
+/** The outcome of what the user just did: `said` is the exact sentence the command line prints. */
 const outcome = z.object({ ok: z.boolean(), said: z.string() });
 
 export const treeWatch = defineSubscription({
@@ -69,7 +69,7 @@ export const inboxDecide = defineRpc({
 
 export const inboxAnswer = defineRpc({
   name: "inbox.answer",
-  // `item`: the key of the item the person is reading. tropero refuses when that question is closed, so the answer cannot land on another question.
+  // `item`: the key of the item the user is reading. tropero refuses when that question is closed, so the answer cannot land on another question.
   input: z.object({ agent: z.string(), answer: z.string().min(1), item: z.string() }),
   output: outcome,
 });

@@ -73,7 +73,7 @@ export interface SubmissionDeps {
   touch(id: SessionId): void;
   approvals: Approvals;
   onError(error: unknown): void;
-  /** Defaults when the project is not trusted (D74, D80). */
+  /** What the project declares at that commit; the defaults when the project is not trusted (D74, D80). */
   declared(project: string, commit: string): Promise<Declared>;
   trusted(project: string): boolean;
   gates: GateLine;
@@ -133,7 +133,6 @@ export class Submissions {
     for (const id of this.stumbles.keys()) if (this.store.getSubmission(id)?.state !== "queued") this.stumbles.delete(id);
     for (const project of this.store.projectsWithPendingSubmissions()) this.kick(project);
   }
-
 
   /**
    * Refused when the claims do not match the criteria, when the folder has uncommitted changes, and when the branch has nothing new
@@ -212,7 +211,6 @@ export class Submissions {
     this.forget(assignment.project, standing.id);
   }
 
-
   private kick(project: string): void {
     if (this.deps.dir === null || this.deps.closing.aborted || this.draining.has(project)) return;
     const run = this.drain(project)
@@ -271,7 +269,6 @@ export class Submissions {
     this.lines.set(project, tail);
     return next;
   }
-
 
   private async check(id: number): Promise<void> {
     if (!this.store.moveSubmission(id, ["queued"], "checking")) return;
@@ -446,7 +443,6 @@ export class Submissions {
     this.deps.wake();
   }
 
-
   /**
    * `head` must be the commit of exactly that submission: a decision about an older version is refused. Returns when the ref is
    * written, or when it is known why not.
@@ -561,7 +557,6 @@ export class Submissions {
       return { state: "failed", reason: messageOf(error) };
     }
   }
-
 
   /** At most one open item per submission. */
   private ask(submission: SubmissionRow, checked: Checked, why: "user" | "checkout", body: string): ApprovalRow {
@@ -697,7 +692,6 @@ export class Submissions {
     this.holds.delete(submission.id);
     return { kind: "integrate", id: approval.id, approved: true, what, work, landing: await this.inLine(assignment.project, () => this.land(submission.id, true)) };
   }
-
 
   standing(assignment: AssignmentRow, toManager = true): string {
     const latest = this.store.submissionsOf(assignment.id).at(-1);

@@ -336,7 +336,6 @@ export class WorkStore {
     this.sql = sql;
   }
 
-
   /** Called before Git is touched: after a crash the row says what to clean up. */
   insertWorktree(input: { project: string; name: string; path: string; branch: string; base: string; target: string | null }): WorktreeRow {
     const id = this.sql.insert(
@@ -403,7 +402,6 @@ export class WorkStore {
       id,
     );
   }
-
 
   insertAssignment(input: {
     project: string;
@@ -486,7 +484,6 @@ export class WorkStore {
       ) === 1
     );
   }
-
 
   /**
    * An earlier submission of the same assignment with no outcome yet (waiting to be checked, being checked, or passed and waiting for a decision)
@@ -582,7 +579,6 @@ export class WorkStore {
     this.sql.run("UPDATE assignments SET returns = 0 WHERE id = ? AND returns <> 0", assignmentId);
   }
 
-
   insertGateRun(input: {
     project: string;
     submissionId: number | null;
@@ -625,7 +621,6 @@ export class WorkStore {
   gateRunsOfRequest(requestId: RequestId): GateRunRow[] {
     return this.sql.all(`SELECT ${GATE_RUN_COLUMNS} FROM gate_runs WHERE request_id = ? ORDER BY id`, requestId).map(toGateRun);
   }
-
 
   insertContest(input: { ownerId: SessionId; project: string; title: string; base: string; gatesAt: string; asked: number }): ContestRow {
     const id = this.sql.insert(
@@ -687,7 +682,6 @@ export class WorkStore {
     this.sql.run("UPDATE gate_runs SET excerpt = '' WHERE submission_id IN (SELECT id FROM submissions WHERE assignment_id = ?)", assignmentId);
     this.sql.run("UPDATE submissions SET claims = ?, detail = NULL WHERE assignment_id = ?", NO_CLAIMS, assignmentId);
   }
-
 
   /**
    * At most one open item per `kind` and `subject`, and an item never changes once written (D95): asking again returns the same item.
@@ -779,8 +773,8 @@ export class WorkStore {
   }
 
   /**
-   * A refusal is the person's latest word (D103): the item records the asking session's intent at that moment, so the session can ask
-   * for the same thing again only after the person has said something since.
+   * A refusal is the user's latest word (D103): the item records the asking session's intent at that moment, so the session can ask
+   * for the same thing again only after the user has said something since.
    */
   rebaseApproval(id: number, intentId: number | null): void {
     this.sql.run("UPDATE approvals SET intent_id = ? WHERE id = ?", intentId, id);
@@ -794,7 +788,6 @@ export class WorkStore {
   unfinishedApprovals(): ApprovalRow[] {
     return this.sql.all(`SELECT ${APPROVAL_COLUMNS} FROM approvals WHERE state = 'approved' AND finished_at IS NULL AND payload IS NOT NULL ORDER BY id`).map(toApproval);
   }
-
 
   insertReport(input: { assignmentId: number; event: string; detail?: unknown }): WorkReportRow {
     const id = this.sql.insert(

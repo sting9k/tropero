@@ -36,7 +36,7 @@ const HEAD_CHARS = 2_000;
 const TAIL_CHARS = 6_000;
 
 /**
- * Names of variables that carry credentials. The person's command also runs code an agent wrote (tests), so it does not get
+ * Names of variables that carry credentials. The user's command also runs code an agent wrote (tests), so it does not get
  * the variables tropero's process happens to have. `GIT_*` would change the repository and the identity Git sees.
  */
 const WITHHELD = /^GIT_|^SSH_(AUTH_SOCK|AGENT_PID)$|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|ACCESS_KEY|PRIVATE_KEY|ASKPASS/i;
@@ -56,7 +56,7 @@ function excerptOf(head: string, tail: string, total: number): string {
 /**
  * The wrapper of every declared command (D96). A watcher process sits in the same group and reads fd 3, whose other end only
  * tropero holds: when tropero dies (even by `SIGKILL`) the fd closes and the whole group is killed at once, so the next process
- * does not rebuild a directory the old command is still writing to. The person's command does not see fd 3.
+ * does not rebuild a directory the old command is still writing to. The user's command does not see fd 3.
  */
 const WRAPPER = '(cat <&3; kill -KILL 0) >/dev/null 2>&1 & exec 3<&-; exec /bin/sh -c "$1"';
 /** The command has exited but its output is still open (a child that left the group holds it): wait this long for what is on its way, then stop. */

@@ -203,7 +203,7 @@ async function plugin(args: Parsed, io: CliIo): Promise<number> {
   return 0;
 }
 
-/** D114, D115. The declaration and the secrets are the person's files under tropero's home; the daemon rereads them when they change, so this works with the daemon off. */
+/** D114, D115. The declaration and the secrets are the user's files under tropero's home; the daemon rereads them when they change, so this works with the daemon off. */
 async function trigger(args: Parsed, io: CliIo): Promise<number> {
   const { TriggerFiles, checkSource } = await import("./triggers.ts");
   const { loadConfig } = await import("./config.ts");
@@ -220,7 +220,7 @@ async function trigger(args: Parsed, io: CliIo): Promise<number> {
   const name = args.positional[2] ?? "";
 
   if (action === "list") {
-    // With the daemon off the list still prints from the file; any other error (a daemon of another version) must reach the person.
+    // With the daemon off the list still prints from the file; any other error (a daemon of another version) must reach the user.
     const overview = await controlRequest<Overview>(home, "GET", "triggers").catch((error: unknown) => (isNotRunning(error) ? null : Promise.reject(error)));
     if (args.flags.has("json")) {
       io.out(JSON.stringify(overview ?? { sources: files.sources().map((source) => ({ source })), problem: files.problem }, null, 2));
@@ -327,7 +327,7 @@ function trust(args: Parsed, io: CliIo, trusted: boolean): number {
   const store = new TrustStore(troperoHome());
   if (trusted) store.trust(keyOf(project));
   else store.untrust(keyOf(project));
-  // Trusting a repository trusts every worktree of it (D80): say so, since the person typed only one directory.
+  // Trusting a repository trusts every worktree of it (D80): say so, since the user typed only one directory.
   const scope = project.gitCommonDir === null ? project.root : `the Git repository at ${path.dirname(project.gitCommonDir)}, every worktree of it included`;
   io.out(`${trusted ? "trusted" : "no longer trusted"}: ${scope}`);
   return 0;
@@ -518,7 +518,7 @@ function workEnded(work: import("@tropero/orchestrator").WorkEnd): string {
   }
 }
 
-/** D73. Only the person decides; no agent has this tool. */
+/** D73. Only the user decides; no agent has this tool. */
 async function decide(args: Parsed, io: CliIo, approve: boolean): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
   const verb = approve ? "approve" : "deny";
@@ -538,7 +538,7 @@ async function decide(args: Parsed, io: CliIo, approve: boolean): Promise<number
 }
 
 /**
- * D101. The person typed the command, so there is no approval item, and the work runs in this process: a long clone does not depend on the daemon.
+ * D101. The user typed the command, so there is no approval item, and the work runs in this process: a long clone does not depend on the daemon.
  */
 async function prepare(args: Parsed, io: CliIo): Promise<number> {
   const { describeLoaded, describePrepared, planPreparation, prepareRepository, untrustedAround } = await import("@tropero/orchestrator");
@@ -713,7 +713,7 @@ async function status(args: Parsed, io: CliIo): Promise<number> {
   }
   for (const project of report.work) {
     io.out("");
-    // The project is the shared Git directory; the person recognises it by the working directory.
+    // The project is the shared Git directory; the user recognises it by the working directory.
     io.out(`Work given to Leads in ${path.basename(project.project) === ".git" ? path.dirname(project.project) : project.project}:`);
     io.out(
       table([
@@ -980,7 +980,7 @@ async function halt(args: Parsed, io: CliIo): Promise<number> {
   return left ? 1 : 0;
 }
 
-/** D102. Only the person can do this. */
+/** D102. Only the user can do this. */
 async function resume(args: Parsed, io: CliIo): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
   const session = args.positional[1];

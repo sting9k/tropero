@@ -34,7 +34,7 @@ export interface DaemonOptions {
   attach?: readonly string[];
   rooms?: Rooms | false;
   /**
-   * Shell command run when an item enters the person's queue (or is still there after a while). Details are in environment variables:
+   * Shell command run when an item enters the user's queue (or is still there after a while). Details are in environment variables:
    * `TROPERO_EVENT` (`question`, `alert`, `budget`, `renew`, `approval`, `ask`, `trigger`), `TROPERO_SUBJECT`, `TROPERO_SESSION`, `TROPERO_TREE`,
    * `TROPERO_OWNER`, `TROPERO_TITLE`, `TROPERO_WHAT`, `TROPERO_TEXT`, `TROPERO_NEXT`, `TROPERO_WAITING_SECONDS`.
    */
@@ -146,7 +146,7 @@ function attachSecret(home: string): string {
 
 export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const log = options.log ?? (() => {});
-  // The data directory holds the person's words, agents' results and keys: only its owner may enter it (D126).
+  // The data directory holds the user's words, agents' results and keys: only its owner may enter it (D126).
   mkdirSync(options.home, { recursive: true, mode: 0o700 });
   try {
     chmodSync(options.home, 0o700);
@@ -257,7 +257,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     });
 
     const needsHuman = (item: InboxItem): void => {
-      // An item about an outside event carries that event's text: the log says only what it is; the person reads the rest in `tropero inbox`.
+      // An item about an outside event carries that event's text: the log says only what it is; the user reads the rest in `tropero inbox`.
       const outside = item.kind === "trigger" || (item.kind === "approval" && item.subject === "trigger");
       const text = outside ? '"tropero inbox" shows it' : item.text.replaceAll(/\s+/g, " ").slice(0, 200);
       // An item about a whole tree just happened: no wait worth naming.
@@ -541,7 +541,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
 
     await runtime.start();
     orchestrator.start();
-    // A model the person allowed that the host cannot run: say so now, rather than let a Lead trip on it mid-work.
+    // A model the user allowed that the host cannot run: say so now, rather than let a Lead trip on it mid-work.
     for (const { model, reason } of await orchestrator.unusableModelChoices()) log(`warning: model ${model} in delegate.models cannot be used: ${reason}`);
     closers.push(() => {
       orchestrator.stop();

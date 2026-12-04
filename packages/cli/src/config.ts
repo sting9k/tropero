@@ -277,7 +277,7 @@ export function loadConfig(home: string, env: NodeJS.ProcessEnv = process.env, f
     get,
     limits: () => {
       const limits = Object.fromEntries(LIMITS.map(([name, limit, kind]) => [limit, fromFile(kind, get(`limits.${name}`))])) as Partial<OrchestratorLimits>;
-      // Only the escalation interval was set (the old way, by environment variable): the interval for repeating to the person follows it.
+      // Only the escalation interval was set (the old way, by environment variable): the interval for repeating to the user follows it.
       if ((limits.questionEscalateAfterMs as number) > 0 && values.get("limits.questionEscalateAfterSeconds")?.source !== "default" && values.get("limits.humanRepeatSeconds")?.source === "default") {
         limits.humanRepeatMs = Math.max(limits.questionEscalateAfterMs as number, 60_000);
       }

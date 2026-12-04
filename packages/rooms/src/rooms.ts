@@ -177,7 +177,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
  * Writes tropero's entry into the `mcp.json` of the Pi room and keeps everything else in the file.
  * By default Pi does not declare MCP tools to the model (`codemode`); an entry with `exposure: "direct"` in the file wins over
  * the one the host registers for the session, and the session's token is read from the environment (measured on Pi 1.7.0 and Paseo 0.18.2).
- * Returns `false` when the existing file cannot be read: what the person edited is not overwritten.
+ * Returns `false` when the existing file cannot be read: what the user edited is not overwritten.
  */
 function declareMcp(dir: string, mcp: { name: string; url: string }, notes: string[]): boolean {
   const file = path.join(dir, "mcp.json");

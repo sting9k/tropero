@@ -160,7 +160,6 @@ export class Supervision {
     return target;
   }
 
-
   private read(mail: MailRow): boolean {
     return mail.messageId !== null && this.ledger.getMessage(mail.messageId)?.state === "confirmed";
   }
@@ -386,7 +385,6 @@ export class Supervision {
     }
     return told;
   }
-
 
   private line(caller: SessionRow, seat: SessionRow, needsUser: ReadonlyMap<string, number>): string {
     const handle = seat.handle ?? seat.id;

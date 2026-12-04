@@ -11,7 +11,7 @@ import { Button, Card, Notice } from "./parts.tsx";
 type Theme = PluginScreenProps["theme"];
 const INBOX = ["tropero", "inbox"];
 
-/** The item the person is deciding on, by key: its content is always read from the newest queue, and the dialog closes when the item leaves the queue. */
+/** The item the user is deciding on, by key: its content is always read from the newest queue, and the dialog closes when the item leaves the queue. */
 type Draft = { key: string; approve: boolean } | null;
 
 /** The outcome of an action, in tropero's own sentence; then the queue is read again. */

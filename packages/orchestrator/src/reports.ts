@@ -67,7 +67,6 @@ export class WorkReports {
     return { idleClocks: this.quiet.size };
   }
 
-
   /** Each event is reported once. */
   async watch(): Promise<void> {
     const now = this.clock.now();
@@ -117,7 +116,6 @@ export class WorkReports {
       return true;
     }
   }
-
 
   /**
    * Each assignment in a batch gets one "since last report" block, on its last report: three reports about one Lead do not tell the
@@ -232,7 +230,6 @@ export class WorkReports {
       return `- tropero could not read branch ${worktree.branch} just now (${quotePath(truncateMiddle(messageOf(error), 200))}).`;
     }
   }
-
 
   line(assignment: AssignmentRow): string {
     const worktree = this.store.getWorktree(assignment.worktreeId) as WorktreeRow;

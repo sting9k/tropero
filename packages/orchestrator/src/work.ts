@@ -242,7 +242,6 @@ export class Work {
     }
   }
 
-
   /**
    * Records an assignment and returns at once; the worktree is created and the Lead opened in the background. Refused when the user
    * has said nothing to the Manager: the user's words are the only thing an assignment may serve. `typed`: the user assigned it from
@@ -520,7 +519,6 @@ export class Work {
     await this.settle(worktree, null);
   }
 
-
   submit(lead: SessionRow, claims: Claims): Promise<Submitted> {
     const assignment = this.assignmentOf(lead);
     if (!assignment || assignment.state !== "open") {
@@ -536,7 +534,6 @@ export class Work {
     const landing = await this.submissions.integrate(input.byUser ? "the user" : (caller.handle ?? caller.id), assignment, input);
     return { handle: assignment.handle, title: assignment.title, branch: (this.store.getWorktree(assignment.worktreeId) as WorktreeRow).branch, landing };
   }
-
 
   private requireWork(caller: SessionRow, name: string, operation: string): AssignmentRow {
     const assignment = this.store.assignmentNamed(name);
@@ -645,7 +642,6 @@ export class Work {
     const worktree = this.store.getWorktree(assignment.worktreeId) as WorktreeRow;
     return { handle: assignment.handle, title: assignment.title, branch: worktree.branch, target: worktree.target === null ? null : shortRef(worktree.target), path: worktree.path, outcome: await this.settle(worktree, askedBy) };
   }
-
 
   /**
    * If something would be lost, it becomes an item for the user to approve. Safe to run any number of times: a worktree already out
@@ -808,7 +804,6 @@ export class Work {
       .join("\n");
   }
 
-
   private worktreeOf(approval: ApprovalRow): WorktreeRow | null {
     const id = Number(approval.subject.split(":")[1]);
     return approval.kind === REMOVE_WORKTREE && Number.isInteger(id) ? this.store.getWorktree(id) : null;
@@ -914,7 +909,6 @@ export class Work {
     }
   }
 
-
   view(assignment: AssignmentRow, worktree = this.store.getWorktree(assignment.worktreeId) as WorktreeRow): AssignmentView {
     return {
       from: this.ledger.getSession(assignment.delegatedBy)?.handle ?? "the Manager",
@@ -972,7 +966,6 @@ export class Work {
     }
     return [...projects.values()].map(({ view, queued }) => ({ ...view, queue: queued.sort((a, b) => a.id - b.id).map((entry) => entry.lead) }));
   }
-
 
   staffLine(seat: SessionRow): string | null {
     const assignment = this.assignmentOf(seat);

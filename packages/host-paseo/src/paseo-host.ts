@@ -128,6 +128,7 @@ function claudeToolOptions(capabilities: AgentCapability[] | undefined, unattend
  */
 const CLAUDE_UNATTENDED_ENV = { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" };
 
+/** `null`: the provider never asks for permission, so no mode is needed (Pi). */
 const UNATTENDED_MODE: Record<string, string | null> = { claude: "bypassPermissions", pi: null };
 
 /** Negative when `a` is older than `b`. A prerelease suffix is ignored: `0.18.2-beta.1` counts as `0.18.2`. */
@@ -170,7 +171,7 @@ function toUsage(raw: unknown): TurnUsage | null {
 }
 
 /**
- * The HostAdapter for Paseo. It uses the public SDK plus two HTTP doors of the daemon:
+ * The HostAdapter for Paseo. It uses the public SDK plus two HTTP endpoints of the daemon:
  * `/api/status` (to read the version) and `/mcp/agents` (to cancel a turn and keep the agent).
  */
 export class PaseoHost implements HostAdapter {
@@ -241,6 +242,7 @@ export class PaseoHost implements HostAdapter {
       void (listed.subscription as { release?: () => unknown } | undefined)?.release?.();
     };
 
+    // The public SDK has no connection event, so the connection is polled.
     this.pollTimer = setInterval(() => this.pollConnection(), this.options.connectionPollMs ?? 200);
     this.pollTimer.unref();
     this.emit({ type: "connection", state: "connected" });
@@ -623,7 +625,6 @@ export class PaseoHost implements HostAdapter {
     const next = page.window?.nextSeq ?? 0;
     return next === 0 ? null : `${page.epoch ?? ""}:${next}`;
   }
-
 
   private async probeVersion(): Promise<void> {
     try {

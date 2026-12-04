@@ -310,7 +310,7 @@ export function defineHostContract(name: string, setup: () => Promise<ContractHa
       }
     });
 
-    // The person's halt (D102) relies on this: once a turn is cancelled nothing runs by itself, not even a message queued on the host.
+    // The user's halt (D102) relies on this: once a turn is cancelled nothing runs by itself, not even a message queued on the host.
     it("a message queued behind a cancelled turn starts no turn by itself: it is read with the next message, before it", async () => {
       const { spec, busy } = h.busySession();
       const session = await create(spec);

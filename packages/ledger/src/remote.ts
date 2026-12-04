@@ -102,7 +102,6 @@ export class RemoteStore {
     this.sql = sql;
   }
 
-
   hosts(): RemoteHostRow[] {
     return this.sql.all("SELECT * FROM remote_hosts ORDER BY server").map(toHost);
   }
@@ -134,7 +133,6 @@ export class RemoteStore {
       return this.host(seen.server) as RemoteHostRow;
     });
   }
-
 
   /**
    * The newest directory replaces the old one. A seat that left it keeps its row while some mail or outgoing record points at it;
@@ -199,7 +197,6 @@ export class RemoteStore {
     return this.seatOf(entry.ledger, entry.seat) as RemoteSeatRow;
   }
 
-
   /** `sender`: chains the record after that seat's previous mail to the same place, so the other side takes them in order. */
   queue(entry: { kind: RemoteKind; toSeat: number; mailId: number; sender: SessionId | null }): RemoteOutRow {
     return this.sql.transaction(() => {
@@ -255,7 +252,6 @@ export class RemoteStore {
   noticed(id: number): void {
     this.sql.run("UPDATE remote_outbox SET noticed_at = ? WHERE id = ? AND noticed_at IS NULL", this.sql.now(), id);
   }
-
 
   received(origin: string, originId: number): RemoteInRow | null {
     const row = this.sql.get("SELECT * FROM remote_inbox WHERE origin = ? AND origin_id = ?", origin, originId);

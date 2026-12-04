@@ -3,7 +3,7 @@ import type { Reply } from "./tropero.ts";
 
 /** The name of tropero's MCP server in a session; the same name tropero uses for sessions it opens itself. */
 const SERVER = "tropero";
-/** The person's session open waits for this hook: if tropero does not answer within this time, the session opens as if there were no plugin. */
+/** The user's session open waits for this hook: if tropero does not answer within this time, the session opens as if there were no plugin. */
 export const ATTACH_TIMEOUT_MS = 2_500;
 
 export interface Opening {

@@ -294,7 +294,6 @@ export async function quiesce(w: World): Promise<void> {
   assert.deepEqual(w.ledger.check(), []);
 }
 
-
 export const ASKED = "Make the login retry three times. Do not change the public API.";
 export const WORK = { title: "Retry the login", goal: "The retry lives in src/auth.", acceptance: ["The login retries three times."] };
 /** The Lead of `world()` is lead-1, so the first Lead given work is lead-2. */

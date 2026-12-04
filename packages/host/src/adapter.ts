@@ -23,6 +23,11 @@ export type McpServerSpec =
   | { type: "http"; url: string; headers?: Record<string, string> }
   | { type: "stdio"; command: string; args?: string[]; env?: Record<string, string> };
 
+/**
+ * A host that cannot honour `unattended`, `capabilities`, `preapprovedTools` or `providerSettings` refuses to create the session.
+ * A child runs in its own `cwd` even when its parent runs elsewhere (D78). `workspaceId` (D99) never comes with `parentId`; a
+ * workspace that is gone or archived is refused with `target_not_found`.
+ */
 export interface SessionSpec {
   provider: string;
   cwd: string;
@@ -106,6 +111,7 @@ export type TurnOutcome =
   | { kind: "canceled" };
 
 export interface TurnUsage {
+  /** Without cache reads, which are `cachedInputTokens`. */
   inputTokens?: number;
   cachedInputTokens?: number;
   outputTokens?: number;
@@ -128,12 +134,13 @@ export type HostEvent =
 export interface TranscriptEntry {
   role: "user" | "assistant" | "tool";
   text: string;
-  /** Kept in the host's memory only: after a host restart every old entry has `null`. See `wasProcessed`. */
+  /** Kept in the host's memory only: after a host restart every old entry has `null`, and so has a message that never reached the agent. See `wasProcessed`. */
   turnId: string | null;
   viaAgent?: boolean;
 }
 
 export interface TurnWait {
+  /** `timeout`: the wait ran out; the turn may still be running. */
   status: "idle" | "error" | "permission" | "timeout";
   lastMessage: string | null;
 }
@@ -145,7 +152,7 @@ export interface ProviderCapabilities {
   restrictCapabilities: boolean;
   replaceSystemPrompt: boolean;
   unattended: boolean;
-  /** `turn`: each `turn_ended` carries that turn's tokens (Claude). `session`: only `HostSession.usage`, a running total that arrives after the turn (Pi). */
+  /** `turn`: each `turn_ended` carries that turn's tokens (Claude). `session`: only `HostSession.usage`, a running total that arrives after the turn (Pi). `none`: not measured. */
   usage: "turn" | "session" | "none";
 }
 

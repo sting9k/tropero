@@ -18,6 +18,7 @@ export type Condition = keyof typeof CONDITIONS;
 
 export type Cell = "always" | readonly Condition[];
 
+/** Documentation only: each tool checks its own target and refuses any other; this table enforces nothing. */
 export type Scope = "own_agents" | "own_results" | "direct_staff" | "own_project" | "peers";
 
 export interface ToolRow {

@@ -34,6 +34,7 @@ export type TurnState = "idle" | "running";
  * - `turn_lost`: the turn vanished with no event (Claude when the daemon restarts).
  * - `turn_failed`: the host reported a failed turn (Pi when the daemon restarts).
  * - `turn_ended_unobserved`: the turn ended while tropero was not listening; read the result from the transcript.
+ * - `session_missing`: the session is gone from the host.
  */
 export type AttentionReason = "turn_lost" | "turn_failed" | "turn_ended_unobserved" | "session_missing";
 export type RenewReason = "large" | "failing" | "gone" | "undeliverable";
@@ -633,7 +634,6 @@ export class Ledger {
     }
   }
 
-
   insertSession(input: NewSession): SessionRow {
     const id = input.id ?? newSessionId();
     this.run(
@@ -809,7 +809,6 @@ export class Ledger {
     });
   }
 
-
   /** Exactly one owner per child; a second one throws. An agent joins its owner's tree; any other role stays the root of its own tree. */
   addOwnership(ownerId: SessionId, childId: SessionId): void {
     this.transaction(() => {
@@ -839,7 +838,6 @@ export class Ledger {
   closeOwnership(childId: SessionId): void {
     this.run("UPDATE ownership_edges SET closed_at = COALESCE(closed_at, ?) WHERE child_id = ?", this.clock.now(), childId);
   }
-
 
   enqueueMessage(input: NewMessage): OutboxRow {
     const id = newMessageId();
@@ -945,7 +943,6 @@ export class Ledger {
     return rows.map(toOutbox);
   }
 
-
   insertRequest(input: NewRequest): RequestRow {
     const id = input.id ?? newRequestId();
     const now = this.clock.now();
@@ -1004,7 +1001,6 @@ export class Ledger {
       );
     });
   }
-
 
   getTree(id: SessionId): TreeRow {
     return toTree(id, this.get(`SELECT ${TREE_COLUMNS} FROM trees WHERE id = ?`, id));
@@ -1164,7 +1160,6 @@ export class Ledger {
     return row ? toResult(row) : null;
   }
 
-
   /** A body equal to the session's latest record reuses that record: several delegations in one turn of a Lead share one intent. */
   recordIntent(sessionId: SessionId, body: string): IntentRow {
     const hash = createHash("sha256").update(body).digest("hex");
@@ -1250,7 +1245,6 @@ export class Ledger {
       handedUpBy: ids("SELECT h.request_id FROM handoffs h JOIN requests q ON q.id = h.request_id WHERE h.result_id = ? ORDER BY q.created_at, q.rowid"),
     };
   }
-
 
   setAttachments(requestId: RequestId, items: Attachment[]): void {
     this.transaction(() => {
@@ -1376,7 +1370,6 @@ export class Ledger {
     this.run("UPDATE requests SET nudges = nudges + 1 WHERE id = ?", id);
     return (this.get("SELECT nudges FROM requests WHERE id = ?", id)?.nudges as number | undefined) ?? 0;
   }
-
 
   /** `open`: waits for the recipient and follows the reminder and escalation ladder. By default only a question is `open`. */
   insertNotice(input: {
@@ -1517,7 +1510,6 @@ export class Ledger {
     });
   }
 
-
   /** `sentAt`: the sending machine's clock, for mail from another machine; not comparable with this machine's clock. */
   insertMail(
     input: { relation: MailRelation; body: string } & ({ senderId: SessionId; senderGeneration: number } | { remoteSender: number; sentAt: number }) & ({ recipientId: SessionId } | { remoteRecipient: number }),
@@ -1596,7 +1588,6 @@ export class Ledger {
     return this.all(`SELECT ${RESULT_COLUMNS} FROM results WHERE session_id = ? ORDER BY result_index`, sessionId).map(toResult);
   }
 
-
   /** Only the hash is stored; the value is returned here once. */
   issueToken(sessionId: SessionId): string {
     const token = `trp_${randomBytes(32).toString("base64url")}`;
@@ -1644,14 +1635,12 @@ export class Ledger {
     this.run("UPDATE tokens SET revoked_at = ? WHERE hash = ? AND revoked_at IS NULL", this.clock.now(), hash);
   }
 
-
   nextSequence(name: string): number {
     return this.transaction(() => {
       this.run("INSERT INTO sequences (name, value) VALUES (?, 1) ON CONFLICT(name) DO UPDATE SET value = value + 1", name);
       return (this.get("SELECT value FROM sequences WHERE name = ?", name) as Row).value as number;
     });
   }
-
 
   /** Written before the host is touched. */
   beginOperation(kind: string, payload: unknown): OperationRow {
@@ -1681,7 +1670,6 @@ export class Ledger {
     return this.all("SELECT * FROM operations WHERE state = 'started' ORDER BY created_at, rowid").map(toOperation);
   }
 
-
   acquireLease(key: string, holder: string, ttlMs: number): boolean {
     return this.transaction(() => {
       const now = this.clock.now();
@@ -1709,7 +1697,6 @@ export class Ledger {
     return row ? (row.holder as string) : null;
   }
 
-
   /** Created once: what tells this ledger apart from another one that used the same host (D112). For example `9f2c41d07a3be518`. */
   identity(): string {
     return this.transaction(() => {
@@ -1729,7 +1716,6 @@ export class Ledger {
   setConfig(key: string, value: string): void {
     this.run("INSERT INTO config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value);
   }
-
 
   /**
    * Results, questions and receipts are kept: they are the evidence. Delivered messages only lose their body.
@@ -1815,7 +1801,6 @@ export class Ledger {
     });
   }
 
-
   humanCall(item: string): { count: number; firstAt: number; lastAt: number } | null {
     const row = this.get("SELECT count, first_at, last_at FROM human_calls WHERE item = ?", item);
     return row ? { count: Number(row.count), firstAt: Number(row.first_at), lastAt: Number(row.last_at) } : null;
@@ -1830,7 +1815,6 @@ export class Ledger {
     const keep = new Set(waiting);
     for (const row of this.all("SELECT item FROM human_calls")) if (!keep.has(String(row.item))) this.run("DELETE FROM human_calls WHERE item = ?", String(row.item));
   }
-
 
   usageDay(day: string): UsageDay {
     const row = this.get("SELECT tokens, added, warned_at, closed_at FROM usage_days WHERE day = ?", day);
@@ -1858,7 +1842,6 @@ export class Ledger {
     return rows;
   }
 
-
   /** Call in the transaction that writes the seat's session. */
   noteOrigin(sessionId: SessionId, openedBy: SessionId, part: string): void {
     this.run("INSERT INTO seat_origins (session_id, opened_by, part) VALUES (?, ?, ?)", sessionId, openedBy, part);
@@ -1868,7 +1851,6 @@ export class Ledger {
     const row = this.get("SELECT opened_by, part FROM seat_origins WHERE session_id = ?", sessionId);
     return row ? { openedBy: asSessionId(row.opened_by as string), part: row.part as string } : null;
   }
-
 
   /** `null`: the host has none. A new workspace owes one rename. */
   noteWorkspace(sessionId: SessionId, workspaceId: string | null): void {
@@ -1902,7 +1884,6 @@ export class Ledger {
       `SELECT ${SESSION_COLUMNS} FROM sessions WHERE role != 'agent' AND closed_at IS NULL AND id NOT IN (SELECT session_id FROM seat_workspaces) ORDER BY created_at, rowid`,
     ).map(toSession);
   }
-
 
   insertAsk(input: { sessionId: SessionId; question: string; heard: number }): AskRow {
     const createdAt = this.clock.now();
@@ -1943,7 +1924,6 @@ export class Ledger {
       usedKb: Math.round(((count("SELECT page_count AS n FROM pragma_page_count") - count("SELECT freelist_count AS n FROM pragma_freelist_count")) * count("SELECT page_size AS n FROM pragma_page_size")) / 1024),
     };
   }
-
 
   check(): string[] {
     const problems: string[] = [];
@@ -1987,7 +1967,6 @@ export class Ledger {
     }
     return problems;
   }
-
 
   private migrate(): void {
     const current = this.schemaVersion();

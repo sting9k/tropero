@@ -274,7 +274,6 @@ export class Remote {
     return this.running;
   }
 
-
   /** Not the OS host name: it travels with mail into agents' prompts on other machines. */
   private selfLabel(server: string): string {
     return cleanLabel(this.deps.options.name ?? "", server);
@@ -316,7 +315,6 @@ export class Remote {
       .filter((machine) => machine.waiting > 0 || (machine.heardMs !== null && machine.heardMs <= FORGET_MS));
     return { enabled: true, name: this.name, machines };
   }
-
 
   private async pass(): Promise<void> {
     this.passes++;

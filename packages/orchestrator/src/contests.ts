@@ -74,7 +74,6 @@ export class Contests {
     while (this.busy) await Promise.all([...this.judging.values()].map((group) => group.run));
   }
 
-
   /**
    * Refused when the user has not turned it on, when the folder is not in a Git repo, and when the project has no required gate:
    * without a gate nothing but the agents' own accounts would compare the candidates.
@@ -123,7 +122,6 @@ export class Contests {
     const contest = entry ? this.store.getContest(entry.contestId) : null;
     return contest?.state === "open" ? contest : null;
   }
-
 
   advance(now: number): void {
     for (const contest of this.store.openContests()) {
@@ -223,7 +221,6 @@ export class Contests {
     if (this.store.judgeContest(contest.id, judged)) this.deps.touch(contest.ownerId);
   }
 
-
   /** Results of a group without a verdict are in neither part: they are held. */
   sort(results: ResultRow[]): { plain: ResultRow[]; judged: Array<{ contest: ContestRow; results: ResultRow[] }> } {
     const plain: ResultRow[] = [];
@@ -297,7 +294,6 @@ export class Contests {
     view.listed.sort((a, b) => a.label.localeCompare(b.label));
     return view;
   }
-
 
   /**
    * A candidate's worktree nobody needs any more, even though its branch is not in the owner's: it is not in the table, or the owner

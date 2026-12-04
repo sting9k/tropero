@@ -17,7 +17,8 @@ export const isInFlight = (id: OperationId): boolean => inFlight.has(id);
 /**
  * Sessions being created on a host, and failed turns of host sessions the ledger does not know yet. A host can report a failed
  * first turn (no quota, no login) before the create call has even returned: the event arrives before the session row and is not
- * replayed. When the row is written it takes the flag of that failed turn. With no session being created the table is empty.
+ * replayed. When the row is written it takes the flag of that failed turn, so `landed` must run inside the transaction that
+ * writes the row. With no session being created the table is empty.
  */
 interface Arrivals {
   pending: number;
@@ -174,6 +175,8 @@ export interface RenewSessionIntent {
 /**
  * Moves an open session to a new host session (D50): write the intent → create the new host session → one transaction moves the session → stop the old host session.
  * An error before the move changes nothing. Moved but the old one not yet stopped: the intent stays open, and the reconciler stops it later.
+ * `refusal` and `onMove` run inside the move transaction. A refusal there leaves the session where it was, stops the new host
+ * session, and is thrown.
  */
 export async function renewTrackedSession(
   deps: { host: HostAdapter; ledger: Ledger },

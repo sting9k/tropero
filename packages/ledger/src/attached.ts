@@ -2,7 +2,7 @@ import { asSessionId, type HostSessionId, type SessionId } from "@tropero/core";
 import type { Sql } from "./work.ts";
 
 /**
- * A host session the person opened that tropero gave tools to (D121). `sessionId` is the id reserved for it: the session's token points there,
+ * A host session the user opened that tropero gave tools to (D121). `sessionId` is the id reserved for it: the session's token points there,
  * and the `sessions` row exists only from the first tool call (D122). `generation` grows each time the reserved id is replaced because the old
  * seat closed or moved to another host session: a token of one generation never opens the seat of another.
  */

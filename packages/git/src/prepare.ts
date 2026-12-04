@@ -35,7 +35,7 @@ export interface RemoteFacts {
 
 /**
  * Runs `ask` in an empty temporary repository next to `target`, where Git reads configuration exactly as `git clone` will there:
- * the person's `includeIf "gitdir:…"` rules apply, the configuration of the repository tropero runs in (or of one around the target) does not.
+ * the user's `includeIf "gitdir:…"` rules apply, the configuration of the repository tropero runs in (or of one around the target) does not.
  */
 async function asIfClonedTo<T>(target: string, ask: (cwd: string) => Promise<T>): Promise<T> {
   const scratch = await beside(target);
@@ -49,7 +49,7 @@ async function asIfClonedTo<T>(target: string, ask: (cwd: string) => Promise<T>)
 
 const calledFrom = (cwd: string, url: string) => git(cwd, ["ls-remote", "--get-url", "--", url]);
 
-/** After the person's `insteadOf` rules. No network. */
+/** After the user's `insteadOf` rules. No network. */
 export function effectiveUrl(url: string, target: string): Promise<string> {
   return asIfClonedTo(target, (cwd) => calledFrom(cwd, url));
 }
@@ -81,7 +81,7 @@ export interface BuiltClone extends Built {
   loaded: Loaded[];
 }
 
-/** On the same disk as the target, so moving it there is one rename. Its mode is that of a new directory of the person's. */
+/** On the same disk as the target, so moving it there is one rename. Its mode is that of a new directory of the user's. */
 async function beside(target: string): Promise<string> {
   const temp = await mkdtemp(path.join(path.dirname(target), `.${path.basename(target)}.tropero-`));
   await chmod(temp, 0o777 & ~process.umask());
@@ -106,7 +106,7 @@ async function building<T extends Built>(target: string, options: BuildOptions, 
 }
 
 /**
- * A new repository with one empty commit on `main` (D101): without a commit no branch can grow from it. The commit carries the person's
+ * A new repository with one empty commit on `main` (D101): without a commit no branch can grow from it. The commit carries the user's
  * Git identity, or a neutral one for this commit only when the machine has none. It is not signed: nobody is there to type a key's passphrase.
  */
 export async function buildNewRepository(target: string, options: BuildOptions = {}): Promise<Built & { identity: "user" | "neutral" }> {
@@ -177,7 +177,7 @@ export async function placeRepository(temp: string, target: string): Promise<Pla
   }
 }
 
-/** The target is a repository that has this commit: a previous run already placed it. Not compared with HEAD: the person may have committed since. */
+/** The target is a repository that has this commit: a previous run already placed it. Not compared with HEAD: the user may have committed since. */
 export async function isPlaced(target: string, head: string): Promise<boolean> {
   const there = await stat(path.join(target, ".git")).catch(() => null);
   return there !== null && (await resolveCommit(target, head).catch(() => null)) === head;

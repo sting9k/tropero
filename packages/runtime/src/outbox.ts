@@ -29,8 +29,8 @@ type RecipientView = { session: HostSession | null; transcript: TranscriptEntry[
  * 1. A receipt is a user entry that holds the message's marker **and has entered a turn**: it has a `turnId`, or agent output
  *    follows it (after a host restart every old `turnId` is gone). An entry with `turnId: null` at the end of the transcript is not yet a receipt.
  * 2. Each send uses a new id on the host side: `msg_1.1`, `msg_1.2`… After a restart the host ignores an old id.
- * 3. A message is sent again only when the reader runs no turn and the grace time is over.
- *    The grace doubles after each send, up to 10 minutes, so a broken reader is not flooded.
+ * 3. A message is sent again only when the recipient runs no turn and the grace time is over.
+ *    The grace doubles after each send, up to 10 minutes, so a broken recipient is not flooded.
  * 4. Sends are capped (D62): after `maxDeliveries` sends without a receipt tropero stops sending.
  *    A send that never left the process (no connection), a wait after a turn, and a held message do not count.
  *    For an agent the message fails. For a seat it stays (D67): a seat that reads late is still recognised by that message's marker,
@@ -63,7 +63,7 @@ export class Outbox {
 
   /**
    * Sets the hold rule: while `why` returns a reason (for example `"recipient is moving to a new host session"`), that message of that
-   * reader stays untouched: not sent, not confirmed, not failed, until `why` returns `null`. The rule lives here because the outbox
+   * recipient stays untouched: not sent, not confirmed, not failed, until `why` returns `null`. The rule lives here because the outbox
    * resends before the orchestrator has looked at the session (D55).
    */
   holdWhile(why: (recipient: SessionRow, message: OutboxRow) => string | null): void {
@@ -138,7 +138,7 @@ export class Outbox {
         continue;
       }
 
-      // Sends that count towards the cap and the grace: those since the reader came back to life or moved to a new host session.
+      // Sends that count towards the cap and the grace: those since the recipient came back to life or moved to a new host session.
       const tries = message.attempts - message.attemptsBase;
       if (message.attempts > 0) {
         if (message.behavior !== "queue") {
@@ -163,7 +163,7 @@ export class Outbox {
           continue;
         }
         if (sent) {
-          // About to send again. The reader may have run a very long turn while tropero was down, pushing the marker out of the usual window:
+          // About to send again. The recipient may have run a very long turn while tropero was down, pushing the marker out of the usual window:
           // read deeper once, so a message already handled is not delivered twice.
           if (view.transcript.length >= this.transcriptLimit) {
             try {
@@ -201,7 +201,7 @@ export class Outbox {
   }
 
   /**
-   * The reader is gone from the host. For an agent the message fails: its task is about to be ended. For a root session it waits:
+   * The recipient is gone from the host. For an agent the message fails: its task is about to be ended. For a root session it waits:
    * the user gives it a new session (D51), or the host finds the session again, and the message arrives then.
    */
   private gone(message: OutboxRow, session: SessionRow, report: FlushReport): void {

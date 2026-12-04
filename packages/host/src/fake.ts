@@ -396,7 +396,6 @@ export class FakeHost implements HostAdapter {
     return transcript.slice(Math.max(start, 0)).map((entry) => ({ ...entry }));
   }
 
-
   /** Simulates a host restart, following the behaviour measured on Paseo 0.18.2. */
   async simulateRestart(downMs = 30): Promise<void> {
     // The shutdown events arrive before the connection drops.
@@ -496,7 +495,6 @@ export class FakeHost implements HostAdapter {
     if (state?.turn) clearTimeout(state.turn.timer);
     this.sessions.delete(id);
   }
-
 
   private requireConnected(operation: string): void {
     if (!this.connected) {

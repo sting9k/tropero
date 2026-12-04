@@ -19,7 +19,7 @@ export async function addWorktree(repo: string, spec: NewWorktree): Promise<void
 }
 
 /**
- * Where the person's commands run on a candidate commit (D74); created when missing. Tracked files go back to that commit and untracked
+ * Where the user's commands run on a candidate commit (D74); created when missing. Tracked files go back to that commit and untracked
  * ones are removed; ignored files (for example `node_modules/`) stay between runs so the next run need not rebuild. No branch points here: nothing can be lost.
  */
 export async function checkoutDetached(repo: string, spec: { path: string; commit: string; reason: string }): Promise<void> {
@@ -106,7 +106,7 @@ export function nothingLost(findings: RemovalFindings): boolean {
   return blockers(findings).length === 0 && !findings.unmerged;
 }
 
-/** What a keep ref cannot save: only the person can decide to drop it. */
+/** What a keep ref cannot save: only the user can decide to drop it. */
 export function blockers(findings: RemovalFindings): string[] {
   return [
     ...findings.modified.map((file) => `changed, not committed: ${file}`),
@@ -136,7 +136,7 @@ export async function removeWorktree(repo: string, removal: Removal): Promise<st
   const kept = removal.keepRef !== null && removal.head !== null ? await keep(repo, removal.keepRef, removal.head) : null;
   if (await worktreeAt(repo, removal.path)) {
     await runGit(repo, ["worktree", "unlock", removal.path], { allow: [128] });
-    // When the directory was removed outside tropero this only clears that worktree's registration; the person's other worktrees are untouched.
+    // When the directory was removed outside tropero this only clears that worktree's registration; the user's other worktrees are untouched.
     await git(repo, ["worktree", "remove", ...(removal.force ? ["--force"] : []), removal.path], { timeoutMs: 300_000 });
   }
   if (existsSync(removal.path) || (await worktreeAt(repo, removal.path))) {

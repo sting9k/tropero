@@ -208,7 +208,7 @@ const CONSTRAINTS_MAX = 8;
 const WRITES_MAX = 20;
 
 type Identity = { role: SessionRole; cwd: string; project: string | null; definition: string | null; depth: number; managed: boolean };
-/** Messages to the agent name exactly who spoke. */
+/** `human`: the user, typing at the command line on the owner's behalf. Messages to the agent name exactly who spoke. */
 type Actor = "owner" | "human";
 /** A session being created: not in the ledger yet, but already holding its place in the tree and its lane. */
 type Starting = Identity & { ownerId: SessionId | null; rootId: SessionId; handle: string; writes: string[] | null; apart?: boolean };
@@ -229,10 +229,6 @@ const configHash = (spec: { systemPrompt?: string; thinking?: string | null; cap
     .digest("hex")
     .slice(0, 12);
 
-
-
-
-
 /**
  * Delegation rules and the path of results. An agent's life: `delegate` → working → turn ends → result recorded (settling) →
  * delivered to the owner exactly once → session stopped. Meanwhile the agent may ask its owner (`blocked`, waiting for `reply`),
@@ -240,8 +236,8 @@ const configHash = (spec: { systemPrompt?: string; thinking?: string | null; cap
  * task** (brief, answer, guidance, retask, nudge) has ended, no message is on its way to the agent, and the agent has no open
  * question. The result then is: the report sent with `report_result`, if the agent has tropero's tools (a turn ending without a
  * report gets a nudge, up to `maxReportNudges` times, then the task is recorded as failed: "done" is never inferred from a turn
- * ending); or the last message of that turn, if the agent has no tools. Every step reads the ledger and the host again, never in-
- * memory state: wherever the process dies, the next `pump` continues from exactly there.
+ * ending); or the last message of that turn, if the agent has no tools. Every step reads the ledger and the host again, never state held
+ * in memory: wherever the process dies, the next `pump` continues from exactly there.
  */
 export class Orchestrator implements ToolSurface {
   private readonly host: HostAdapter;
@@ -289,7 +285,6 @@ export class Orchestrator implements ToolSurface {
   private readonly watch = new Map<SessionId, { mark: string | null; since: number; contextTokens: number | null }>();
   private readonly repeats = new Map<SessionId, { signature: string; count: number }>();
   private readonly compacted = new Set<SessionId>();
-  /** More exact than inferring it from the session's state. */
   private readonly hints = new Map<SessionId, TurnHint>();
   private readonly dirty = new Set<SessionId>();
   private readonly lastStatus = new Map<SessionId, string>();
@@ -537,7 +532,6 @@ export class Orchestrator implements ToolSurface {
     });
   }
 
-
   start(): void {
     if (this.detach) return;
     this.backfillProjects();
@@ -599,7 +593,6 @@ export class Orchestrator implements ToolSurface {
       if (seen === this.chain && !this.timer) return;
     }
   }
-
 
   /**
    * A seat is a durable root session with its own name (`lead-2`, `manager-1`, `chief-1`) and tropero's tools. The mode (D31) is the
@@ -1003,7 +996,6 @@ export class Orchestrator implements ToolSurface {
     for (const seat of this.ledger.openSeats()) if (seat.project === null) this.ledger.setProject(seat.id, projectOf(seat.cwd));
   }
 
-
   /**
    * The tropero session stays: name, open agents, results, counters; the new host session opens with a handover built from the
    * ledger. `note: false`: do not ask the old session for a handover note. `mode`: empty keeps the old mode.
@@ -1238,7 +1230,6 @@ export class Orchestrator implements ToolSurface {
     }
   }
 
-
   /**
    * Returns as soon as the agent is accepted; the result arrives later as a message. A brief is free text (`task`) plus the part
    * tropero keeps verbatim and checks again at report time: acceptance criteria, constraints, write lane.
@@ -1396,7 +1387,6 @@ export class Orchestrator implements ToolSurface {
     };
   }
 
-
   listAgents(callerId: SessionId): AgentView[] {
     return this.views.listAgents(callerId);
   }
@@ -1454,7 +1444,6 @@ export class Orchestrator implements ToolSurface {
     return total;
   }
 
-
   budgetOfTree(handle: string): { root: string; budget: TreeBudget } {
     return this.budgets.ofTree(handle);
   }
@@ -1462,7 +1451,6 @@ export class Orchestrator implements ToolSurface {
   addBudget(input: { session: string; tokens: number }): { root: string; budget: TreeBudget } {
     return this.budgets.add(input);
   }
-
 
   /**
    * Returns at once without waiting for the answer: a tool call that blocks long would hit each agent's MCP timeout. The agent ends
@@ -1671,7 +1659,6 @@ export class Orchestrator implements ToolSurface {
     this.touch(callerId);
     return { owner: owner.handle ?? "your owner" };
   }
-
 
   async reply(callerId: SessionId, input: { agent: string; answer: string; writes?: string[] | null; by?: Actor }): Promise<{ handle: string; writes: string[] | null }> {
     const operation = "orchestrator.reply";
@@ -2360,11 +2347,9 @@ export class Orchestrator implements ToolSurface {
     return frameTranscript({ handle, seat: false, entries, limit, entryMaxChars: this.limits.entryMaxChars, maxChars: this.limits.transcriptMaxChars });
   }
 
-
   attachSession(input: AttachInput): AttachReply {
     return this.attachments.attach(input);
   }
-
 
   toolsFor(caller: SessionId): ToolDefinition[] {
     const who = this.identify(caller);
@@ -2568,7 +2553,6 @@ export class Orchestrator implements ToolSurface {
     const note = `Note from tropero: this is call ${count} in a row of ${label(name)} with the same input, and the answer has not changed. Calling it again will not change it. If you are waiting for something, end your turn: results and answers arrive on their own. Otherwise change your approach.`;
     return { ...result, text: `${result.text}\n\n${note}` };
   }
-
 
   /**
    * One pump: record results of ended turns, confirm and resend messages, deliver waiting messages to owners, clean up finished
@@ -3061,7 +3045,6 @@ export class Orchestrator implements ToolSurface {
     await this.outbox.deliverPending(message.id);
   }
 
-
   /**
    * Adds tokens for a provider that only reports session totals (Pi): the difference between the host's new total and the recorded
    * mark. A total below the mark means the host reopened the session and counted from zero.
@@ -3384,7 +3367,6 @@ export class Orchestrator implements ToolSurface {
     }
   }
 
-
   private async launch(id: SessionId, spec: Parameters<typeof createTrackedSession>[1], meta: Parameters<typeof createTrackedSession>[2]): Promise<SessionRow> {
     // Hold the place before the first `await`. A delegated agent already holds its place (with its lane) in `delegate`; a root session
     // holds it here.
@@ -3585,7 +3567,7 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Read again from the ledger. The tool-call door asked once; ask again after every wait that precedes opening something, and
+   * The caller is still open and its tree not halted (D102), read again from the ledger. The tool-call check asked once; ask again after every wait that precedes opening something, and
    * inside the transaction that records a new seat: a stop only sees what is recorded.
    */
   private requireStanding(caller: SessionRow, operation: string): void {

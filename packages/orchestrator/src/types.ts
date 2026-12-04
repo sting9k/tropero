@@ -41,6 +41,7 @@ export function classifyFailure(error: string): "quota" | "auth" | "turn_failed"
 /** Claude sees the tools as `mcp__tropero__delegate_agent`. */
 export const MCP_SERVER_NAME = "tropero";
 
+/** Every limit, its unit and its default: docs/configuration.md. */
 export interface OrchestratorLimits {
   maxActiveAgents: number;
   maxOpenAssignments: number;
