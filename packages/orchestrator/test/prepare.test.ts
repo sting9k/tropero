@@ -602,14 +602,19 @@ describe("an approved fetch that takes long", () => {
       assert.deepEqual([d.decided.kind === "request" && d.decided.state, d.decided.kind === "request" && d.decided.outcome], ["running", null]);
       assert.match(await d.refused({ directory: d.target, clone: server.url("slow") }), /^The user approved exactly this \d+s ago \(item 1\), and tropero is doing it now\.\nWait for the message with the outcome\.$/);
       assert.equal(await failure(d.w.orchestrator.decide({ id: 1, approve: true })), "Item 1 was already approved, and tropero is still doing it.");
-      const [temp] = d.beside();
-      assert.match(temp ?? "", /^\.shop\.tropero-/);
+      // Thư mục tạm của lần lấy về là thứ tropero đã ghi vào sổ cái. Cạnh đích còn có lúc có một thư mục tạm khác, sống rất ngắn
+      // (nơi Git được hỏi địa chỉ thật): trên máy chậm, nhìn thư mục thay vì nhìn sổ cái là bắt nhầm nó.
+      const recorded = () => (d.w.ledger.work.getApproval(1)?.progress as { temp?: string } | null)?.temp;
+      await until(() => recorded() !== undefined, "the fetch to have begun");
+      const temp = path.basename(recorded() as string);
+      assert.match(temp, /^\.shop\.tropero-/);
+      assert.deepEqual(d.beside(), [temp]);
 
       d.w.crash();
       await until(() => d.beside().length === 0, "the fetch is stopped when tropero stops");
       // Một tiến trình bị giết ngang không dọn được gì: thư mục tạm còn lại.
-      mkdirSync(path.join(path.dirname(d.target), temp as string));
-      writeFileSync(path.join(path.dirname(d.target), temp as string, "half"), "x\n");
+      mkdirSync(path.join(path.dirname(d.target), temp));
+      writeFileSync(path.join(path.dirname(d.target), temp, "half"), "x\n");
       server.silent(false);
       await d.w.boot();
 

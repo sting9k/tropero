@@ -327,6 +327,12 @@ describe("a long run of a Chief setting up projects", () => {
     if (w.ledger.haltedSeats().length > 0) for (const handle of w.orchestrator.resumeSeats({ all: true }).resumed) resumedTimes.set(handle, (resumedTimes.get(handle) ?? 0) + 1);
     advance(24 * HOUR);
     track();
+    // Một lần đóng cửa được dựng, không chờ may rủi: mọi ghế đang chạy và cửa đang mở; người tiêu quá trần, và lời giao việc của
+    // lead-1 bị từ chối vì trần chứ không vì lý do nào khác. Sang ngày mới, lead-1 nghe đúng một lần rằng việc lại được nhận.
+    await spend(CAP + 1_000);
+    assert.equal(await attempt(w.lead, "delegate_agent", { agent_type: "implementer", title: "After the limit", task: busy("OK", TURN_MS), acceptance: [DONE] }), null);
+    advance(24 * HOUR);
+    track();
     await until(
       async () => {
         advance(2 * MINUTE);
@@ -342,7 +348,7 @@ describe("a long run of a Chief setting up projects", () => {
 
     assert.deepEqual(violations, []);
     assert.ok(
-      seen.kills >= 10 && seen.halts >= 6 && seen.resumes >= 5 && seen.refusedHalted >= 20 && seen.refusedCapped >= 2 && seen.closures >= 2 && seen.denied >= 2 && seen.lapsed >= 1 && seen.stopsApproved >= 1 && seen.agentsStopped >= 2 && seen.killedMidApproval >= 1 && seen.killedMidHalt >= 1,
+      seen.kills >= 10 && seen.halts >= 6 && seen.resumes >= 5 && seen.refusedHalted >= 20 && seen.refusedCapped >= 1 && seen.closures >= 2 && seen.denied >= 2 && seen.lapsed >= 1 && seen.stopsApproved >= 1 && seen.agentsStopped >= 2 && seen.killedMidApproval >= 1 && seen.killedMidHalt >= 1,
       `the run exercised what it claims (${JSON.stringify(seen)})`,
     );
 
