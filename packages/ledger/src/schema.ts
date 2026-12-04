@@ -107,7 +107,7 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE results ADD COLUMN message_id TEXT REFERENCES outbox(id);
   CREATE INDEX results_undelivered ON results(created_at) WHERE message_id IS NULL;
 
-  -- Không có khoá ngoại tới sessions: token được cấp trước khi phiên có bản ghi.
+  -- No foreign key to sessions: the token is issued before the session has a row.
   CREATE TABLE tokens (
     hash       TEXT PRIMARY KEY,
     session_id TEXT NOT NULL,
@@ -122,10 +122,10 @@ export const MIGRATIONS: readonly string[] = [
   ) STRICT;
   `,
   `
-  -- Kết quả đã báo thẳng cho chủ trong lời gọi tool (ví dụ stop_agent): không đi vào tin nào.
+  -- Reported straight to the owner in the tool call (e.g. stop_agent): it goes into no message.
   ALTER TABLE results ADD COLUMN inline INTEGER NOT NULL DEFAULT 0;
 
-  -- Tin từ agent gửi lên chủ: câu hỏi (chờ trả lời) và ghi chú (một chiều).
+  -- Agent to owner: questions (waiting for an answer) and notes (one way).
   CREATE TABLE notices (
     id         TEXT PRIMARY KEY,
     kind       TEXT NOT NULL CHECK (kind IN ('question', 'note')),
@@ -146,7 +146,7 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX outbox_by_ref ON outbox(ref_id) WHERE ref_id IS NOT NULL;
   `,
   `
-  -- Chỉ mục cho các truy vấn chạy ở mỗi vòng xử lý, để chi phí không tăng theo số phiên đã đóng.
+  -- Indexes for queries run on every pump round, so their cost does not grow with closed sessions.
   CREATE INDEX sessions_open ON sessions(created_at) WHERE closed_at IS NULL;
   CREATE INDEX results_by_session ON results(session_id, result_index);
   CREATE INDEX requests_by_target ON requests(target_id, created_at);
@@ -157,18 +157,16 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX operations_settled ON operations(settled_at) WHERE state <> 'started';
   CREATE INDEX tokens_revoked ON tokens(revoked_at) WHERE revoked_at IS NOT NULL;
 
-  -- Cách một nhiệm vụ kết thúc. 'message': tin cuối của lượt. 'tool': agent gọi report_result kèm ticket.
+  -- How a task ends. 'message': the turn's last message. 'tool': the agent calls report_result with the ticket.
   ALTER TABLE requests ADD COLUMN report_mode TEXT NOT NULL DEFAULT 'message' CHECK (report_mode IN ('message', 'tool'));
-  -- Ticket của lần giao hiện tại; đổi việc thì cấp ticket mới, báo cáo mang ticket cũ bị từ chối.
+  -- Ticket of the current delegation; a new task gets a new ticket, and a report carrying an old one is refused.
   ALTER TABLE requests ADD COLUMN ticket TEXT;
   ALTER TABLE requests ADD COLUMN report_status TEXT CHECK (report_status IN ('completed', 'failed'));
   ALTER TABLE requests ADD COLUMN report_body TEXT;
   ALTER TABLE requests ADD COLUMN report_at INTEGER;
-  -- Số lần agent đã bị nhắc vì kết thúc lượt mà không báo cáo.
   ALTER TABLE requests ADD COLUMN nudges INTEGER NOT NULL DEFAULT 0;
 
-  -- Dựng lại notices: thêm loại 'escalation' (báo cấp trên của chủ) và 'answered' (người dùng đã trả lời thay chủ),
-  -- cùng các cột theo dõi việc nhắc và leo thang của một câu hỏi.
+  -- 'escalation': told to the owner's supervisor. 'answered': the user answered for the owner.
   CREATE TABLE notices_v2 (
     id           TEXT PRIMARY KEY,
     kind         TEXT NOT NULL CHECK (kind IN ('question', 'note', 'escalation', 'answered')),
@@ -197,7 +195,7 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX notices_by_request ON notices(request_id);
   `,
   `
-  -- Thứ đính kèm một lần giao việc: file (đường dẫn tuyệt đối) hoặc kết quả của agent khác (id kết quả).
+  -- What a delegation attaches: a file (absolute path) or another agent's result (result id).
   CREATE TABLE attachments (
     request_id TEXT NOT NULL REFERENCES requests(id),
     position   INTEGER NOT NULL,
@@ -207,7 +205,7 @@ export const MIGRATIONS: readonly string[] = [
   ) STRICT;
   CREATE INDEX attachments_by_result ON attachments(target) WHERE kind = 'result';
 
-  -- Các kết quả một agent chọn gửi kèm báo cáo của nó.
+  -- Results an agent chose to attach to its report.
   CREATE TABLE handoffs (
     request_id TEXT NOT NULL REFERENCES requests(id),
     position   INTEGER NOT NULL,
@@ -216,9 +214,7 @@ export const MIGRATIONS: readonly string[] = [
   ) STRICT;
   CREATE INDEX handoffs_by_result ON handoffs(result_id);
 
-  -- Mỗi lần một phiên đã đóng được tiếp tục (resume_agent) thì thế hệ tăng một.
   ALTER TABLE sessions ADD COLUMN generation INTEGER NOT NULL DEFAULT 1;
-  -- Kích thước context của agent lúc xong, nếu host cho biết.
   ALTER TABLE results ADD COLUMN context_tokens INTEGER;
   `,
   // A long-lived Lead has very many closed children; finding the open ones must not scan them all.
@@ -228,7 +224,7 @@ export const MIGRATIONS: readonly string[] = [
   `,
   // Three tables are rebuilt because SQLite cannot change a CHECK constraint in place; `migrate` turns foreign keys off meanwhile.
   `
-  -- Lời của người gửi cho phiên gốc của một cây, chép nguyên văn. Không bao giờ sửa.
+  -- The user's words to a tree's root session, verbatim. Never edited.
   CREATE TABLE intents (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id TEXT NOT NULL REFERENCES sessions(id),
@@ -250,17 +246,17 @@ export const MIGRATIONS: readonly string[] = [
     settled_at  INTEGER,
     report_mode TEXT NOT NULL DEFAULT 'message' CHECK (report_mode IN ('message', 'tool')),
     ticket      TEXT,
-    -- JSON: báo cáo agent đã gửi, chờ lượt kết thúc. Ví dụ {"status":"partial","body":"…","criteria":[…],"gaps":"…"}.
+    -- JSON report the agent sent, held until its turn ends, e.g.
+    -- {"status":"partial","body":"…","criteria":[…],"gaps":"…"}.
     report      TEXT,
     report_at   INTEGER,
     nudges      INTEGER NOT NULL DEFAULT 0,
-    -- JSON: {"acceptance":[…],"constraints":[…],"writes":[…]|null}.
     brief       TEXT,
     intent_id   INTEGER REFERENCES intents(id),
-    -- Số lượt đã kết thúc và số token (vào cộng ra, không tính cache đọc) của nhiệm vụ này.
+    -- Ended turns, and tokens of this task (input plus output, not cache reads).
     turns       INTEGER NOT NULL DEFAULT 0,
     tokens      INTEGER NOT NULL DEFAULT 0,
-    -- Token đọc từ cache, ghi riêng: không tính vào trần nhưng là phần lớn chi phí thật.
+    -- Cache reads, kept apart: not counted against caps, but most of the real cost.
     cache_tokens INTEGER NOT NULL DEFAULT 0
   ) STRICT;
   INSERT INTO requests_v2 (id, kind, owner_id, target_id, title, body, state, created_at, settled_at, report_mode, ticket, report, report_at, nudges)
@@ -280,7 +276,7 @@ export const MIGRATIONS: readonly string[] = [
     request_id     TEXT NOT NULL UNIQUE REFERENCES requests(id),
     session_id     TEXT NOT NULL REFERENCES sessions(id),
     result_index   INTEGER NOT NULL UNIQUE,
-    -- 'completed', 'partial', 'not_done': agent tự báo. 'failed', 'canceled': hệ thống ghi.
+    -- 'completed', 'partial', 'not_done': the agent's own report. 'failed', 'canceled': written by the system.
     status         TEXT NOT NULL CHECK (status IN ('completed', 'partial', 'not_done', 'failed', 'canceled')),
     body           TEXT NOT NULL,
     detail         TEXT,
@@ -288,12 +284,10 @@ export const MIGRATIONS: readonly string[] = [
     inline         INTEGER NOT NULL DEFAULT 0,
     created_at     INTEGER NOT NULL,
     context_tokens INTEGER,
-    -- Mã lý do của kết quả do hệ thống ghi, ví dụ 'never_started'.
     reason         TEXT,
-    -- JSON: {"criteria":[…],"gaps":"…"} agent đã khai.
     claims         TEXT
   ) STRICT;
-  -- Trước bản này, "chủ tự dừng agent" được nhận ra bằng canceled cộng inline.
+  -- Before this version, "the owner stopped the agent" was recognised as canceled plus inline.
   INSERT INTO results_v2 (id, request_id, session_id, result_index, status, body, detail, message_id, inline, created_at, context_tokens, reason)
     SELECT id, request_id, session_id, result_index, status, body, detail, message_id, inline, created_at, context_tokens,
       CASE WHEN status = 'canceled' AND inline = 1 THEN 'stopped' END FROM results;
@@ -302,7 +296,7 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX results_by_session ON results(session_id, result_index);
   CREATE INDEX results_undelivered ON results(result_index) WHERE message_id IS NULL AND inline = 0;
 
-  -- Thêm loại 'alert': cảnh báo do tropero viết về một agent. subject là mã, ref là khoá khử trùng.
+  -- 'alert': a warning tropero writes about an agent. subject is its code, ref the dedup key.
   CREATE TABLE notices_v3 (
     id           TEXT PRIMARY KEY,
     kind         TEXT NOT NULL CHECK (kind IN ('question', 'note', 'escalation', 'answered', 'alert')),
@@ -333,25 +327,26 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX notices_by_request ON notices(request_id);
   CREATE INDEX notices_by_ref ON notices(ref) WHERE ref IS NOT NULL;
 
-  -- Tổng token (vào cộng ra, và cache đọc) gần nhất mà host báo cho cả phiên; dùng với provider chỉ báo tổng phiên.
+  -- Latest whole-session token total the host reported (input, output and cache reads); for providers that only report
+  -- session totals.
   ALTER TABLE sessions ADD COLUMN usage_mark INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE sessions ADD COLUMN cache_mark INTEGER NOT NULL DEFAULT 0;
-  -- Tìm các tin đã gửi cho một phiên theo loại, ví dụ mọi tin updates của một agent tầng giữa.
   CREATE INDEX outbox_by_kind ON outbox(recipient_id, kind, created_at);
   `,
   `
-  -- Lúc nhiệm vụ hiện tại bắt đầu: bằng created_at, hoặc lần đổi việc gần nhất. Trần của một nhiệm vụ tính từ đây.
+  -- When the current task began: created_at, or the latest task change. A task's caps count from here.
   ALTER TABLE requests ADD COLUMN task_at INTEGER NOT NULL DEFAULT 0;
   UPDATE requests SET task_at = created_at;
-  -- Thời gian agent thật sự làm việc: không kể lúc chờ chủ trả lời, lúc máy ngủ hay lúc tropero tắt.
+  -- Time the agent really worked: not counting waits for its owner, machine sleep, or tropero being off.
   ALTER TABLE requests ADD COLUMN active_ms INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE requests ADD COLUMN active_at INTEGER;
   `,
   `
-  -- Cây của một phiên là phiên gốc mà nó phục vụ. Chỉ agent thừa kế cây của chủ; mọi vai khác là gốc của cây riêng.
+  -- A session's tree is the root session it serves. Only agents inherit their owner's tree; every other role roots its
+  -- own.
   ALTER TABLE sessions ADD COLUMN tree_id TEXT;
-  -- Qua một bảng tạm có khoá chính, và nối theo thứ tự đi xuống cây. Chỉ mục theo chủ đang có chỉ gồm cạnh còn mở,
-  -- nên bước này dựng một chỉ mục đủ rồi bỏ: sổ cái hơn trăm nghìn phiên vẫn mở trong vài giây.
+  -- Through a temp table with a primary key, joined top-down. The existing owner index only covers open edges, so this
+  -- step builds a full one and drops it: a ledger of over 100k sessions still opens in seconds.
   CREATE INDEX ownership_all_owners ON ownership_edges(owner_id);
   CREATE TEMP TABLE tree_of (id TEXT PRIMARY KEY, root TEXT NOT NULL);
   INSERT OR IGNORE INTO tree_of
@@ -366,7 +361,8 @@ export const MIGRATIONS: readonly string[] = [
   DROP INDEX ownership_all_owners;
   UPDATE sessions SET tree_id = id WHERE tree_id IS NULL;
   CREATE INDEX sessions_by_tree ON sessions(tree_id, created_at);
-  -- Lượt và token của cả đời một phiên, kể cả phiên gốc. Bộ đếm trên requests là của một nhiệm vụ và về 0 khi đổi việc.
+  -- Turns and tokens over a session's whole life, roots included. The counters on requests are per task and reset on a
+  -- task change.
   ALTER TABLE sessions ADD COLUMN turns INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE sessions ADD COLUMN tokens INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE sessions ADD COLUMN cache_tokens INTEGER NOT NULL DEFAULT 0;
@@ -374,22 +370,20 @@ export const MIGRATIONS: readonly string[] = [
     turns = (SELECT COALESCE(SUM(turns), 0) FROM requests WHERE target_id = sessions.id),
     tokens = (SELECT COALESCE(SUM(tokens), 0) FROM requests WHERE target_id = sessions.id),
     cache_tokens = (SELECT COALESCE(SUM(cache_tokens), 0) FROM requests WHERE target_id = sessions.id);
-  -- Chế độ của phiên gốc: 'flexible' hoặc 'orchestrate'. NULL với agent.
   ALTER TABLE sessions ADD COLUMN mode TEXT;
-  -- Lúc người được khuyên mở phiên kế nhiệm cho phiên gốc này vì context của nó đã lớn. Về NULL khi đã đổi phiên.
   ALTER TABLE sessions ADD COLUMN renew_advised_at INTEGER;
-  -- Tổng của một cây, cộng trong cùng giao dịch với bộ đếm của phiên: trần của cây được xét ở mọi lượt, không quét lại cây.
+  -- A tree's totals, added in the same transaction as the session's counters: the tree cap is checked on every turn
+  -- without rescanning the tree.
   CREATE TABLE trees (
     id            TEXT PRIMARY KEY REFERENCES sessions(id),
     turns         INTEGER NOT NULL DEFAULT 0,
     tokens        INTEGER NOT NULL DEFAULT 0,
     cache_tokens  INTEGER NOT NULL DEFAULT 0,
-    -- Token người cho thêm; trần của cây là trần trong cấu hình cộng số này.
     tokens_added  INTEGER NOT NULL DEFAULT 0,
-    -- Lúc báo cây gần chạm trần, và lúc cây bị dừng vì chạm trần. Trần được nới quá mức dùng thì mốc tương ứng về NULL.
+    -- When the tree was warned near its cap, and stopped at it. Raising the cap past what is used resets the matching
+    -- mark to NULL.
     warned_at     INTEGER,
     stopped_at    INTEGER,
-    -- Bộ đếm hành vi: lần nhắc báo cáo, báo cáo bị từ chối, cảnh báo, lần dừng vì trần, lần gửi lại lời giao.
     nudges        INTEGER NOT NULL DEFAULT 0,
     rejections    INTEGER NOT NULL DEFAULT 0,
     alerts        INTEGER NOT NULL DEFAULT 0,
@@ -398,9 +392,8 @@ export const MIGRATIONS: readonly string[] = [
   ) STRICT;
   INSERT INTO trees (id, turns, tokens, cache_tokens)
     SELECT tree_id, SUM(turns), SUM(tokens), SUM(cache_tokens) FROM sessions GROUP BY tree_id;
-  -- Dấu băm của cấu hình phiên lúc mở (system prompt, nhóm tool, tool của tropero): để so "định nghĩa cũ và mới" bằng số.
   ALTER TABLE sessions ADD COLUMN definition_hash TEXT;
-  -- Thêm loại 'operator': báo cho chủ một việc người đã làm thay nó từ dòng lệnh.
+  -- 'operator': tells the owner the user did something for it from the command line.
   CREATE TABLE notices_v4 (
     id           TEXT PRIMARY KEY,
     kind         TEXT NOT NULL CHECK (kind IN ('question', 'note', 'escalation', 'answered', 'alert', 'operator')),
@@ -431,29 +424,30 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX notices_by_ref ON notices(ref) WHERE ref IS NOT NULL;
   `,
   `
-  -- Vì sao người được khuyên đổi phiên gốc này (D50, D51). NULL đúng lúc renew_advised_at là NULL.
+  -- Why the user was advised to renew this root (D50, D51). NULL exactly when renew_advised_at is NULL.
   ALTER TABLE sessions ADD COLUMN renew_reason TEXT CHECK (renew_reason IN ('large', 'failing', 'gone'));
   UPDATE sessions SET renew_reason = 'large' WHERE renew_advised_at IS NOT NULL;
   `,
   `
-  -- Thêm lý do 'undeliverable': ghế không nhận được tin sau đủ số lần gửi. CHECK của một cột không sửa được tại chỗ.
+  -- Adds reason 'undeliverable': the seat took no message after the allowed attempts. A column's CHECK cannot be changed
+  -- in place.
   ALTER TABLE sessions ADD COLUMN renew_reason_v2 TEXT CHECK (renew_reason_v2 IN ('large', 'failing', 'gone', 'undeliverable'));
   UPDATE sessions SET renew_reason_v2 = renew_reason;
   ALTER TABLE sessions DROP COLUMN renew_reason;
   ALTER TABLE sessions RENAME COLUMN renew_reason_v2 TO renew_reason;
-  -- Tin đã gắn cho một kết quả hay một ghi chú: để nhả chúng khi tin hỏng.
   CREATE INDEX results_by_message ON results(message_id) WHERE message_id IS NOT NULL;
   CREATE INDEX notices_by_message ON notices(message_id) WHERE message_id IS NOT NULL;
   `,
   `
   ALTER TABLE sessions ADD COLUMN project TEXT;
   CREATE INDEX sessions_open_seats ON sessions(created_at) WHERE role != 'agent' AND closed_at IS NULL;
-  -- Mỗi dự án nhiều nhất một ghế Manager đang mở; mỗi sổ cái nhiều nhất một ghế Chief đang mở.
+  -- At most one open Manager seat per project, and one open Chief seat per ledger.
   CREATE UNIQUE INDEX one_manager_per_project ON sessions(project) WHERE role = 'manager' AND closed_at IS NULL;
   CREATE UNIQUE INDEX one_chief ON sessions(role) WHERE role = 'chief' AND closed_at IS NULL;
   `,
   `
-  -- Một thư là một mục như kết quả và ghi chú: tin trong outbox mang nó tới ghế nhận. relation: người gửi là gì với người nhận.
+  -- Mail is an item like a result or a note: an outbox message carries it to the receiving seat. relation: what the
+  -- sender is to the recipient.
   CREATE TABLE mail (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
     sender_id         TEXT NOT NULL REFERENCES sessions(id),
@@ -470,19 +464,19 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX mail_by_sender ON mail(sender_id, created_at);
   `,
   `
-  -- Lúc phần thân bị bỏ. Trên requests, mốc này tính cho cả kết quả và các ghi chú của nhiệm vụ: chúng hết hạn cùng nhau.
+  -- When the body was dropped. On requests this mark also covers the task's result and notes: they expire together.
   ALTER TABLE requests ADD COLUMN expired_at INTEGER;
   ALTER TABLE mail ADD COLUMN expired_at INTEGER;
   ALTER TABLE intents ADD COLUMN expired_at INTEGER;
-  -- Ba chỉ mục cho lượt quét hằng giờ: chỉ chứa thứ còn phần thân, nên nhỏ dần theo việc đã hết hạn.
+  -- Indexes for the hourly sweep: they only hold rows that still have a body, so they shrink as work expires.
   CREATE INDEX requests_unexpired ON requests(settled_at) WHERE expired_at IS NULL AND state <> 'accepted';
   CREATE INDEX mail_unexpired ON mail(created_at) WHERE expired_at IS NULL;
   CREATE INDEX intents_unexpired ON intents(created_at) WHERE expired_at IS NULL;
-  -- Bản ghi lời còn được nhiệm vụ nào chưa hết hạn trỏ tới không.
   CREATE INDEX requests_by_intent ON requests(intent_id) WHERE expired_at IS NULL;
   `,
   `
-  -- Mỗi lần ghế đổi phiên host: phiên vừa thôi giữ ghế, là người giữ thứ mấy, và thôi lúc nào. Người đang giữ nằm ở sessions.
+  -- Each time a seat changes host session: the session that stopped holding it, which holder it was, and when. The
+  -- current holder is in sessions.
   CREATE TABLE past_holders (
     session_id      TEXT NOT NULL REFERENCES sessions(id),
     generation      INTEGER NOT NULL,
@@ -492,15 +486,18 @@ export const MIGRATIONS: readonly string[] = [
   ) STRICT;
   `,
   `
-  -- Tên các tool cổng MCP đã trả cho lần hỏi gần nhất mang token này, dạng mảng JSON. NULL: chưa hỏi lần nào, hoặc chưa được ghi.
+  -- Tools the MCP gate returned on the latest list for this token, as a JSON array. NULL: never listed, or not recorded
+  -- yet.
   ALTER TABLE tokens ADD COLUMN listed TEXT;
-  -- Số lần gửi đã có lúc người nhận sống lại hoặc đổi phiên host: trần và ân hạn tính trên attempts - attempts_base.
+  -- Attempts already made when the recipient came back or changed host session: cap and grace count attempts -
+  -- attempts_base.
   ALTER TABLE outbox ADD COLUMN attempts_base INTEGER NOT NULL DEFAULT 0;
   `,
   `
-  -- Một worktree do tropero tạo (D71): của một phân công, hoặc của một agent làm việc cách ly (D78). Tên và nhánh không bao giờ dùng lại.
-  -- target: ref mà việc trên nhánh phải nằm trong đó thì gỡ mới không mất gì; NULL: không có nơi nào như thế.
-  -- state: preparing (dòng ghi trước khi chạm Git), ready, removed (thư mục đã gỡ; kept_ref giữ commit chưa tích hợp), kept (người không cho gỡ).
+  -- A worktree tropero created (D71): for an assignment, or for an isolated agent (D78). Names and branches are never
+  -- reused. target: the ref the branch's work must be in for removal to lose nothing; NULL: no such place. state:
+  -- preparing (row written before touching Git), ready, removed (folder gone; kept_ref holds unintegrated commits), kept
+  -- (the user refused removal).
   CREATE TABLE worktrees (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     project    TEXT NOT NULL,
@@ -519,9 +516,10 @@ export const MIGRATIONS: readonly string[] = [
   ) STRICT;
   CREATE INDEX worktrees_standing ON worktrees(project) WHERE state IN ('preparing', 'ready');
 
-  -- Một phân công (D69): việc một Manager giao cho một Lead làm trong worktree riêng. Phân công thuộc về dự án, không thuộc về
-  -- phiên Manager đã giao: Manager đổi người hay nghỉ thì nó ở lại. handle: tên của Lead, cấp lúc giao, trước khi phiên của nó mở.
-  -- state: preparing (worktree đang được dựng), open, ending (ghế Lead đã đóng, worktree chờ người duyệt việc gỡ), ended, failed (không dựng được).
+  -- An assignment (D69): work a Manager gives a Lead in its own worktree. It belongs to the project, not to the Manager
+  -- session that gave it: it stays when the Manager is renewed or retires. handle: the Lead's name, issued at
+  -- assignment, before its session opens. state: preparing (worktree being built), open, ending (Lead seat closed,
+  -- worktree waiting for removal approval), ended, failed (could not be built).
   CREATE TABLE assignments (
     id                   INTEGER PRIMARY KEY AUTOINCREMENT,
     project              TEXT NOT NULL,
@@ -549,9 +547,10 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX assignments_unexpired ON assignments(ended_at) WHERE expired_at IS NULL AND ended_at IS NOT NULL;
   CREATE INDEX assignments_by_intent ON assignments(intent_id) WHERE expired_at IS NULL;
 
-  -- Một lần nộp (D75): đầu nhánh H mà Lead nộp, ứng viên C dựng trên nhánh đích ở T, và nó đang ở đâu trong hàng đợi của dự án.
-  -- state: queued, checking (đang dựng ứng viên và chạy cổng), waiting (cổng đạt, chờ quyết), returned (trả về Lead, reason nói vì sao),
-  -- integrating (đã có quyết định, ref chưa ghi xong), integrated, withdrawn (Lead nộp bản mới hơn, hoặc phân công kết thúc).
+  -- A submission (D75): the branch head H the Lead submitted, the candidate C built on the target branch at T, and its
+  -- place in the project's queue. state: queued, checking (building the candidate, running gates), waiting (gates
+  -- passed, awaiting a decision), returned (sent back to the Lead; reason says why), integrating (decided, ref not yet
+  -- written), integrated, withdrawn (the Lead submitted a newer one, or the assignment ended).
   CREATE TABLE submissions (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     assignment_id INTEGER NOT NULL REFERENCES assignments(id),
@@ -572,8 +571,8 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX submissions_by_assignment ON submissions(assignment_id, id);
   CREATE INDEX submissions_in_queue ON submissions(id) WHERE state IN ('queued', 'checking', 'waiting', 'integrating');
 
-  -- Một lần chạy một cổng trên một commit (D74), mỗi lần thử một dòng; dòng của lần thử cuối mang kết luận của cổng.
-  -- Chạy cho một lần nộp, hoặc cho nhánh của một agent ứng viên (D79).
+  -- One gate run on one commit (D74), one row per attempt; the last attempt's row carries the gate's verdict. Run for a
+  -- submission, or for a candidate agent's branch (D79).
   CREATE TABLE gate_runs (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     project       TEXT NOT NULL,
@@ -595,9 +594,9 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX gate_runs_by_request ON gate_runs(request_id) WHERE request_id IS NOT NULL;
   CREATE INDEX gate_runs_by_commit ON gate_runs(project, commit_sha);
 
-  -- Một mục chờ người duyệt (D73). kind do mã kiểm, để các G sau thêm loại mà không dựng lại bảng. subject: thứ được quyết,
-  -- ví dụ worktree:12 hay submission:7. body: nội dung để người đọc, do tropero dựng từ sự thật. confirm: chữ người phải gõ lại
-  -- khi duyệt một việc làm mất dữ liệu. Không tool nào của agent quyết được một mục.
+  -- An item waiting for the user's approval (D73). kind is checked in code, so new kinds need no table rebuild. subject:
+  -- what is decided, e.g. worktree:12 or submission:7. body: text for the user, built by tropero from facts. confirm:
+  -- what the user must type back to approve a data-losing action. No agent tool can decide an item.
   CREATE TABLE approvals (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     kind        TEXT NOT NULL,
@@ -615,8 +614,9 @@ export const MIGRATIONS: readonly string[] = [
   ) STRICT;
   CREATE UNIQUE INDEX approvals_open ON approvals(kind, subject) WHERE state = 'open';
 
-  -- Một việc cần Manager quyết về một phân công (D76). Người nhận không lưu: đó là Manager của dự án lúc giao tin,
-  -- nên báo cáo nằm chờ khi dự án chưa có Manager. Nội dung được dựng từ sổ cái lúc giao tin; detail giữ dữ kiện riêng của sự kiện.
+  -- Something a Manager must decide about an assignment (D76). The recipient is not stored: it is the project's Manager
+  -- at delivery, so the report waits while the project has no Manager. The text is built from the ledger at delivery;
+  -- detail holds the event's own facts.
   CREATE TABLE work_reports (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     assignment_id INTEGER NOT NULL REFERENCES assignments(id),
@@ -629,7 +629,6 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX work_reports_by_message ON work_reports(message_id) WHERE message_id IS NOT NULL;
   `,
   `
-  -- Thứ tropero đọc được trên nhánh của agent lúc giao kết quả, dạng JSON. NULL: agent không có worktree riêng, hoặc chưa được đo.
   ALTER TABLE results ADD COLUMN work TEXT;
   `,
   `
@@ -638,12 +637,11 @@ export const MIGRATIONS: readonly string[] = [
     owner_id   TEXT NOT NULL REFERENCES sessions(id),
     project    TEXT NOT NULL,
     title      TEXT NOT NULL,
-    -- Commit mọi ứng viên mọc ra, và commit mà cổng của nhóm được đọc ở đó.
     base       TEXT NOT NULL,
     gates_at   TEXT NOT NULL,
-    -- Số ứng viên chủ đã xin; số đã mở là số dòng contest_entries.
     asked      INTEGER NOT NULL,
-    -- open: còn ứng viên đang làm, hoặc đang được xét. judged: kết luận đã ghi. void: chủ đã đóng trước khi có kết luận.
+    -- open: candidates still working or being checked. judged: verdict recorded. void: the owner closed before a
+    -- verdict.
     state      TEXT NOT NULL CHECK (state IN ('open', 'judged', 'void')),
     created_at INTEGER NOT NULL,
     judged_at  INTEGER
@@ -653,11 +651,8 @@ export const MIGRATIONS: readonly string[] = [
   CREATE TABLE contest_entries (
     request_id TEXT PRIMARY KEY REFERENCES requests(id),
     contest_id INTEGER NOT NULL REFERENCES contests(id),
-    -- Nhãn trong bảng giao cho chủ (A, B, C); chỉ bản được liệt kê có nhãn.
     label      TEXT,
-    -- NULL: chưa xét.
     outcome    TEXT CHECK (outcome IN ('listed', 'same_as', 'gate_failed', 'no_result', 'no_commit', 'unread')),
-    -- JSON: đầu nhánh, tree, diffstat, bản đại diện của một bản trùng.
     detail     TEXT
   ) STRICT;
   CREATE INDEX contest_entries_by_contest ON contest_entries(contest_id);
@@ -670,30 +665,33 @@ export const MIGRATIONS: readonly string[] = [
     project     TEXT,
     subject     TEXT NOT NULL,
     asked_by    TEXT REFERENCES sessions(id),
-    -- Bản ghi lời người mà phiên xin đang mang lúc xin. Bị từ chối rồi thì chỉ xin lại được khi bản ghi đó đã có thêm lời.
+    -- The user-words record the requesting session carried when it asked. After a refusal it can ask again only once
+    -- that record has new words.
     intent_id   INTEGER REFERENCES intents(id),
     body        TEXT NOT NULL,
     confirm     TEXT,
-    -- JSON: đúng thứ sẽ được làm khi người duyệt. NULL với loại đọc lại mọi thứ từ sổ cái lúc duyệt.
+    -- JSON: exactly what will be done on approval. NULL for kinds that read everything from the ledger at approval.
     payload     TEXT,
     state       TEXT NOT NULL CHECK (state IN ('open', 'approved', 'denied', 'canceled', 'expired')),
     decided_by  TEXT,
     note        TEXT,
     created_at  INTEGER NOT NULL,
-    -- Mục do một phiên xin thì hết hạn. NULL: chờ tới khi người quyết.
     expires_at  INTEGER,
     decided_at  INTEGER,
-    -- Việc người đã duyệt làm xong lúc nào, và kết cục một dòng. Đã duyệt mà còn NULL: chưa làm xong, lần khởi động sau làm nốt.
+    -- When approved work finished, and its one-line outcome. Approved but still NULL: not finished; the next start
+    -- completes it.
     finished_at INTEGER,
     outcome     TEXT
   ) STRICT;
   INSERT INTO approvals_v20 (id, kind, project, subject, asked_by, body, confirm, state, decided_by, note, created_at, decided_at)
     SELECT id, kind, project, subject, asked_by, body, confirm, state, decided_by, note, created_at, decided_at FROM approvals;
-  -- Số của một mục không bao giờ được dùng lại, kể cả khi các mục cũ đã bị dọn: bảng mới đếm tiếp từ số lớn nhất bảng cũ từng cấp.
+  -- An item's number is never reused, even after old items are cleared: the new table continues from the highest number
+  -- the old one issued.
   DELETE FROM sqlite_sequence WHERE name = 'approvals_v20';
   INSERT INTO sqlite_sequence (name, seq) SELECT 'approvals_v20', seq FROM sqlite_sequence WHERE name = 'approvals';
 
-  -- Mỗi thứ đang chờ người (một mục của "tropero inbox") đã được gọi mấy lần, lần cuối lúc nào. Mục rời hàng chờ thì dòng bị xoá.
+  -- How many times each thing waiting for the user (an item of 'tropero inbox') has been called out, and when last. The
+  -- row is deleted when the item leaves the queue.
   CREATE TABLE human_calls (
     item     TEXT PRIMARY KEY,
     count    INTEGER NOT NULL,
@@ -709,47 +707,48 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX approvals_expiring ON approvals(expires_at) WHERE state = 'open' AND expires_at IS NOT NULL;
   `,
   `
-  -- Một dòng là một câu hỏi đang mở. Đóng thì dòng bị xoá: câu trả lời là lời của người, nằm trong bản ghi lời của ghế.
+  -- One row per open question. Closing deletes the row: the answer is the user's words, in the seat's words record.
   CREATE TABLE asks (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id TEXT NOT NULL REFERENCES sessions(id),
     question   TEXT NOT NULL,
-    -- Số lời của người mà bản ghi lời của ghế đã đếm lúc hỏi: một lời người nói thẳng với ghế sau đó đóng câu hỏi.
+    -- How many user messages the seat's words record had when it asked: a message said straight to the seat after that
+    -- closes the question.
     heard      INTEGER NOT NULL,
     created_at INTEGER NOT NULL
   ) STRICT;
   CREATE INDEX asks_session ON asks(session_id);
   `,
   `
-  -- Token vào cộng ra của mọi phiên trong một ngày theo giờ máy ('YYYY-MM-DD'), cộng trong cùng giao dịch với usage của phiên.
+  -- Input plus output tokens of every session per machine-local day ('YYYY-MM-DD'), added in the same transaction as the
+  -- session's usage.
   CREATE TABLE usage_days (
     day       TEXT PRIMARY KEY,
     tokens    INTEGER NOT NULL DEFAULT 0,
-    -- Người cho thêm vào trần của riêng ngày này.
     added     INTEGER NOT NULL DEFAULT 0,
     warned_at INTEGER,
-    -- Lúc cửa nhận việc đóng vì chạm trần. NULL: đang mở.
     closed_at INTEGER
   ) STRICT;
-  -- Ghế gốc đã bị từ chối việc mới vì trần ngày: được báo một lần khi cửa mở lại, rồi dòng bị xoá.
+  -- Root seats refused new work by the day cap: told once when it reopens, then the row is deleted.
   CREATE TABLE budget_refusals (
     session_id TEXT PRIMARY KEY REFERENCES sessions(id),
     day        TEXT NOT NULL
   ) STRICT;
   `,
   `
-  -- Một dòng cho mỗi ghế mà tropero đã hỏi được workspace. workspace_id NULL: host không có workspace nào cho nó.
+  -- One row per seat whose workspace tropero has learned. workspace_id NULL: the host has none for it.
   CREATE TABLE seat_workspaces (
     session_id   TEXT PRIMARY KEY REFERENCES sessions(id),
     workspace_id TEXT,
-    -- 1: tropero còn nợ workspace này một lần đặt tên (ghế vừa mở, vừa sang workspace khác, hoặc vừa đóng).
+    -- 1: tropero still owes this workspace a rename (the seat just opened, moved to another workspace, or closed).
     owes         INTEGER NOT NULL DEFAULT 0
   ) STRICT;
   CREATE INDEX seat_workspaces_owed ON seat_workspaces(session_id) WHERE owes = 1;
   `,
   `
-  -- Một dòng cho mỗi ghế mà một Chief đã mở: ai mở, và phần việc của ghế đó, nguyên văn như Chief viết lúc mở.
-  -- Lời của người đi cùng nằm ở bảng intents; dòng này giữ phần còn lại của lời mở, để phiên host sau của ghế vẫn có nó.
+  -- One row per seat a Chief opened: who opened it, and that seat's part verbatim as the Chief wrote it. The user's
+  -- words that went with it are in intents; this row keeps the rest of the opening, so the seat's later host sessions
+  -- still have it.
   CREATE TABLE seat_origins (
     session_id TEXT PRIMARY KEY REFERENCES sessions(id),
     opened_by  TEXT NOT NULL REFERENCES sessions(id),
@@ -757,17 +756,19 @@ export const MIGRATIONS: readonly string[] = [
   ) STRICT;
   `,
   `
-  -- JSON do loại mục tự ghi trong lúc làm việc đã được duyệt, để lần khởi động sau biết phần nào đã xong và dọn phần dở.
+  -- JSON each item kind writes while doing approved work, so the next start knows which parts are done and cleans up the
+  -- rest.
   ALTER TABLE approvals ADD COLUMN progress TEXT;
   `,
   `
-  -- Lúc người dừng ghế này; NULL: ghế chạy bình thường. Chỉ lệnh cho chạy lại của người gỡ được.
+  -- When the user stopped this seat; NULL: running normally. Only the user's resume clears it.
   ALTER TABLE sessions ADD COLUMN halted_at INTEGER;
   CREATE INDEX sessions_halted ON sessions(halted_at) WHERE halted_at IS NOT NULL AND closed_at IS NULL;
   `,
   // The mail table is rebuilt because SQLite cannot drop NOT NULL in place.
   `
-  -- Một tropero khác, sau một host khác. routed 1: máy này gọi sang được host đó; 0: nó tự tới hộp thư của máy này.
+  -- Another tropero, behind another host. routed 1: this machine can call that host; 0: that host comes to this
+  -- machine's mailbox.
   CREATE TABLE remote_hosts (
     server   TEXT PRIMARY KEY,
     ledger   TEXT,
@@ -775,10 +776,10 @@ export const MIGRATIONS: readonly string[] = [
     routed   INTEGER NOT NULL,
     mailbox  TEXT,
     beat     INTEGER,
-    -- Lúc nhịp đếm của nó đổi lần cuối, theo đồng hồ của máy này.
+    -- When its beat last changed, by this machine's clock.
     heard_at INTEGER
   ) STRICT;
-  -- Ghế ở máy khác từng thấy trong một danh bạ. Dòng còn thư trỏ tới thì không bị xoá.
+  -- A seat on another machine seen in a directory. A row that mail still points at is not deleted.
   CREATE TABLE remote_seats (
     id     INTEGER PRIMARY KEY AUTOINCREMENT,
     server TEXT NOT NULL,
@@ -792,7 +793,7 @@ export const MIGRATIONS: readonly string[] = [
   ) STRICT;
   CREATE INDEX remote_seats_listed ON remote_seats(role) WHERE listed = 1;
 
-  -- Người gửi hoặc người nhận của một thư có thể là một ghế ở máy khác; ít nhất một đầu là ghế của sổ cái này.
+  -- A mail's sender or recipient may be a seat on another machine; at least one end is a seat of this ledger.
   CREATE TABLE mail_v27 (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
     sender_id         TEXT REFERENCES sessions(id),
@@ -805,7 +806,8 @@ export const MIGRATIONS: readonly string[] = [
     expired_at        INTEGER,
     remote_sender     INTEGER REFERENCES remote_seats(id),
     remote_recipient  INTEGER REFERENCES remote_seats(id),
-    -- Giờ gửi theo đồng hồ của máy gửi, với thư từ máy khác. Chỉ để in ra: không so với đồng hồ của máy này.
+    -- Sent time by the sending machine's clock, for mail from another machine. Only for printing: never compared with
+    -- this machine's clock.
     sent_at           INTEGER,
     CHECK ((sender_id IS NULL) <> (remote_sender IS NULL)),
     CHECK ((recipient_id IS NULL) <> (remote_recipient IS NULL)),
@@ -817,14 +819,14 @@ export const MIGRATIONS: readonly string[] = [
   INSERT INTO sqlite_sequence (name, seq) SELECT 'mail_v27', seq FROM sqlite_sequence WHERE name = 'mail';
   DROP TABLE mail;
   ALTER TABLE mail_v27 RENAME TO mail;
-  -- Thư gửi đi máy khác không bao giờ được xếp vào tin nào ở đây: nó không thuộc chỉ mục của thư còn phải giao.
+  -- Mail sent to another machine is never put in a message here: it is outside the index of mail still to deliver.
   CREATE INDEX mail_undelivered ON mail(recipient_id) WHERE message_id IS NULL AND recipient_id IS NOT NULL;
   CREATE INDEX mail_by_message ON mail(message_id) WHERE message_id IS NOT NULL;
   CREATE INDEX mail_by_recipient ON mail(recipient_id, created_at);
   CREATE INDEX mail_by_sender ON mail(sender_id, created_at);
   CREATE INDEX mail_unexpired ON mail(created_at) WHERE expired_at IS NULL;
 
-  -- Thứ máy này gửi sang máy khác. id là số trong id của bản ghi trên đường, nên không bao giờ được dùng lại.
+  -- What this machine sends to other machines. id is the number in the record's id in transit, so it is never reused.
   CREATE TABLE remote_outbox (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     kind       TEXT NOT NULL CHECK (kind IN ('peer', 'unread')),
@@ -839,7 +841,7 @@ export const MIGRATIONS: readonly string[] = [
   ) STRICT;
   CREATE INDEX remote_outbox_queued ON remote_outbox(to_seat) WHERE state = 'queued';
   CREATE INDEX remote_outbox_by_mail ON remote_outbox(mail_id);
-  -- Mọi bản ghi từng nhận từ máy khác và câu trả lời đã cho. Dòng không bao giờ bị xoá.
+  -- Every record ever received from another machine and the answer given. Rows are never deleted.
   CREATE TABLE remote_inbox (
     origin    TEXT NOT NULL,
     origin_id INTEGER NOT NULL,
@@ -853,16 +855,16 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX remote_inbox_by_mail ON remote_inbox(mail_id) WHERE mail_id IS NOT NULL;
   `,
   `
-  -- Một lần giao của một nguồn sau khi qua cổng. (source, delivery) là khoá khử trùng: cùng id tới lại không được làm lần hai.
+  -- A source's delivery after it passed the gate. (source, delivery) is the dedup key: the same id arriving again is not
+  -- acted on twice.
   CREATE TABLE trigger_deliveries (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     source      TEXT NOT NULL,
     delivery    TEXT NOT NULL,
-    -- Ngày theo giờ máy lúc nhận: trần mỗi ngày của nguồn đếm theo cột này.
+    -- Machine-local day at receipt.
     day         TEXT NOT NULL,
-    -- JSON: sự kiện đã rút gọn (loại, tác giả, tiêu đề, thân đã cắt, đường dẫn). Thân thô của lần giao không được giữ.
+    -- JSON: the trimmed event (kind, author, title, cut body, path). The raw delivery body is not kept.
     event       TEXT NOT NULL,
-    -- Dấu của khai báo nguồn lúc nhận.
     rule        TEXT NOT NULL,
     state       TEXT NOT NULL CHECK (state IN ('taken', 'asked', 'acted', 'held')),
     reason      TEXT,
@@ -875,13 +877,12 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX trigger_deliveries_by_day ON trigger_deliveries(source, day);
   CREATE INDEX trigger_deliveries_taken ON trigger_deliveries(id) WHERE state = 'taken';
   CREATE INDEX trigger_deliveries_by_time ON trigger_deliveries(received_at);
-  -- Điều sổ cái nhớ về một nguồn. Khai báo và bí mật của nguồn nằm trong file của người, không ở đây.
+  -- What the ledger remembers about a source. The declaration and secret live in the user's file, not here.
   CREATE TABLE trigger_sources (
     source      TEXT PRIMARY KEY,
-    -- Ghế đã nghe lời dặn của nguồn, và dấu của bản lời dặn nó đã nghe.
     seat_id     TEXT REFERENCES sessions(id),
     rule        TEXT,
-    -- Token dự án của nguồn đã dùng tính tới lần kích hoạt đầu của ngày này.
+    -- Project tokens the source had used up to its first trigger of this day.
     day         TEXT,
     tokens_base INTEGER NOT NULL DEFAULT 0
   ) STRICT;
@@ -891,25 +892,26 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX mail_by_remote_recipient ON mail(remote_recipient) WHERE remote_recipient IS NOT NULL;
   CREATE INDEX remote_outbox_by_seat ON remote_outbox(to_seat, state);
   CREATE INDEX approvals_by_subject ON approvals(kind, subject);
-  -- Băm của đúng các byte đã ký: cùng thân tới dưới một id khác là một bản chép lại, không phải một sự kiện mới.
+  -- Hash of exactly the signed bytes: the same body arriving under another id is a copy, not a new event.
   ALTER TABLE trigger_deliveries ADD COLUMN digest TEXT;
-  -- Ngày lần giao được chuyển cho một Manager: trần mỗi ngày đếm lần chuyển theo cột này.
+  -- The day the delivery was handed to a Manager: the source's daily cap counts handovers by this column.
   ALTER TABLE trigger_deliveries ADD COLUMN acted_day TEXT;
   CREATE INDEX trigger_deliveries_by_digest ON trigger_deliveries(source, digest) WHERE digest IS NOT NULL;
   CREATE INDEX trigger_deliveries_held ON trigger_deliveries(settled_at) WHERE state = 'held';
   CREATE INDEX trigger_deliveries_by_seat ON trigger_deliveries(seat_id) WHERE seat_id IS NOT NULL;
   CREATE INDEX trigger_deliveries_acted ON trigger_deliveries(source, acted_day) WHERE state = 'acted';
-  -- Dự án mà mốc token của ngày được chụp: nguồn đổi dự án giữa ngày thì mốc được chụp lại.
+  -- The project the day's token mark was taken in: if the source moves project mid-day, the mark is taken again.
   ALTER TABLE trigger_sources ADD COLUMN day_project TEXT;
   `,
   `
-  -- Một phiên host mà tropero không tạo nhưng đã gắn tool cho. Dòng phiên của nó chỉ có từ lời gọi tool đầu tiên.
+  -- A host session tropero did not create but attached tools to. Its session row only exists from its first tool call.
   CREATE TABLE attached_sessions (
     host            TEXT NOT NULL,
     host_session_id TEXT NOT NULL,
-    -- Id tropero giữ chỗ: token của phiên trỏ vào id này. Không là khoá ngoại, vì dòng phiên có thể chưa có.
+    -- The placeholder id tropero holds: the session's token points at it. Not a foreign key, since the session row may
+    -- not exist yet.
     session_id      TEXT NOT NULL UNIQUE,
-    -- Đời của id giữ chỗ: tăng khi ghế cũ đã đóng hoặc đã sang phiên host khác.
+    -- Generation of the placeholder id: goes up when the old seat closed or moved to another host session.
     generation      INTEGER NOT NULL,
     provider        TEXT NOT NULL,
     cwd             TEXT NOT NULL,
