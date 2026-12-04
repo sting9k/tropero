@@ -7,24 +7,22 @@ import { TOOLS, project, quiesce, reply, repo, until, world, type World } from "
 const again = (error: string) =>
   `[tropero] Automated system notice. The agent host cut short the turn in which you were reading the message below (${error}), so tropero is delivering it again, once. If you had already acted on part of it, do not act twice: check with list_agents what is already running.\n\n`;
 const unmarked = (text: string) => text.replace(/\n\n<tropero-message id="[^"]+"\/>$/, "");
-/** Mọi lần kết quả của scout-1 tới Lead, cũ trước. */
 const copies = async (w: World) => (await w.leadInbox()).map((entry) => entry.text).filter((text) => text.includes('<agent-result agent="scout-1"'));
 const advice = (w: World) => w.orchestrator.inbox().filter((item) => item.kind === "renew");
 const leadNow = (w: World) => w.ledger.getSession(w.lead.id) as World["lead"];
 
 /**
- * scout-1 báo cáo xong và Lead đang đọc kết quả đó. `directive` nằm trong báo cáo nên lái lượt đọc của Lead trên host giả:
- * `[[sleep:400]]` cho lượt dài 400 ms, `[[fail:…]]` cho lượt hỏng.
+ * scout-1 has reported and the Lead is reading that result. `directive` is in the report, so it steers the Lead's reading turn on
+ * the fake host: `[[sleep:400]]` makes it last 400 ms, `[[fail:…]]` makes it fail.
  */
 async function leadReads(w: World, directive: string): Promise<void> {
   const scout = await w.delegate("scout", "Map the module", reply("MAPPED"));
   await w.report(scout, `The module has three parts. ${directive}`);
   await until(async () => (await copies(w)).length >= 1, "the result to reach the lead");
-  // Hộp thư đi đã coi tin là giao xong: từ đây nó không tự gửi lại nữa.
+  // The outbox counts the message as delivered: from here it does not resend on its own.
   await until(() => w.ledger.unconfirmedMessages(w.lead.id).length === 0, "the delivery to be confirmed");
 }
 
-/** Vài vòng xử lý đầy đủ và một lần khởi động lại: thứ gì định gửi thêm thì đã gửi. */
 async function settleTwice(w: World): Promise<void> {
   await w.host.waitForTurn(leadNow(w).hostSessionId, 2_000);
   await quiesce(w);
@@ -110,7 +108,6 @@ describe("a lead whose turn the agent host cuts short", () => {
 });
 
 describe("a session whose first turn the agent host cuts short, while it was reading the words tropero opened it with", () => {
-  /** Một Chief mở manager-1 với `part`. `briefs`: mọi lần lời mở tới manager-1, cũ trước. */
   async function opened(part: string) {
     const w = await world({}, { ...TOOLS, trusted: () => true, work: { dir: project() } });
     const chief = await w.orchestrator.openSeat({ role: "chief", provider: "fake/chief", cwd: project() });
@@ -144,7 +141,8 @@ describe("a session whose first turn the agent host cuts short, while it was rea
     const w = await world({}, { ...TOOLS, trusted: () => true, work: { dir: project() } });
     const chief = await w.orchestrator.openSeat({ role: "chief", provider: "fake/chief", cwd: project() });
     await w.say("Make the login retry three times.", chief);
-    // Host báo lượt mở hỏng trước khi lời gọi tạo phiên trả về: sự kiện tới trước dòng phiên trong sổ cái.
+    // The host reports the opening turn failed before the create call returns: the event arrives before the session row is in the
+    // ledger.
     const create = w.host.createSession.bind(w.host);
     w.host.createSession = async (spec) => {
       w.host.createSession = create;
@@ -180,7 +178,7 @@ describe("a lead whose session is gone from the agent host", () => {
       await w.orchestrator.pump();
     };
 
-    // Host tạm thời không thấy phiên, rồi thấy lại.
+    // The host briefly cannot see the session, then sees it again.
     const getSession = w.host.getSession.bind(w.host);
     w.host.getSession = async (id) => (id === w.lead.hostSessionId ? null : getSession(id));
     await reconnect();
@@ -226,7 +224,6 @@ describe("a lead with messages waiting when its turn or its session is lost", ()
   it("is given the cut message again even when another message from tropero was already queued behind that turn", async () => {
     const w = await world({}, { ...TOOLS, limits: { treeMaxTokens: 1_000 } });
     await leadReads(w, "[[sleep:2500]]");
-    // Cây tới ngưỡng cảnh báo trong lúc Lead còn đọc: tin báo xếp hàng sau lượt đó.
     await w.delegate("scout", "Map B", `[[tokens:900]] ${reply("B")}`);
     await until(() => w.ledger.unconfirmedMessages(w.lead.id).some((message) => message.state === "sent"), "the budget warning to be queued behind the turn");
     await w.host.simulateRestart();
@@ -257,14 +254,13 @@ describe("a lead with messages waiting when its turn or its session is lost", ()
 });
 
 describe("a lead that shows no sign of receiving messages", () => {
-  /** Phiên host của Lead nhận tin rồi làm rơi; `restore()` cho nó nhận lại như thường. */
+  /** The Lead's host session takes messages and drops them; `restore()` makes it receive normally again. */
   function deaf(w: World): () => void {
     const deliver = w.host.deliver.bind(w.host);
     const id = w.lead.hostSessionId;
     w.host.deliver = async (to, delivery) => (to === id ? { accepted: true } : deliver(to, delivery));
     return () => void (w.host.deliver = deliver);
   }
-  /** Scout báo cáo cho một Lead không nhận tin, tới khi tropero thôi gửi và báo cho người. */
   async function givenUp(w: World): Promise<void> {
     const scout = await w.delegate("scout", "Map the module", reply("MAPPED"));
     await w.report(scout, "RESULT-ONE body.");
@@ -288,7 +284,6 @@ describe("a lead that shows no sign of receiving messages", () => {
     await quiesce(w);
     assert.deepEqual(batches(w), [["sent", 2, null]], "nothing more is sent while the lead does not read, and the message is kept as it is");
 
-    // Người gõ một câu vào phiên của Lead và lượt đó chạy xong: phiên vẫn sống.
     restore();
     await w.say("Are you there?");
     await until(async () => (await w.deliveries("scout-1")) === 1, "the kept result to reach the lead");
@@ -300,14 +295,13 @@ describe("a lead that shows no sign of receiving messages", () => {
 
   it("is given a result once when it reads the queued deliveries late, after tropero had stopped sending", async () => {
     const w = await world({}, { ...TOOLS, limits: { deliveryMaxAttempts: 2 } });
-    // Host nhận và xếp hàng từng bản, nhưng phiên chưa đọc tới: chẳng hạn nó đang đứng ở một lời nhắc.
+    // The host accepts and queues each copy, but the session has not read up to them: for example it is stuck at a prompt.
     const deliver = w.host.deliver.bind(w.host);
     const id = w.lead.hostSessionId;
     const queued: Array<() => Promise<unknown>> = [];
     w.host.deliver = async (to, delivery) => (to === id ? (queued.push(() => deliver(to, delivery)), { accepted: true }) : deliver(to, delivery));
     await givenUp(w);
 
-    // Phiên chạy lại và đọc hết những gì host đã xếp hàng cho nó.
     w.host.deliver = deliver;
     for (const go of queued) await go();
     await w.host.waitForTurn(id, 2_000);

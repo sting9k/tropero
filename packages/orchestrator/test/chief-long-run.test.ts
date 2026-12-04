@@ -9,7 +9,7 @@ import { DONE, MINUTE, TOOLS, busy, commit, project, quiesce, reply, seeded, sh,
 const HOUR = 60 * MINUTE;
 const CAP = 30_000;
 const CLAIMS = { criteria: [{ id: "A1", status: "met", evidence: "Read the file after writing it." }], gaps: "none" };
-/** Các tool nhận việc mới: chạm trần ngày thì chúng bị từ chối (D107). */
+/** Tools that take new work: refused while the day cap is reached (D107). */
 const TAKES_WORK = new Set(["delegate_agent", "delegate_work", "start_coordinator"]);
 const HALT_NOTICE = "The user halted this session on";
 const REOPENED = "New work is taken again";
@@ -25,7 +25,7 @@ describe("a long run of a Chief setting up projects", () => {
     const base = project();
     const trusted: string[] = [];
     const w = await world({}, { ...TOOLS, trusted: (found) => trusted.includes(found), trust: (found) => void trusted.push(found), work: { dir: home }, limits: { environmentTokensPerDay: CAP, taskMaxTokens: 0, treeMaxTokens: 0, maxOpenSeats: 40 } });
-    // Đồng hồ của ca: trần ngày đếm theo ngày, nên ca tự biết bây giờ là ngày nào mà không hỏi bộ điều phối (hỏi là làm nó tự xét lại).
+    // The case keeps its own clock: the day cap counts by day, and asking the orchestrator would make it re-check itself.
     let skew = 0;
     const advance = (ms: number) => {
       skew += ms;
@@ -37,7 +37,6 @@ describe("a long run of a Chief setting up projects", () => {
     const store = w.ledger.work;
     const fresh = (seat: SessionRow) => w.ledger.getSession(seat.id) as SessionRow;
     const named = (handle: string) => w.ledger.findSessionByHandle(handle) as SessionRow;
-    /** Ghế mà mốc dừng của một phiên nằm trên đó: chính nó, hoặc ghế gốc của cây nếu nó là agent. */
     const seatOf = (session: SessionRow) => (session.role === "agent" ? (w.ledger.getSession(session.treeId) as SessionRow) : fresh(session));
     const halted = (session: SessionRow) => seatOf(session).haltedAt !== null;
     const closedToday = () => {
@@ -47,7 +46,6 @@ describe("a long run of a Chief setting up projects", () => {
 
     const seen = { kills: 0, halts: 0, resumes: 0, refusedHalted: 0, refusedCapped: 0, closures: 0, denied: 0, lapsed: 0, stopsApproved: 0, agentsStopped: 0, killedMidApproval: 0, killedMidHalt: 0 };
     const violations: string[] = [];
-    /** Lần đóng cửa thứ mấy của trần ngày, và ghế nào đã bị từ chối trong lần đó: mỗi ghế như thế nhận đúng một tin khi cửa mở lại. */
     let wasClosed = false;
     const refusedAt = new Map<string, Set<number>>();
     const track = () => {
@@ -55,19 +53,17 @@ describe("a long run of a Chief setting up projects", () => {
       if (closed && !wasClosed) seen.closures++;
       wasClosed = closed;
     };
-    // Mọi tin tropero gửi đi qua đây: tin gửi vào một phiên mà ghế của nó đang bị dừng là một lượt tropero mở ở nơi người đã bảo đứng yên.
     const { deliver } = w.host;
     w.host.deliver = async (id, message) => {
       const to = w.ledger.listOpenSessions().find((session) => session.hostSessionId === id);
       if (to && halted(to) && !message.messageId.startsWith("user-")) violations.push(`tropero sent ${to.handle} a message while ${seatOf(to).handle} was halted: ${message.text.slice(0, 80)}`);
       return deliver.call(w.host, id, message);
     };
-    /** Số lần mỗi ghế được cho chạy lại: mỗi lần là đúng một tin "bạn đã bị dừng". */
     const resumedTimes = new Map<string, number>();
 
     /**
-     * Một phiên gọi một tool. Lời từ chối chỉ được có hai lý do mà ca này tạo ra: ghế của phiên (hoặc ghế `about` mà lời gọi động tới)
-     * đang bị dừng, hoặc trần ngày đã đóng. Lời gọi được nhận khi một trong hai điều đó đang đúng là một vi phạm.
+     * A session calls a tool. The case creates only two reasons for a refusal: the session's seat (or the `about` seat the call
+     * touches) is stopped, or the day cap is closed. A call accepted while either holds is a violation.
      */
     const attempt = async (caller: SessionRow, tool: string, args: Record<string, unknown>, about: SessionRow | null = null): Promise<string | null> => {
       const stopped = halted(caller) || (about !== null && halted(about));
@@ -93,7 +89,8 @@ describe("a long run of a Chief setting up projects", () => {
     const kill = async () => {
       const dying = w.orchestrator;
       w.crash();
-      // Một tiến trình chết thật thì không còn vòng nào chạy: chờ vòng đang dở dừng rồi mới dựng lại, để hai bộ điều phối không cùng ghi.
+      // A process that really died runs no more rounds: wait for the round in progress to stop before rebuilding, so two orchestrators
+      // never write at once.
       await dying.settled();
       await w.boot();
       await w.orchestrator.settled();
@@ -101,8 +98,8 @@ describe("a long run of a Chief setting up projects", () => {
     };
 
     /**
-     * Tiến trình chết khi một lời gọi tới host còn treo. Khác `kill`, việc đang dở không tự xong được trong tiến trình cũ: nó nằm lại
-     * trong sổ cái (một ý định dừng, một lời xin đã duyệt), và chỉ lần khởi động sau làm nốt.
+     * The process dies while a host call hangs. Unlike `kill`, half-done work cannot finish in the old process: it stays in the ledger
+     * (a stop intent, an approved request), and only the next start finishes it.
      */
     const killDuring = async (begin: () => Promise<unknown>) => {
       const { cancelTurn, terminate } = w.host;
@@ -112,7 +109,6 @@ describe("a long run of a Chief setting up projects", () => {
       await sleep(30);
       const dying = w.orchestrator;
       w.crash();
-      // Lời gọi treo không bao giờ về, nên tiến trình cũ không ghi gì thêm sau nó; phần còn lại của tiến trình cũ được chờ cho lắng.
       await Promise.race([dying.settled(), sleep(300)]);
       Object.assign(w.host, { cancelTurn, terminate });
       await w.boot();
@@ -120,7 +116,6 @@ describe("a long run of a Chief setting up projects", () => {
       seen.kills++;
     };
 
-    /** Lời xin người duyệt mà Chief đang chờ: loại, và điều người sẽ làm với nó theo hạt giống. */
     interface Asked {
       id: number;
       kind: "prepare" | "stop";
@@ -131,13 +126,10 @@ describe("a long run of a Chief setting up projects", () => {
       n: number;
       dir: string;
       word: string;
-      /** `wanted`: người đã nói với Chief, chưa có lời xin nào đang mở. `ready`: repo đã có. */
       stage: "new" | "wanted" | "asked" | "ready" | "managed" | "given" | "done";
-      /** Người phải nói thêm với Chief trước khi nó xin lại được: lời xin trước bị từ chối. */
       mustSayMore: boolean;
       manager: string | null;
       lead: string | null;
-      /** Agent mà Lead của dự án đã giao một việc phụ. Tên agent chỉ duy nhất trong một cây, nên ca giữ cả dòng của nó. */
       agent: SessionRow | null | "over";
       reported: boolean;
     }
@@ -148,7 +140,6 @@ describe("a long run of a Chief setting up projects", () => {
     const itemOf = (text: string) => Number(/^Asked: item (\d+) /.exec(text)?.[1]);
     const say = (text: string) => w.say(`${text} ${reply("NOTED")}`, fresh(chief));
 
-    /** Một bước của một dự án: phiên có lượt làm điều kế tiếp mà trạng thái đòi. */
     const step = async (job: Job) => {
       if (job.stage === "new") {
         await say(`Project ${job.n}: I want a new repository at ${job.dir}, a Manager for it, and the file parts/word.txt holding ${job.word}.`);
@@ -175,7 +166,6 @@ describe("a long run of a Chief setting up projects", () => {
         Object.assign(job, { agent: null, reported: false, stage: "given" });
       } else if (job.stage === "given") {
         const assignment = store.assignmentNamed(job.lead as string) as AssignmentRow;
-        // Manager bị dừng trước khi Lead kịp mở: việc được ghi là chưa bắt đầu, và Manager giao lại sau.
         if (assignment.state === "failed") return void (job.stage = "managed");
         if (assignment.state !== "open") return;
         const manager = named(job.manager as string);
@@ -191,12 +181,10 @@ describe("a long run of a Chief setting up projects", () => {
             const agent = fresh(job.agent);
             const results = w.ledger.resultsOf(agent.id);
             if (results.length > 0) {
-              // Một lần dừng đã dừng agent này thì kết quả do hệ thống ghi: Lead tự làm tiếp.
               if (results.some((result) => result.reason === "stopped" || result.reason === "owner_ended")) seen.agentsStopped++;
               return void (job.agent = "over");
             }
             if (!job.reported) job.reported = (await attempt(agent, "report_result", { ticket: await w.ticketOf(agent), status: "completed", criteria: w.claimsOf(agent, "completed"), gaps: "none", report: "Looked." })) !== null;
-            // Kết quả được chốt khi lượt của agent kết thúc: Lead chờ nó rồi mới nộp.
             else await sleep(TURN_MS / 8);
             return;
           }
@@ -212,7 +200,6 @@ describe("a long run of a Chief setting up projects", () => {
       }
     };
 
-    /** Người xử lý các lời xin đang mở theo số phận đã gieo; lời xin hết hạn thì rời hàng chờ mà không ai quyết. */
     const decide = async () => {
       const open = new Set(w.orchestrator.inbox().filter((item) => item.kind === "approval").map((item) => Number(/^tropero approve (\d+)/.exec(item.next[0] as string)?.[1])));
       for (const item of [...asked]) {
@@ -232,12 +219,10 @@ describe("a long run of a Chief setting up projects", () => {
           over();
         } else if (item.fate === "approve") {
           if (item.kind === "stop" && (chance(2) || seen.killedMidApproval === 0)) {
-            // Tiến trình chết giữa lúc làm việc người vừa duyệt: lần khởi động sau làm nốt, và kết cục tới Chief đúng một lần.
-            // Lần dừng được duyệt đầu tiên luôn đi đường này: số lần dừng trong một lượt chạy tuỳ nhịp máy, có khi chỉ hai.
+            // The first approved stop always takes this path: how many stops a run makes depends on machine timing, sometimes only two.
             await killDuring(() => w.orchestrator.decide({ id: item.id, approve: true }));
             seen.killedMidApproval++;
           } else if (chance(3)) {
-            // Tiến trình bị tắt ngay sau khi người duyệt.
             void w.orchestrator.decide({ id: item.id, approve: true }).catch(() => undefined);
             await kill();
           } else await w.orchestrator.decide({ id: item.id, approve: true });
@@ -256,7 +241,6 @@ describe("a long run of a Chief setting up projects", () => {
       const staffed = seats().some((seat) => seat.role !== "chief" && seat.id !== w.lead.id);
       const scope = chance(3) ? { all: true as const } : staffed && chance(2) ? { staff: true as const } : { session: pick(seats()).handle as string };
       if (chance(3)) {
-        // Tiến trình chết giữa một lần dừng: mốc đã nằm trong sổ cái, và lần khởi động sau dừng nốt.
         await killDuring(() => w.orchestrator.haltSeats(scope));
         seen.killedMidHalt++;
       } else await w.orchestrator.haltSeats(scope);
@@ -269,7 +253,6 @@ describe("a long run of a Chief setting up projects", () => {
       for (const handle of resumed) resumedTimes.set(handle, (resumedTimes.get(handle) ?? 0) + 1);
       seen.resumes++;
     };
-    /** Chief xin dừng các ghế dưới nó. Ngoài hai lý do của `attempt`, lời xin còn bị từ chối khi không còn gì để dừng hoặc người vừa từ chối đúng việc đó. */
     const askToStop = async () => {
       if (asked.length >= 4 || asked.some((item) => item.kind === "stop") || halted(chief)) return;
       const under = seats().filter((seat) => seat.role !== "chief" && seat.id !== w.lead.id);
@@ -278,14 +261,12 @@ describe("a long run of a Chief setting up projects", () => {
       if (result.isError) return void assert.match(result.text, /is halted already|The user refused exactly this/, result.text);
       asked.push({ id: itemOf(result.text), kind: "stop", fate: fate(), job: null });
     };
-    /** lead-1 không giữ việc gì: người dùng nó để tiêu token, cho trần ngày chạm. */
     const spend = async (tokens: number) => {
       const before = w.ledger.usageDay(dayOf(now())).tokens;
       await w.say(`[[tokens:${tokens}]] ${reply("NOTED")}`, fresh(w.lead));
       await until(() => w.ledger.usageDay(dayOf(now())).tokens === before + tokens, `${tokens} tokens are counted`);
       track();
     };
-    /** Không phiên nào dưới một ghế bị dừng còn ở trong một lượt. Lượt do người mở (lời nói với Chief, với lead-1) đã xong trước khi tới đây. */
     const still = async () => {
       for (const session of w.ledger.listOpenSessions().filter(halted)) {
         const live = await w.host.getSession(session.hostSessionId);
@@ -299,7 +280,7 @@ describe("a long run of a Chief setting up projects", () => {
         await step(job);
         if (chance(25)) await kill();
       }
-      // Mọi lời xin của vòng này được quyết trước khi thời gian trôi: chỉ lời xin người cố ý bỏ mặc mới hết hạn.
+      // Every request of this round is decided before time moves: only those the user deliberately ignores expire.
       if (chance(7)) await askToStop();
       await decide();
       if (chance(4)) await haltSome();
@@ -308,12 +289,10 @@ describe("a long run of a Chief setting up projects", () => {
       if (chance(3)) await resumeSome();
       if (!closedToday() && chance(9)) await spend(CAP + w.ledger.usageDay(dayOf(now())).added - w.ledger.usageDay(dayOf(now())).tokens + 1_000);
       else if (closedToday() && chance(3)) {
-        // Cửa mở lại theo một trong hai cách: người cho thêm, hoặc sang ngày mới.
         if (chance(2)) w.orchestrator.addEnvironmentBudget(20_000);
         else advance(24 * HOUR);
         track();
       }
-      // Thỉnh thoảng một đêm dài trôi qua: lời xin không ai quyết hết hạn.
       if (asked.some((item) => item.fate === "lapse") && chance(3)) advance(25 * HOUR);
       else advance(2 * MINUTE);
       track();
@@ -321,14 +300,14 @@ describe("a long run of a Chief setting up projects", () => {
       await w.orchestrator.settled();
       await still();
     }
-    // Kết: mọi ghế chạy lại, cửa mở, và không lời xin nào còn chờ.
     for (const item of asked) if (item.fate === "lapse") item.fate = "deny";
     await decide();
     if (w.ledger.haltedSeats().length > 0) for (const handle of w.orchestrator.resumeSeats({ all: true }).resumed) resumedTimes.set(handle, (resumedTimes.get(handle) ?? 0) + 1);
     advance(24 * HOUR);
     track();
-    // Một lần đóng cửa được dựng, không chờ may rủi: mọi ghế đang chạy và cửa đang mở; người tiêu quá trần, và lời giao việc của
-    // lead-1 bị từ chối vì trần chứ không vì lý do nào khác. Sang ngày mới, lead-1 nghe đúng một lần rằng việc lại được nhận.
+    // A cap closing built on purpose, not left to chance: every seat running and the cap open; the user spends past the cap, and
+    // lead-1's delegation is refused for the cap, not for another reason. On the next day lead-1 hears exactly once that work is taken
+    // again.
     await spend(CAP + 1_000);
     assert.equal(await attempt(w.lead, "delegate_agent", { agent_type: "implementer", title: "After the limit", task: busy("OK", TURN_MS), acceptance: [DONE] }), null);
     advance(24 * HOUR);
@@ -352,7 +331,6 @@ describe("a long run of a Chief setting up projects", () => {
       `the run exercised what it claims (${JSON.stringify(seen)})`,
     );
 
-    // Mỗi dự án: đúng một repo với một commit gốc, file của nó trên main, không thư mục tạm nào nằm lại.
     for (const job of jobs) {
       assert.equal(sh(job.dir, "show", "main:parts/word.txt"), job.word);
       assert.equal(sh(job.dir, "rev-list", "--max-parents=0", "--count", "main"), "1");
@@ -361,10 +339,8 @@ describe("a long run of a Chief setting up projects", () => {
     assert.deepEqual(readdirSync(base).sort(), jobs.map((job) => path.basename(job.dir)).sort(), "nothing but the repositories is left beside them");
     assert.deepEqual(trusted.length, PROJECTS, "each repository was trusted once");
 
-    // Mỗi lời xin: Chief đọc kết cục của nó đúng một lần.
     const toChief = await w.inboxOf(fresh(chief));
     for (const item of settledItems) assert.equal(toChief.filter((text) => text.includes(`(item ${item.id})`)).length, 1, `the outcome of item ${item.id} (${item.kind}, ${item.fate})`);
-    // Mỗi lần được cho chạy lại: đúng một tin nói ghế đã bị dừng. Mỗi lần cửa mở lại: đúng một tin cho ghế từng bị từ chối.
     const lasting = [fresh(chief), fresh(w.lead), ...jobs.map((job) => named(job.manager as string))];
     for (const seat of lasting) {
       const mail = await w.inboxOf(seat);

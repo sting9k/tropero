@@ -9,27 +9,25 @@ import { criterionId, describeAge, gateVerdict, listPaths, plural, quoteAgentTex
 import type { Approvals, DecideInput } from "./approvals.ts";
 import type { Decision, InboxItem, Landing, OrchestratorLimits, Submitted } from "./types.ts";
 
-/** Loại mục chờ duyệt: một lần tích hợp cần người (D73, D75). */
 export const INTEGRATE = "integrate";
-/** `kind` của tin báo một Lead về kết cục của lần nộp. */
 export const WORK_RETURN_KIND = "work_return";
 export const WORK_INTEGRATED_KIND = "work_integrated";
-/** Sự kiện của báo cáo lên Manager (D76) do hàng đợi này sinh ra. */
 export const READY = "ready";
 export const INTEGRATED = "integrated";
 export const DECISION_VOID = "decision_void";
 export const RETURNED_OFTEN = "returned_often";
 export const BLOCKED = "blocked";
 
-/** Git báo lỗi: thử lại sau chừng này. Chờ người hoặc chờ thứ chỉ người sửa được: xét lại thưa hơn. */
+/**
+ * When Git fails: retry after this long. Waiting on the user, or on something only the user can fix: check again less often.
+ */
 const RETRY_MS = 60_000;
 const RECHECK_MS = 10 * 60_000;
-/** Số lần một lần nộp được xử lý trong một lượt chạy hàng đợi trước khi phải nghỉ: một vòng lặp do lỗi không chiếm tiến trình. */
+/** Steps for one submission in one queue run before a pause: an error loop does not hold the process. */
 const STEPS_PER_RUN = 3;
-/** Xét một lần nộp hỏng chừng này lần liền (Git, đĩa) thì không còn là chập chờn: Manager được báo. */
+/** This many failed checks in a row (Git, disk) is no longer flakiness: the Manager is told. */
 const STUMBLES_TOLD = 3;
 const LISTED_FILES = 40;
-/** Số tên file của một lần nộp được kể cho người quyết. */
 const LISTED_CHANGED = 20;
 const LISTED_SUBMISSIONS = 5;
 
@@ -39,36 +37,26 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 const seconds = (ms: number) => `${(ms / 1_000).toFixed(ms < 10_000 ? 1 : 0)} s`;
 
 /**
- * Dữ kiện của một lần nộp đã qua bước xét, do tropero đo từ Git và từ mã thoát của các lệnh: thứ Manager và người đọc khi quyết.
- * Nằm trong `submissions.detail` từ lúc lần nộp sang `waiting`.
+ * Facts tropero measured from Git and the commands' exit codes: what the Manager and the user read when deciding. In
+ * `submissions.detail` from the time the submission moves to `waiting`.
  */
 interface Checked {
-  /** Tổ tiên chung của nhánh và nhánh đích: phần chênh được đo từ đây. */
   base: string;
-  /** Ứng viên là commit merge do tropero dựng, không phải chính đầu nhánh. */
   merged: boolean;
   files: number;
   insertions: number;
   deletions: number;
-  /** Tên các file đã đổi, nhiều nhất `LISTED_CHANGED` cái đầu. */
   changed?: string[];
-  /** Số cổng người khai ở nhánh đích lúc xét, kể cả lệnh dựng; 0: không lệnh nào của người đã chạy. */
   gates: number;
-  /** Người đã `tropero trust` dự án. Chưa thì file khai báo không được đọc, và không lệnh nào trong đó chạy (D80). */
+  /** Whether the user trusts the project (D80). If not, the declaration file is not read and none of its commands run. */
   trusted: boolean;
-  /** Vì sao lần tích hợp này cần cả người duyệt, viết thành vế câu; `null`: quyết định của Manager là đủ. */
   human: string | null;
-  /** File dưới `.tropero/` mà nhánh đổi. */
   declared: string[];
-  /** Người đã duyệt. Đi theo lần nộp khi nó được xét lại vì nhánh đích đổi: người duyệt việc đưa đúng commit này vào. */
   approved: boolean;
-  /** Đang chờ gì trên đường vào nhánh đích: người duyệt, hay checkout của người sạch lại. */
   hold: "user" | "checkout" | null;
-  /** Thư mục của người đã được tiến cùng nhánh đích. */
   checkout?: string | null;
 }
 
-/** Dữ kiện của một lần bị trả về, nằm trong `submissions.detail`: đủ để dựng lại tin đã gửi Lead. */
 interface Returned {
   files?: string[];
   now?: string | null;
@@ -79,47 +67,35 @@ export interface SubmissionDeps {
   ledger: Ledger;
   clock: Clock;
   limits: OrchestratorLimits;
-  /** Thư mục của tropero trên máy này; `null`: tầng Manager đang tắt, không lần nộp nào được nhận hay xét. */
   dir: string | null;
-  /** Bật khi tiến trình tắt: cổng đang chạy bị dừng, và lần nộp đang xét dở quay lại hàng đợi. */
   closing: AbortSignal;
-  /** Xếp một vòng xử lý: có báo cáo mới cho một Manager. */
   wake(): void;
-  /** Xếp một vòng xử lý cho một phiên: có tin mới cho nó trong hộp thư đi. */
   touch(id: SessionId): void;
   approvals: Approvals;
   onError(error: unknown): void;
-  /** Điều người khai cho dự án ở một commit; dự án chưa được tin thì là các mặc định (D74, D80). */
+  /** Defaults when the project is not trusted (D74, D80). */
   declared(project: string, commit: string): Promise<Declared>;
   trusted(project: string): boolean;
-  /** Hàng chạy cổng của các dự án, dùng chung với các nhóm ứng viên. */
   gates: GateLine;
-  /** Các chỗ một bộ lời khai không khớp với tiêu chí của phân công. */
   claimProblems(callerId: SessionId, acceptance: string[], criteria: CriterionClaim[]): string[];
 }
 
 /**
- * Hàng đợi nộp và tích hợp của các dự án (D75). Lead nộp một đầu nhánh; tropero xét nó (làn, ứng viên trên nhánh đích, cổng của
- * người trên đúng ứng viên đó); Manager quyết; tropero ghi ref và chứng minh bằng quan hệ tổ tiên.
- *
- * Mỗi dự án xét từng lần nộp một, vì các cổng dùng chung một worktree. Việc ghi ref của một dự án cũng đi từng cái một.
- * Mọi bước đổi trạng thái trong sổ cái bằng phép "so rồi đổi": Lead nộp bản mới, phân công kết thúc hay tiến trình chết giữa chừng
- * thì bước đang chạy dở tự bỏ, và lần chạy sau làm tiếp từ thứ sổ cái ghi.
+ * The submission and integration queue of every project (D75). A Lead submits a branch head; tropero checks it (lane, candidate on
+ * the target branch, the user's gates on exactly that candidate); the Manager decides; tropero writes the ref and proves it by
+ * ancestry. Each project checks one submission at a time, because the gates share one worktree. A project's ref writes also go one
+ * at a time. Every state change in the ledger is compare-and-set: if the Lead submits again, the assignment ends or the process
+ * dies halfway, the running step gives up, and the next run continues from what the ledger says.
  */
 export class Submissions {
   private readonly deps: SubmissionDeps;
   private readonly ledger: Ledger;
   private readonly store: WorkStore;
   private readonly clock: Clock;
-  /** Dự án đang có một lượt chạy hàng đợi. */
   private readonly draining = new Map<string, Promise<void>>();
-  /** Việc ghi ref đang chạy hoặc đang chờ của từng dự án, nối đuôi nhau. */
   private readonly lines = new Map<string, Promise<unknown>>();
-  /** Lần nộp đang được xét của từng dự án, và cách dừng các lệnh đang chạy cho nó. */
   private readonly checks = new Map<string, { id: number; abort: AbortController }>();
-  /** Lần nộp chưa làm tiếp được: lúc sớm nhất được xét lại. Vô cực: chờ người quyết. */
   private readonly holds = new Map<number, number>();
-  /** Số lần liền việc xét một lần nộp hỏng giữa chừng. */
   private readonly stumbles = new Map<number, number>();
 
   constructor(deps: SubmissionDeps) {
@@ -129,12 +105,10 @@ export class Submissions {
     this.clock = deps.clock;
   }
 
-  /** Còn việc đang chạy ở nền. */
   get busy(): boolean {
     return this.draining.size > 0 || this.lines.size > 0;
   }
 
-  /** Số mục trong các bảng trong bộ nhớ, cho số đo nội bộ. */
   get counts(): { queues: number; holds: number } {
     return { queues: this.draining.size + this.lines.size + this.checks.size, holds: this.holds.size };
   }
@@ -143,12 +117,14 @@ export class Submissions {
     while (this.busy) await Promise.all([...this.draining.values(), ...this.lines.values()]);
   }
 
-  /** Lúc khởi động: lần nộp đang xét dở là của một tiến trình đã chết. Nó được xét lại từ đầu; các lần chạy cổng cũ ở lại làm lịch sử. */
+  /**
+   * At start, a submission being checked belonged to a dead process. It is checked again from the start; the old gate runs stay as
+   * history.
+   */
   recover(): void {
     this.store.requeueChecking();
   }
 
-  /** Vòng quét: cho hàng đợi của mọi dự án còn việc chạy tiếp, và bỏ mốc chờ của những lần nộp đã có kết cục. */
   advance(): void {
     for (const id of this.holds.keys()) {
       const state = this.store.getSubmission(id)?.state;
@@ -158,11 +134,10 @@ export class Submissions {
     for (const project of this.store.projectsWithPendingSubmissions()) this.kick(project);
   }
 
-  // --- Nộp ---
 
   /**
-   * Nhận một lần nộp của Lead mang phân công. Bị từ chối khi lời khai không khớp tiêu chí, khi thư mục còn thứ chưa commit, và
-   * khi nhánh không có gì mới so với nhánh đích. Trả về ngay; việc xét chạy ở nền và kết cục tới Lead bằng tin.
+   * Refused when the claims do not match the criteria, when the folder has uncommitted changes, and when the branch has nothing new
+   * over the target. Returns at once; the check runs in the background and the outcome reaches the Lead as a message.
    */
   async submit(lead: SessionRow, assignment: AssignmentRow, worktree: WorktreeRow, claims: Claims): Promise<Submitted> {
     const operation = "tool.submit_work";
@@ -205,7 +180,7 @@ export class Submissions {
     }
     const declared = tip === null ? null : await this.deps.declared(project, tip);
 
-    // Sau các lần chờ Git: phân công có thể vừa kết thúc, và một quyết định có thể vừa tới.
+    // After the waits on Git: the assignment may have just ended, and a decision may have just arrived.
     if (this.store.getAssignment(assignment.id)?.state !== "open") throw refuse("Your assignment has ended, so nothing more can be submitted for it.", "End your turn.");
     integrating();
     const { submission, withdrawn } = this.store.submit({ assignmentId: assignment.id, head, claims });
@@ -222,14 +197,13 @@ export class Submissions {
     };
   }
 
-  /** Bỏ mọi thứ trong bộ nhớ về một lần nộp vừa bị rút, và dừng các lệnh đang chạy cho nó. */
   private forget(project: string, id: number): void {
     this.holds.delete(id);
     const running = this.checks.get(project);
     if (running?.id === id) running.abort.abort();
   }
 
-  /** Phân công kết thúc (gọi trong giao dịch đóng ghế): lần nộp còn trong hàng đợi bị rút, và mục chờ duyệt của nó bị huỷ. */
+  /** Called in the transaction that closes the seat. */
   abandon(assignment: AssignmentRow): void {
     const standing = this.store.standingSubmission(assignment.id);
     if (!standing) return;
@@ -238,35 +212,30 @@ export class Submissions {
     this.forget(assignment.project, standing.id);
   }
 
-  // --- Hàng đợi của một dự án ---
 
-  /** Cho hàng đợi của một dự án chạy, nếu nó chưa chạy. */
   private kick(project: string): void {
     if (this.deps.dir === null || this.deps.closing.aborted || this.draining.has(project)) return;
     const run = this.drain(project)
       .catch((error: unknown) => this.deps.onError(error))
       .finally(() => {
         this.draining.delete(project);
-        // Một lần nộp tới đúng lúc lượt này vừa thấy hàng trống: chạy thêm một lượt cho nó.
+        // A submission arrived just as this run saw an empty queue: run once more for it.
         if (this.next(project) !== undefined) this.kick(project);
       });
     this.draining.set(project, run);
   }
 
-  /** Lần nộp cũ nhất của dự án mà tropero làm tiếp được ngay lúc này. */
   private next(project: string): SubmissionRow | undefined {
     if (this.deps.closing.aborted) return undefined;
     const now = this.clock.now();
     return this.store.pendingSubmissions(project).find((submission) => (this.holds.get(submission.id) ?? 0) <= now && !this.halted(submission.assignmentId));
   }
 
-  /** Lead của phân công này đang bị người dừng (D102): lần nộp của nó nằm yên tới khi nó chạy lại. */
   private halted(assignmentId: number): boolean {
     const leadId = this.store.getAssignment(assignmentId)?.leadId ?? null;
     return leadId !== null && this.ledger.getSession(leadId)?.haltedAt != null;
   }
 
-  /** Các Lead này vừa bị dừng: lệnh đang chạy cho lần nộp của chúng dừng ngay, và lần nộp về lại hàng đợi. */
   release(leads: ReadonlySet<SessionId>): void {
     for (const running of this.checks.values()) {
       const submission = this.store.getSubmission(running.id);
@@ -292,7 +261,6 @@ export class Submissions {
     }
   }
 
-  /** Chạy một việc ghi ref của dự án sau mọi việc ghi ref đã xếp trước nó. */
   private inLine<T>(project: string, run: () => Promise<T>): Promise<T> {
     const next = (this.lines.get(project) ?? Promise.resolve()).then(run, run);
     const tail: Promise<unknown> = next
@@ -304,7 +272,6 @@ export class Submissions {
     return next;
   }
 
-  // --- Xét một lần nộp ---
 
   private async check(id: number): Promise<void> {
     if (!this.store.moveSubmission(id, ["queued"], "checking")) return;
@@ -319,19 +286,20 @@ export class Submissions {
       await this.examine(submission, assignment, worktree, running.abort.signal);
       this.stumbles.delete(id);
     } catch (error) {
-      // Git hỏng hay đĩa đầy: lần nộp quay lại hàng đợi, và được xét lại sau.
+      // Git failed or the disk is full: the submission goes back to the queue and is checked again later.
       this.holds.set(id, this.clock.now() + RETRY_MS);
       if (this.deps.closing.aborted) return;
       this.deps.onError(error);
       const stumbles = (this.stumbles.get(id) ?? 0) + 1;
       this.stumbles.set(id, stumbles);
-      // Hỏng mãi cùng một chỗ thì chỉ người sửa được: Manager được báo một lần cho mỗi lý do, và lần nộp vẫn được xét lại.
+      // Failing at the same place again and again means only the user can fix it: the Manager is told once per reason, and the
+      // submission is still checked again.
       if (stumbles >= STUMBLES_TOLD) this.park(this.store.getSubmission(id) as SubmissionRow, `tropero could not run its checks (${truncateMiddle(messageOf(error), 300)})`);
     } finally {
       this.deps.closing.removeEventListener("abort", stop);
       this.checks.delete(assignment.project);
-      // Bị ngắt vì nhánh đích vừa đổi, hoặc hỏng: về lại hàng đợi. Lần nộp đã có kết cục thì ở yên.
-      // Tiến trình đang tắt thì không ghi gì nữa: `recover` của lần chạy sau đưa nó về hàng đợi.
+      // Aborted because the target branch moved, or failed: back to the queue. A submission with an outcome stays put.
+      // Shutting down: write nothing more; the next start's `recover` puts it back in the queue.
       if (!this.deps.closing.aborted) this.store.moveSubmission(id, ["checking"], "queued");
     }
   }
@@ -340,12 +308,12 @@ export class Submissions {
     const { id, head } = submission;
     const project = assignment.project;
     const target = worktree.target as string;
-    // Sau mỗi lần chờ Git hay chờ một lệnh: lần nộp còn là của lượt xét này thì mới được ghi gì vào sổ cái.
+    // After every wait on Git or a command: write to the ledger only if the submission still belongs to this check.
     const mine = () => !signal.aborted && this.store.getSubmission(id)?.state === "checking";
 
     const tip = await resolveCommit(project, target);
     const now = await resolveCommit(project, `refs/heads/${worktree.branch}`);
-    // Cổng, chế độ ghép và ai duyệt: đọc ở đầu nhánh đích, không bao giờ ở nhánh được nộp (D74).
+    // Gates, merge mode and who approves: read at the head of the target branch, never on the submitted branch (D74).
     const declared = tip === null ? null : await this.deps.declared(project, tip);
     if (!mine()) return;
     if (tip === null || declared === null) return this.park(submission, `the target branch ${shortRef(target)} no longer exists in the repository`);
@@ -358,7 +326,7 @@ export class Submissions {
     if (!mine()) return;
     const lane = assignment.brief.writes;
     if (lane !== null) {
-      // Làn tính từ thư mục làm việc của Lead; Git tính từ gốc repo.
+      // The lane is relative to the Lead's working folder; Git is relative to the repo root.
       const inside = path.relative(worktree.path, assignment.cwd).split(path.sep).join("/");
       const prefix = inside === "" ? "" : `${inside}/`;
       const outside = changed.filter((file) => {
@@ -404,7 +372,8 @@ export class Submissions {
       approved: before?.approved === true,
       hold: null,
     };
-    // Đã có quyết định từ trước (nhánh đích đổi sau khi Manager quyết): quyết định là về đúng commit này, nên không hỏi lại.
+    // Already decided (the target moved after the Manager decided): the decision is about exactly this commit, so it is not asked
+    // again.
     const decided = submission.decidedBy !== null;
     const moved = this.ledger.transaction(() => {
       if (!this.store.moveSubmission(id, ["checking"], decided ? "integrating" : "waiting", { targetAt: tip, candidate: candidate.commit, detail: checked })) return false;
@@ -416,8 +385,8 @@ export class Submissions {
   }
 
   /**
-   * Một lần nộp chưa xét được vì một thứ chỉ người sửa được (nhánh đích mất, file khai báo hỏng): nó ở lại hàng đợi, được xét lại
-   * thưa, và Manager được báo một lần cho mỗi lý do.
+   * A submission that cannot be checked because of something only the user can fix (target branch gone, broken declaration file): it
+   * stays queued, is checked again rarely, and the Manager is told once per reason.
    */
   private park(submission: SubmissionRow, why: string): void {
     const told = (submission.detail as { waiting?: string } | null)?.waiting === why;
@@ -430,7 +399,6 @@ export class Submissions {
     if (parked && !told) this.deps.wake();
   }
 
-  /** Ghế Manager mà một Lead đang trả lời: Manager đang mở của dự án, không có thì là ghế đã giao việc. */
   private managerOf(assignment: AssignmentRow): string {
     const open = this.ledger.openSeats().find((seat) => seat.role === "manager" && seat.project === assignment.project);
     return open?.handle ?? this.ledger.getSession(assignment.delegatedBy)?.handle ?? "the Manager";
@@ -453,8 +421,8 @@ export class Submissions {
   }
 
   /**
-   * Trả một lần nộp về Lead của nó: ghi lý do và dữ kiện, đếm thêm một lần bị trả, và báo Lead bằng một tin mở lượt.
-   * Manager chỉ được báo khi quyết định của chính nó vừa mất hiệu lực, hoặc khi nhánh bị trả quá nhiều lần liền (D75).
+   * Records the reason and facts, counts one more return, and tells the Lead in a message that opens a turn. The Manager is told
+   * only when its own decision just lost effect, or when the branch was returned too many times in a row (D75).
    */
   private sendBack(submission: SubmissionRow, from: "checking" | "integrating", reason: ReturnReason, facts: Returned, built: { targetAt?: string; candidate?: string } = {}): void {
     const assignment = this.store.getAssignment(submission.assignmentId) as AssignmentRow;
@@ -478,11 +446,10 @@ export class Submissions {
     this.deps.wake();
   }
 
-  // --- Quyết định và việc ghi ref ---
 
   /**
-   * Quyết định của Manager (hoặc của người, thay nó) cho một lần nộp đang chờ. `head` phải là commit của đúng lần nộp đó:
-   * một quyết định về bản đã cũ bị từ chối. Trả về khi ref đã ghi xong, hoặc khi biết vì sao chưa ghi được.
+   * `head` must be the commit of exactly that submission: a decision about an older version is refused. Returns when the ref is
+   * written, or when it is known why not.
    */
   async integrate(by: string, assignment: AssignmentRow, input: { head: string; byUser: boolean }): Promise<Landing> {
     const operation = "tool.integrate_branch";
@@ -510,7 +477,7 @@ export class Submissions {
         `Read the latest work report about ${handle}, which is about that commit, and decide on it only after checking it.`,
       );
     }
-    // Người tự gõ quyết định này ở dòng lệnh, với đúng commit: đó đã là lời duyệt của họ.
+    // The user typed this decision on the command line, with the exact commit: that is their approval already.
     const detail = input.byUser ? { detail: { ...(submission.detail as Checked), approved: true } } : {};
     if (!this.store.moveSubmission(submission.id, ["waiting"], "integrating", { decidedBy: by, ...detail })) {
       throw refuse("invalid_request", `The submission of ${handle} changed while you were deciding.`, "Call list_staff to see where it stands.");
@@ -519,8 +486,8 @@ export class Submissions {
   }
 
   /**
-   * Đưa một lần nộp đã có quyết định vào nhánh đích (D75). Gọi lại bao nhiêu lần cũng được: mỗi lần làm tiếp từ thứ Git và sổ cái
-   * cho thấy. `report`: người đã quyết không đang chờ lời gọi này, nên Manager được báo kết cục bằng một báo cáo.
+   * Brings a decided submission into the target branch (D75). Safe to call any number of times: each call continues from what Git
+   * and the ledger show. `report`: whoever decided is not waiting on this call, so the Manager gets the outcome as a report.
    */
   private async land(id: number, report: boolean): Promise<Landing> {
     const submission = this.store.getSubmission(id);
@@ -535,8 +502,9 @@ export class Submissions {
     try {
       const now = await resolveCommit(project, `refs/heads/${worktree.branch}`);
       if (this.deps.closing.aborted) return { state: "failed", reason: "tropero is stopping" };
-      // Người dừng Lead trong lúc lần nộp chờ tới lượt ghi ref hay Git đang đọc nhánh (D102): nhánh đích không đổi sau một lệnh
-      // dừng. Lần nộp ở lại `integrating`, và vòng quét làm tiếp từ đây khi Lead chạy lại. Từ đây tới lệnh ghi ref không còn quãng chờ nào.
+      // The user stopped the Lead while the submission waited for its ref write or Git was reading the branch (D102): the target branch
+      // does not change after a stop. The submission stays `integrating`, and the sweep continues from here when the Lead runs again.
+      // From here to the ref write there is no wait.
       if (this.halted(assignment.id)) return { state: "halted", target };
       if (now !== submission.head) {
         this.sendBack(submission, "integrating", "branch_moved", { now });
@@ -547,14 +515,15 @@ export class Submissions {
         return { state: "approval", approval: approval.id, why: "user", target };
       }
       const advance = await advanceBranch(project, { branch: target, from: submission.targetAt as string, to: candidate, reason: `tropero: integrate ${worktree.branch} (${assignment.handle})` });
-      // Tiến trình đang tắt: ref có thể đã ghi xong. Lần chạy sau thấy nhánh đích đã chứa ứng viên và chỉ còn ghi lại vào sổ cái.
+      // Shutting down: the ref may already be written. The next run sees the target contains the candidate and only records it.
       if (this.deps.closing.aborted) return { state: "failed", reason: "tropero is stopping" };
       if (advance.kind === "dirty_checkout") {
         const approval = this.ask(submission, checked, "checkout", this.describeDirty(submission, assignment, advance));
         return { state: "approval", approval: approval.id, why: "checkout", target };
       }
       if (advance.kind === "moved") {
-        // Nhánh đích đã chứa ứng viên: tiến trình trước ghi ref xong rồi chết trước khi ghi sổ cái. Việc đã xong, chỉ còn ghi lại.
+        // The target already contains the candidate: the previous process wrote the ref and died before the ledger. The work is done; only
+        // the record remains.
         const done = advance.now !== null && (await isAncestor(project, candidate, advance.now));
         if (!done) {
           this.ledger.transaction(() => {
@@ -565,13 +534,13 @@ export class Submissions {
           return { state: "rechecking", target };
         }
       }
-      // Phép chứng minh (D75): đầu nhánh đã nộp là tổ tiên của nhánh đích như nó đang là.
+      // The proof (D75): the submitted head is an ancestor of the target branch as it is now.
       if (!(await isAncestor(project, submission.head, targetRef))) throw new Error(`${target} was moved, but ${short(submission.head)} is not an ancestor of it`);
       if (this.deps.closing.aborted) return { state: "failed", reason: "tropero is stopping" };
       const checkout = advance.kind === "advanced" ? advance.checkout : null;
       const lead = assignment.leadId === null ? null : this.ledger.getSession(assignment.leadId);
       this.ledger.transaction(() => {
-        // Phân công kết thúc đúng lúc ref vừa ghi xong: sự thật là commit đã vào nhánh đích.
+        // The assignment ended just as the ref was written: the truth is that the commit is in the target branch.
         if (!this.store.moveSubmission(id, ["integrating", "withdrawn"], "integrated", { reason: null, integratedAs: candidate, detail: { ...checked, hold: null, checkout } })) return;
         this.cancelApproval(id, "integrated");
         if (lead && lead.closedAt === null) {
@@ -581,7 +550,7 @@ export class Submissions {
         if (report) this.store.insertReport({ assignmentId: assignment.id, event: INTEGRATED, detail: { submission: id } });
       });
       this.holds.delete(id);
-      // Ứng viên của lần nộp đang xét dở trong dự án này được dựng trên nhánh đích cũ: nó được xét lại từ đầu.
+      // The candidate of the submission being checked in this project was built on the old target: it is checked again from the start.
       this.checks.get(project)?.abort.abort();
       if (lead) this.deps.touch(lead.id);
       this.deps.wake();
@@ -593,11 +562,10 @@ export class Submissions {
     }
   }
 
-  // --- Mục chờ người duyệt (D73) ---
 
-  /** Hỏi người về một lần tích hợp; một lần nộp có nhiều nhất một mục đang mở. */
+  /** At most one open item per submission. */
   private ask(submission: SubmissionRow, checked: Checked, why: "user" | "checkout", body: string): ApprovalRow {
-    // Chờ người duyệt thì không có gì để xét lại; chờ checkout sạch thì xét lại thưa, vì người có thể tự dọn.
+    // Waiting for the user: nothing to check again. Waiting for a clean checkout: check again rarely, since the user may clean it up.
     this.holds.set(submission.id, why === "user" ? Number.POSITIVE_INFINITY : this.clock.now() + RECHECK_MS);
     return this.deps.approvals.put(
       { kind: INTEGRATE, project: this.store.getAssignment(submission.assignmentId)?.project ?? null, subject: `submission:${submission.id}`, askedBy: null, body, confirm: null },
@@ -615,7 +583,6 @@ export class Submissions {
     return approval.kind === INTEGRATE && Number.isInteger(id) ? this.store.getSubmission(id) : null;
   }
 
-  /** Các cổng đã chạy cho một lần nộp, mỗi cổng một dòng với kết luận của nó. */
   private gateLines(submission: SubmissionRow, checked: Checked, yours: boolean): string[] {
     const runs = this.gateRuns(submission);
     if (runs.length > 0) return runs;
@@ -624,7 +591,6 @@ export class Submissions {
     return [checked.trusted ? `This project declares no gates: ${none}.` : `${yours ? "You have" : "The user has"} not trusted this project ("tropero trust"), so tropero did not read its .tropero/project.json: ${none}.`];
   }
 
-  /** Kết luận của từng lệnh đã chạy trên ứng viên của một lần nộp: lần thử cuối của mỗi lệnh. Rỗng khi không lệnh nào chạy trên nó. */
   private gateRuns(submission: SubmissionRow): string[] {
     const last = new Map<string, GateRunRow>();
     for (const run of this.store.gateRunsOf(submission.id)) if (run.commit === submission.candidate) last.set(run.gate, run);
@@ -640,7 +606,6 @@ export class Submissions {
     });
   }
 
-  /** Điều tropero đã đo về một lần nộp, cho Manager và cho người: ứng viên, phần chênh, làn, cổng. */
   private measured(submission: SubmissionRow, assignment: AssignmentRow, worktree: WorktreeRow, checked: Checked, yours: boolean): string[] {
     const target = shortRef(worktree.target as string);
     const lane = assignment.brief.writes;
@@ -660,7 +625,8 @@ export class Submissions {
       ...this.measured(submission, assignment, worktree, checked, true),
       ...(checked.declared.length > 0 ? ["Files under .tropero/ that it changes:", ...checked.declared.slice(0, LISTED_FILES).map((file) => `- ${quotePath(file)}`)] : []),
       `See the whole change with: git --git-dir=${assignment.project} diff ${submission.targetAt} ${submission.candidate}`,
-      // Điều người duyệt là commit của Lead, như quyết định của Manager (D75, D94): nhánh đích đổi thì chính commit đó được xét lại.
+      // The user approves the Lead's commit, like the Manager's decision (D75, D94): if the target moves, that same commit is checked
+      // again.
       `Approve: tropero integrates ${worktree.branch} at ${short(submission.head)} into ${target}; as ${target} stands now, that moves it to the commit above. If ${target} moves first, tropero checks the same commit of ${worktree.branch} again on the new ${target} and integrates it once the checks pass, without asking you again. Deny: nothing is integrated, and ${assignment.handle} is told that you declined.`,
     ].join("\n");
   }
@@ -678,7 +644,6 @@ export class Submissions {
     ].join("\n");
   }
 
-  /** Một mục chờ duyệt về tích hợp, dưới dạng mục của `tropero inbox`. */
   item(approval: ApprovalRow): InboxItem {
     const submission = this.submissionOf(approval);
     const assignment = submission ? this.store.getAssignment(submission.assignmentId) : null;
@@ -705,21 +670,21 @@ export class Submissions {
     };
   }
 
-  /** Quyết định của người về một lần tích hợp đang chờ họ. Từ chối thì lần nộp về lại Lead với lý do `declined`. */
+  /** Refused: the submission goes back to the Lead with reason `declined`. */
   async decide(approval: ApprovalRow, { approve }: DecideInput): Promise<Decision> {
     const operation = "orchestrator.decide";
     const gone = () => new TroperoError({ category: "invalid_request", operation, message: `Item ${approval.id} is no longer waiting: the submission it was about has moved on.`, nextAction: 'Run "tropero inbox" to see what is still waiting.' });
     const first = this.submissionOf(approval);
     const assignment = first ? this.store.getAssignment(first.assignmentId) : null;
     if (!first || !assignment) throw gone();
-    // Một việc ghi ref của dự án đang chạy: chờ nó xong, vì nó có thể vừa đưa đúng lần nộp này vào.
+    // A ref write in this project is running: wait for it, since it may have just brought this very submission in.
     await this.lines.get(assignment.project);
     const submission = this.store.getSubmission(first.id) as SubmissionRow;
     if (submission.state !== "integrating" || this.store.getApproval(approval.id)?.state !== "open") throw gone();
     const worktree = this.store.getWorktree(assignment.worktreeId) as WorktreeRow;
     const what = `the integration of ${worktree.branch} into ${shortRef(worktree.target as string)}`;
     const work = { handle: assignment.handle, branch: worktree.branch };
-    // Quyết định và hiệu lực của nó vào sổ cái cùng lúc: chết ngay sau đây thì người không bị hỏi lại.
+    // The decision and its effect go into the ledger together: a crash right after does not ask the user again.
     const checked = submission.detail as Checked;
     const decided = this.ledger.transaction(() => {
       if (!this.store.decideApproval(approval.id, approve ? "approved" : "denied", "user")) return false;
@@ -733,9 +698,7 @@ export class Submissions {
     return { kind: "integrate", id: approval.id, approved: true, what, work, landing: await this.inLine(assignment.project, () => this.land(submission.id, true)) };
   }
 
-  // --- Báo cáo lên Manager (D76) ---
 
-  /** Lần nộp gần nhất của một phân công nói trong một vế câu. `toManager`: người đọc là Manager (`list_staff`), không phải người đứng ngoài. */
   standing(assignment: AssignmentRow, toManager = true): string {
     const latest = this.store.submissionsOf(assignment.id).at(-1);
     if (!latest) return "nothing submitted yet";
@@ -757,7 +720,7 @@ export class Submissions {
     }
   }
 
-  /** Lần nộp gần nhất của một phân công, nói với phiên mới của Lead mang nó: phiên trước đã nộp, phiên này chưa thấy gì. */
+  /** The previous session submitted; this one has seen nothing yet. */
   forLead(assignment: AssignmentRow): string {
     const latest = this.store.submissionsOf(assignment.id).at(-1);
     if (!latest) return "Nothing has been submitted yet.";
@@ -780,7 +743,6 @@ export class Submissions {
     }
   }
 
-  /** Các lần nộp gần đây của một phân công, cũ trước, và kết luận cổng của lần mới nhất đã được xét: cho `inspect_staff`. */
   history(assignment: AssignmentRow): string[] {
     const all = this.store.submissionsOf(assignment.id);
     if (all.length === 0) return [`${assignment.handle} has submitted nothing yet.`];
@@ -804,7 +766,6 @@ export class Submissions {
     return [...earlier, ...lines, ...gates];
   }
 
-  /** Thân của một báo cáo do hàng đợi này sinh ra, dựng từ sổ cái lúc gửi; `null` với sự kiện của nơi khác. */
   reportBody(report: WorkReportRow, assignment: AssignmentRow): string | null {
     const detail = (report.detail ?? {}) as { submission?: number; returns?: number; why?: string };
     const submission = detail.submission === undefined ? null : this.store.getSubmission(detail.submission);

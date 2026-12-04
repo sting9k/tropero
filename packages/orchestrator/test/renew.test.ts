@@ -13,10 +13,8 @@ function tokenOf(w: World, hostSessionId: World["lead"]["hostSessionId"]): strin
   return /^Bearer (\S+)$/.exec((server?.type === "http" && server.headers?.Authorization) || "")?.[1] ?? "";
 }
 const userMessages = (text: string) => /<user-messages ref="intent:\d+">\n([\s\S]*?)\n<\/user-messages>/.exec(text)?.[1];
-/** Tin của tropero mà phiên host hiện tại của Lead đã nhận, cũ trước. */
 const received = async (w: World) =>
   (await w.host.readTranscript(leadNow(w).hostSessionId, { limit: 200 })).filter((entry) => entry.role === "user" && entry.text.startsWith("[tropero]")).map((entry) => entry.text);
-/** Người nói với phiên host hiện tại của Lead. */
 async function say(w: World, text: string): Promise<void> {
   const id = leadNow(w).hostSessionId;
   await w.host.waitForTurn(id, 2_000);
@@ -24,8 +22,8 @@ async function say(w: World, text: string): Promise<void> {
   await w.host.waitForTurn(id, 2_000);
 }
 /**
- * Phiên cũ của Lead trả lời lời xin ghi chú bàn giao bằng `answer` (một chỉ thị của host giả, ví dụ `Reply with exactly PLAN.`).
- * Trả về số lần nó được hỏi.
+ * The Lead's old session answers the handover-note request with `answer` (a fake-host directive, e.g. `Reply with exactly PLAN.`).
+ * Returns how many times it was asked.
  */
 function scriptNote(w: World, answer: string): { asked: number } {
   const seen = { asked: 0 };
@@ -46,9 +44,9 @@ describe("renewing a lead", () => {
     const mapper = await w.delegate("scout", "Map the module", reply("MAPPED"));
     await w.report(mapper, "The module has THREE parts.");
     await until(async () => (await w.deliveries("scout-1")) === 1, "the first result reaches the lead");
-    // Lượt của agent này dài hơn mọi bước cho tới lúc nó báo cáo, và báo cáo chỉ được chốt khi lượt kết thúc.
+    // This agent's turn outlasts every step until it reports, and the report is settled only when the turn ends.
     const builder = await w.delegate("implementer", "Build it", busy("BUILT", 1_500), { writes: ["src"] });
-    // Nói sau lần giao gần nhất: lời này mới chỉ nằm trong transcript của phiên cũ.
+    // Said after the latest delegation: these words are only in the old session's transcript so far.
     await w.say("And keep the changelog current.");
     const note = scriptNote(w, "Reply with exactly PLAN-B-NEXT.");
 
@@ -109,7 +107,6 @@ describe("renewing a lead", () => {
     ].join("\n");
     assert.match(spec?.prompt ?? "", new RegExp(`^${escape(expected).replace("AGE", "\\d+s")}$`));
 
-    // Agent đang chạy không bị đụng tới; sau một lần khởi động lại, kết quả của nó tới phiên mới.
     assert.equal((await w.host.getSession(builder.hostSessionId))?.status, "running");
     w.crash();
     await w.boot();
@@ -117,7 +114,6 @@ describe("renewing a lead", () => {
     await until(async () => (await received(w)).some((text) => text.includes('<agent-result agent="implementer-1"') && text.includes("Built it.")), "the result reaches the new session");
     assert.equal((await w.host.readTranscript(old, { limit: 200 })).some((entry) => entry.text.includes("Built it.")), false);
 
-    // Phiên mới giao việc như phiên cũ, và lời của người từ cả hai phiên đi theo lời giao.
     await say(w, "Now write the docs.");
     const writer = await w.delegate("scout", "Docs", busy("DOCS", 5_000), {}, lead);
     assert.equal(
@@ -189,7 +185,7 @@ describe("renewing a lead", () => {
     const first = w.orchestrator.renewSeat({ session: "lead-1" });
     await until(() => note.asked === 1, "the first renewal to ask for the note");
     assert.deepEqual(await refusal({ session: "lead-1" }), ["agent_busy", "lead-1 is already being renewed.", "Wait for that renewal to finish."]);
-    // Agent tạo ra lúc này sẽ nằm dưới phiên host sắp bị dừng.
+    // An agent created now would sit under the host session that is about to be stopped.
     const refused = await w.tool(w.lead, "delegate_agent", { agent_type: "scout", title: "Two", task: reply("B"), acceptance: ["The task is done."] });
     assert.equal(refused.isError, true);
     assert.match(refused.text, /lead-1 is being moved to a new session, so no agent can be started for it right now\..*Delegate again in a moment\./s);
@@ -231,7 +227,6 @@ describe("renewing a lead", () => {
     assert.deepEqual(told.map((entry) => entry.kind), ["renew"], "the user is told once, not at every reading");
     assert.deepEqual(await received(w), [], "the lead itself is not told");
 
-    // Host nén context của Lead: lời khuyên không còn đúng.
     w.host.simulateContext(w.lead.hostSessionId, 60_000);
     assert.deepEqual(advice(), []);
     w.host.simulateContext(w.lead.hostSessionId, 180_000);
@@ -250,13 +245,13 @@ describe("what agents send while their lead is being renewed", () => {
     const old = w.lead.hostSessionId;
     const noter = await w.delegate("scout", "Map A", busy("A", 5_000));
     const reporter = await w.delegate("scout", "Map B", reply("B"));
-    // Lead đang bận một lượt dài: ghi chú và kết quả xếp hàng sau lượt đó. Câu này là lời người dùng nên cũng vào bản bàn giao,
-    // và phiên mới bận ngần ấy thời gian ở lượt đầu.
+    // The Lead is in a long turn: the note and the result queue behind it. This sentence is the user's words, so it also goes into the
+    // handover, and the new session is busy just as long on its first turn.
     await w.host.deliver(old, { messageId: "user-busy", text: "[[sleep:1000]] Reply with exactly OK and nothing else.", behavior: "queue" });
     await w.ok(noter, "notify_owner", { message: "NOTE-ONE: the schema changed." });
     await w.report(reporter, "RESULT-B body.");
     await until(() => w.ledger.undeliveredNotices(w.lead.id).length === 1 && w.ledger.undeliveredResults(w.lead.id).length === 1, "both to wait behind the lead's turn");
-    // Phiên host mới mất một lúc mới có; phiên cũ viết xong ghi chú bàn giao thì đã rảnh từ trước đó.
+    // The new host session takes a while to appear; the old one finished its note and was idle well before that.
     const create = w.host.createSession.bind(w.host);
     w.host.createSession = async (spec) => {
       await sleep(400);

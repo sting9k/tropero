@@ -6,7 +6,7 @@ import { formatTokens, isRunning } from "./format.ts";
 import { SYSTEM_PREFIX, redeliveryMessage } from "./messages.ts";
 import type { InboxItem, OrchestratorLimits } from "./types.ts";
 
-/** Tin giao lại cho phiên gốc (D40); `refId` là id của tin gốc. Tin loại này không bao giờ được giao lại. */
+/** A message redelivered to a root session (D40); `refId` is the original's id. This kind is never redelivered. */
 export const REDELIVERY_KIND = "redelivery";
 const MESSAGE_MARKS = /<tropero-message id="([^"]+)"\/>/g;
 
@@ -17,13 +17,13 @@ export interface RootHealthDeps {
   limits: OrchestratorLimits;
   clock: Clock;
   transcriptLimit: number;
-  /** Hàng chờ của người vừa đổi: gọi người về mục mới, quên nhịp gọi của mục đã rời. */
   callHuman(): void;
 }
 
 /**
- * Sức khoẻ của phiên gốc (D40, D50, D51): lượt bị host cắt thì tin đang đọc dở được giao lại một lần; phiên mất khỏi host,
- * lượt hỏng liên tiếp hay context quá lớn thì người được khuyên đổi phiên. tropero không tự thay phiên của Lead.
+ * Root session health (D40, D50, D51): when the host cuts a turn, the message being read is redelivered once; when the session is
+ * gone from the host, turns keep failing, or the context is too large, the user is advised to renew it. tropero never replaces a
+ * Lead's session itself.
  */
 export class RootHealth {
   private readonly deps: RootHealthDeps;
@@ -33,11 +33,9 @@ export class RootHealth {
   private readonly limits: OrchestratorLimits;
   private readonly clock: Clock;
   private readonly transcriptLimit: number;
-  /** Lượt của phiên gốc mà host vừa báo hỏng. Mất khi khởi động lại; khi đó `mend` đọc lượt cuối trong transcript. */
+  /** Lost on restart; then `mend` reads the last turn from the transcript. */
   private readonly cutTurns = new Map<SessionId, string>();
-  /** Phiên gốc mà `mend` đang gửi lại hộp thư, sau khi đã đọc xong lượt bị cắt của nó. */
   private mending: SessionId | null = null;
-  /** Số tin đã xếp giao lại từ lúc tiến trình khởi động. */
   redeliveries = 0;
 
   constructor(deps: RootHealthDeps) {
@@ -50,7 +48,6 @@ export class RootHealth {
     this.transcriptLimit = deps.transcriptLimit;
   }
 
-  /** Host vừa báo lượt `turnId` của phiên gốc này hỏng. */
   noteCut(id: SessionId, turnId: string): void {
     this.cutTurns.set(id, turnId);
   }
@@ -59,19 +56,17 @@ export class RootHealth {
     this.cutTurns.delete(id);
   }
 
-  /** Bỏ thứ đang nhớ về các phiên đã đóng. */
   prune(): void {
     for (const id of this.cutTurns.keys()) if (this.ledger.getSession(id)?.closedAt !== null) this.cutTurns.delete(id);
   }
 
-  /** Số lượt bị cắt đang nhớ, cho số đo nội bộ. */
   get cutTurnCount(): number {
     return this.cutTurns.size;
   }
 
   /**
-   * Ghế có lượt vừa bị host cắt mà `mend` chưa đọc. Tin gửi cho nó lúc này mở ra lượt mới, và không còn chỉ ra được
-   * lượt bị cắt để giao lại thứ ghế đang đọc dở: hộp thư đi giữ tin tới khi `mend` xét xong.
+   * A message sent now would open a new turn, and the cut turn could no longer be found to redeliver what the seat was reading: the
+   * outbox holds messages until `mend` is done.
    */
   awaitsMending(recipient: SessionRow): boolean {
     const cut = isSeat(recipient.role) && (recipient.attention === "turn_lost" || recipient.attention === "turn_failed");
@@ -79,9 +74,9 @@ export class RootHealth {
   }
 
   /**
-   * Lời khuyên đổi phiên vì context lớn là trạng thái suy ra (D50): có khi context của phiên gốc
-   * từ `retireContextTokens` trở lên, mất khi nó tụt xuống dưới hoặc khi phiên đã được đổi.
-   * Lý do nặng hơn (`failing`, `gone`) do `mend` đặt và không bị lý do này đè lên.
+   * Renewing for a large context is derived state (D50): set while the root's context is at or above `retireContextTokens`, gone
+   * when it drops below or the session is renewed. Heavier reasons (`failing`, `gone`) are set by `mend` and are not overwritten by
+   * this one.
    */
   adviseRenew(root: SessionRow, contextTokens: number): void {
     if (root.renewReason !== null && root.renewReason !== "large") return;
@@ -89,17 +84,17 @@ export class RootHealth {
     if (large !== (root.renewReason === "large")) this.advise(root.id, large ? "large" : null);
   }
 
-  /** Đặt hoặc gỡ lời khuyên đổi phiên; người chỉ được báo lúc một lý do mới xuất hiện. */
+  /** The user is told only when a new reason appears. */
   advise(id: SessionId, reason: RenewReason | null): void {
     if (this.ledger.adviseRenew(id, reason)) this.deps.callHuman();
   }
 
   /**
-   * Xét một phiên gốc mang cờ, hoặc đã bị báo là mất khỏi host (D40, D51).
-   * Lượt bị host cắt: mỗi tin của tropero đã vào lượt đó được xếp gửi lại, một lần trong đời tin. Lời mở tropero viết cho ghế
-   * (lời Chief mở nó, lời giao việc, bản bàn giao) được coi như một tin: lượt đọc nó bị cắt thì ghế chưa từng được nói gì.
-   * Lượt bị cắt là lượt đọc một bản gửi lại, hoặc phiên host không còn: người được khuyên đổi phiên.
-   * Cờ luôn được gỡ ở đây; lý do của lời khuyên là thứ ở lại.
+   * Checks a flagged root session, or one reported gone from the host (D40, D51). For a cut turn, each tropero message that went
+   * into it is queued again, once in the message's life. The opening tropero wrote for the seat (the Chief's opening, the brief, the
+   * handover) counts as a message: if the turn that read it was cut, the seat was never told anything. If the cut turn was reading a
+   * redelivery, or the host session is gone, the user is advised to renew. The flag is always cleared here; the advice's reason is
+   * what stays.
    */
   async mend(id: SessionId): Promise<void> {
     const root = this.ledger.getSession(id);
@@ -115,32 +110,35 @@ export class RootHealth {
     this.cutTurns.delete(root.id);
     if (root.attention === null) return;
     if (root.attention !== "turn_failed" && root.attention !== "turn_lost") {
-      // Lượt kết thúc lúc tropero không nghe, hoặc phiên đã có lại trên host: không có gì để giao lại.
+      // The turn ended while tropero was not listening, or the session is back on the host: nothing to redeliver.
       return this.ledger.clearAttention(root.id);
     }
 
-    // Lượt bị cắt được xác định trước khi hộp thư đi gửi gì thêm: một tin gửi lại mở ra lượt mới, và lượt cuối không còn là lượt bị cắt.
+    // Find the cut turn before the outbox sends anything more: a redelivery opens a new turn, and the last turn would no longer be the
+    // cut one.
     const transcript = await this.host.readTranscript(root.hostSessionId, { limit: this.transcriptLimit });
     let cut = known ? transcript.filter((entry) => entry.turnId === known) : [];
-    // Không chỉ ra được lượt bị cắt: lượt cuối là nó, trừ khi phiên đang chạy một lượt mới hơn.
+    // The cut turn could not be pinned down: it is the last turn, unless the session is running a newer one.
     if (cut.length === 0 && !isRunning(live.status)) cut = await this.host.readLastTurn(root.hostSessionId);
-    // Lời mở không qua hộp thư đi nên không mang dấu tin: nó là mục đầu của cả transcript, và do tropero viết.
+    // The opening does not go through the outbox, so it carries no message mark: it is the first entry of the transcript, written by
+    // tropero.
     const first = transcript.length < this.transcriptLimit ? transcript[0] : undefined;
     const unmarked = first?.role === "user" && first.text.startsWith(SYSTEM_PREFIX) && first.text.search(MESSAGE_MARKS) < 0;
     const opening = first && unmarked && cut.some((entry) => entry.role === "user" && entry.text === first.text) ? first.text : null;
-    // Rồi tới hộp thư đi: tin chưa vào lượt nào thì nó tự gửi lại, cùng id. Chỉ tin nó coi là giao xong mới thuộc về bước này.
+    // Then the outbox: a message that went into no turn is sent again by the outbox itself, with the same id. Only messages it counts
+    // as delivered belong to this step.
     this.mending = root.id;
     await this.outbox.flush(root.id).finally(() => (this.mending = null));
     const ids = new Set(cut.filter((entry) => entry.role === "user").flatMap((entry) => [...entry.text.matchAll(MESSAGE_MARKS)].map((match) => match[1] as MessageId)));
     const read = [...ids].flatMap((messageId) => this.ledger.getMessage(messageId) ?? []).filter((message) => message.recipientId === root.id && message.state === "confirmed");
     this.ledger.transaction(() => {
       for (const message of read) {
-        // Bản gửi lại, tin đã bị dọn thân, hoặc tin đã được gửi lại một lần: không gửi nữa.
+        // A redelivery, a message whose body was pruned, or one already redelivered once: do not send again.
         if (message.kind === REDELIVERY_KIND || message.body === "" || this.ledger.messagesByRef(message.id).some((other) => other.kind === REDELIVERY_KIND)) continue;
         this.ledger.enqueueMessage({ recipientId: root.id, kind: REDELIVERY_KIND, body: redeliveryMessage({ role: root.role as SeatRole, error: root.attentionNote, body: message.body }), behavior: "queue", refId: message.id });
         this.redeliveries++;
       }
-      // Cờ được gỡ trong cùng giao dịch này, nên một lượt bị cắt chỉ được xét một lần: lời mở không được xếp gửi lại hai lần.
+      // The flag is cleared in this same transaction, so a cut turn is handled once: the opening is never queued twice.
       if (opening !== null) {
         this.ledger.enqueueMessage({ recipientId: root.id, kind: REDELIVERY_KIND, body: redeliveryMessage({ role: root.role as SeatRole, error: root.attentionNote, body: opening }), behavior: "queue" });
         this.redeliveries++;
@@ -154,10 +152,10 @@ export class RootHealth {
     const handle = root.handle ?? root.id;
     const since = root.renewAdvisedAt ?? this.clock.now();
     const why = root.renewReason ?? "large";
-    // Thứ ở lại khi ghế không nhận được tin: Lead có agent đang làm; ghế giám sát chỉ có thư gửi cho nó.
+    // What stays when the seat cannot get messages: a Lead has agents at work; a supervising seat only has the mail sent to it.
     const kept = root.role === "lead" ? `The agents of ${handle} keep working and their results are kept` : `What is addressed to ${handle} is kept`;
     const keptReports = root.role === "lead" ? `The agents of ${handle} keep working and what they report is kept` : `What is addressed to ${handle} is kept`;
-    // Tin đang nằm yên vì chạm trần (D67). Không có tin nào như vậy thì ghế bị giữ vì host đã từ chối hẳn một tin gửi nó.
+    // A message held because of the cap (D67). If there is none, the seat is held because the host refused a message to it for good.
     const stalled = this.ledger.unconfirmedMessages(root.id).some((message) => message.attempts - message.attemptsBase >= this.limits.deliveryMaxAttempts);
     const words = {
       large: {
@@ -200,7 +198,6 @@ export class RootHealth {
     };
   }
 
-  /** Phiên gốc cần `mend` xét ở vòng này: phiên mang cờ; ở vòng đầy đủ thêm phiên đã bị báo là mất khỏi host. */
   ailing(full: boolean, targets: ReadonlySet<SessionId>): SessionId[] {
     const flagged = this.ledger.sessionsNeedingAttention().filter((row) => isSeat(row.role) && (full || targets.has(row.id)));
     const gone = full ? this.ledger.renewAdvised().filter((row) => row.renewReason === "gone") : [];

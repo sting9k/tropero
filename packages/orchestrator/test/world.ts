@@ -11,7 +11,7 @@ import { Ledger, type SessionRow } from "@tropero/ledger";
 import { Orchestrator, type OrchestratorOptions } from "@tropero/orchestrator";
 import { Runtime, createTrackedSession } from "@tropero/runtime";
 
-// Dừng mọi bộ hẹn giờ sau mỗi ca, để tiến trình kiểm thử thoát ngay khi xong.
+// Stop every timer after each case, so the test process exits as soon as it is done.
 const worlds: Array<() => void> = [];
 afterEach(() => {
   for (const stop of worlds.splice(0)) stop();
@@ -21,19 +21,17 @@ const made: string[] = [];
 after(() => {
   for (const dir of made) rmSync(dir, { recursive: true, force: true });
 });
-/** Một thư mục trống, không thuộc repo Git nào: một dự án riêng. Lead của `world()` nằm ở `/tmp`. */
 export function project(): string {
   const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "tropero-project-")));
   made.push(dir);
   return dir;
 }
 
-/** Chạy Git trong một thư mục và trả đầu ra đã bỏ khoảng trắng hai đầu. */
 export const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
 /**
- * Một repo Git thật với một commit trên `main`: `README.md`, và `.gitignore` bỏ qua `node_modules/` cùng `.env`.
- * `declare`: nội dung `.tropero/project.json`, được commit cùng.
+ * A real Git repo with one commit on `main`: `README.md`, and a `.gitignore` for `node_modules/` and `.env`. `declare`: the
+ * content of `.tropero/project.json`, committed with it.
  */
 export function repo(declare?: unknown): string {
   const dir = path.join(project(), "repo");
@@ -83,23 +81,23 @@ export type Tuning = Partial<
   Pick<OrchestratorOptions, "limits" | "coalesceMs" | "onUnsupported" | "mcpUrl" | "neverStartedGraceMs" | "debounceMs" | "sessionDefaults" | "onNeedsHuman" | "retentionMs" | "expireAfterMs" | "transcriptLimit" | "healthEveryMs" | "modelChoices" | "candidates" | "rosterFor" | "peers" | "work" | "trusted" | "trust" | "distrust" | "home" | "approveWaitMs" | "lead" | "remote" | "triggers" | "attach">
 >;
 
-/** Có URL MCP thì agent có tool của tropero, và phải kết thúc bằng `report_result`. */
+/** With an MCP URL the agent has tropero's tools and must end with `report_result`. */
 export const TOOLS: Tuning = { mcpUrl: "http://127.0.0.1:1/mcp" };
 export const MINUTE = 60_000;
-/** Tiêu chí mặc định của các ca không kiểm tiêu chí. */
 export const DONE = "The task is done.";
-/** Ca nào lái Lead bằng chỉ thị của host giả thì tắt việc chép lời của người, để chỉ thị đó không lọt vào lời giao của agent con. */
+/**
+ * Cases that steer the Lead with fake-host directives turn copying the user's words off, so those directives do not leak into
+ * child briefs.
+ */
 export const NO_INTENT: Tuning = { limits: { intentMaxChars: 0 } };
 
 /**
- * Một "thế giới" kiểm thử. `crash()` bỏ mọi trạng thái trong bộ nhớ; `boot()` dựng lại từ sổ cái, như khởi động lại tiến trình.
- * `resendGraceMs`: ân hạn gửi lại của hộp thư đi, mặc định 0; ca nào cần trạng thái "đã gửi, còn trong ân hạn" thì đặt số dương.
+ * A test "world". `crash()` drops all in-memory state; `boot()` rebuilds from the ledger, like a process restart. `resendGraceMs`:
+ * the outbox's resend grace, 0 by default; a case that needs "sent, still in grace" sets a positive value.
  */
 export async function world(hostOptions: ConstructorParameters<typeof FakeHost>[0] | FakeHost = {}, tuning: Tuning = {}, resendGraceMs = 0) {
-  // Một host có sẵn: một tropero mới (sổ cái mới) trên cùng một host.
   const host = hostOptions instanceof FakeHost ? hostOptions : new FakeHost(hostOptions);
   await host.connect();
-  // Đồng hồ chỉnh được: `advance(ms)` cho thời gian trôi mà không phải chờ thật.
   let skew = 0;
   const clock = { now: () => Date.now() + skew };
   const ledger = Ledger.open(":memory:", { clock });
@@ -107,9 +105,9 @@ export async function world(hostOptions: ConstructorParameters<typeof FakeHost>[
   let runtime!: Runtime;
   let orchestrator!: Orchestrator;
 
-  /** `over`: cấu hình đổi ở lần khởi động này và các lần sau, như khi người sửa cấu hình rồi chạy lại. */
+  /** `over`: configuration changed at this start and later ones, as when the user edits the config and runs again. */
   const boot = async (over: Tuning = {}) => {
-    // Sửa tại chỗ: ca kiểm nào giữ chính đối tượng này và đổi nó giữa hai lần khởi động thì vẫn được như cũ.
+    // Edited in place: a case that holds this very object and changes it between two starts still sees the same object.
     Object.assign(tuning, over);
     runtime = new Runtime({ host, ledger, outbox: { clock, deliverTimeoutMs: 500, resendGraceMs, confirmGraceMs: 300 } });
     orchestrator = new Orchestrator({
@@ -123,7 +121,7 @@ export async function world(hostOptions: ConstructorParameters<typeof FakeHost>[
       sweepMs: 60_000,
       onError: (error) => errors.push(error),
       ...tuning,
-      // Một bước nhảy của đồng hồ giả là agent làm việc suốt quãng đó, không phải máy ngủ.
+      // A jump of the fake clock is the agent working through that span, not the machine sleeping.
       limits: { activeStepMaxMs: 24 * 60 * MINUTE, ...tuning.limits },
     });
     await runtime.start();
@@ -137,7 +135,6 @@ export async function world(hostOptions: ConstructorParameters<typeof FakeHost>[
   worlds.push(() => crash());
 
   const lead = await orchestrator.openSeat({ role: "lead", provider: "fake/model", cwd: "/tmp" });
-  /** Giao một việc với một tiêu chí mặc định. `extra`: `files`, `acceptance`, `constraints`, `writes`; `from`: người giao, mặc định là Lead. */
   const delegate = async (agentType: string, title: string, task: string, extra: string[] | Record<string, unknown> = {}, from: SessionRow = lead) => {
     const more = Array.isArray(extra) ? { files: extra } : extra;
     const result = await orchestrator.call(from.id, "delegate_agent", { agent_type: agentType, title, task, acceptance: [DONE], ...more });
@@ -145,7 +142,6 @@ export async function world(hostOptions: ConstructorParameters<typeof FakeHost>[
     const handle = /^Accepted: (\S+)/.exec(result.text)?.[1] as string;
     return ledger.findSessionByHandle(handle) as SessionRow;
   };
-  /** Số lần kết quả của một agent thật sự vào một lượt của Lead. */
   const deliveries = async (handle: string) =>
     (await host.readTranscript(lead.hostSessionId, { limit: 500 })).filter(
       (entry) => entry.role === "user" && entry.turnId !== null && entry.text.includes(`<agent-result agent="${handle}"`),
@@ -153,14 +149,13 @@ export async function world(hostOptions: ConstructorParameters<typeof FakeHost>[
   const leadInbox = async () =>
     (await host.readTranscript(lead.hostSessionId, { limit: 500 })).filter((entry) => entry.role === "user" && entry.text.startsWith("[tropero]"));
 
-  /** Người nói với một ghế (mặc định là Lead): một tin user thường, không qua tropero. Trả về khi lượt của ghế đó đã kết thúc. */
+  /** Returns once that seat's turn has ended. */
   let spoken = 0;
   const say = async (text: string, to: SessionRow = lead) => {
     await host.deliver(to.hostSessionId, { messageId: `user-${++spoken}`, text, behavior: "queue" });
     await host.waitForTurn(to.hostSessionId, 2_000);
   };
 
-  /** Gọi một tool và trả về văn bản; `ok` khẳng định lời gọi không lỗi. */
   const tool = async (caller: SessionRow, name: string, args: Record<string, unknown> = {}) => orchestrator.call(caller.id, name, args);
   const ok = async (caller: SessionRow, name: string, args: Record<string, unknown> = {}) => {
     const result = await tool(caller, name, args);
@@ -168,7 +163,7 @@ export async function world(hostOptions: ConstructorParameters<typeof FakeHost>[
     return result.text;
   };
 
-  /** Ticket như agent thấy nó: đọc từ tin gần nhất của tropero trong transcript của agent, không đọc từ sổ cái. */
+  /** Read from the latest tropero message in the agent's transcript, not from the ledger. */
   const ticketOf = async (agent: SessionRow): Promise<string> => {
     const entries = await host.readTranscript(agent.hostSessionId, { limit: 500 });
     const found = entries.findLast((entry) => entry.role === "user" && /ticket `tk-[0-9a-f]{6}`/.test(entry.text));
@@ -176,21 +171,17 @@ export async function world(hostOptions: ConstructorParameters<typeof FakeHost>[
     assert.ok(ticket, `${agent.handle} was never told a ticket`);
     return ticket;
   };
-  /** Một lời khai cho mỗi tiêu chí của nhiệm vụ đang mở: "completed" thì mọi tiêu chí đạt kèm bằng chứng, còn lại thì chưa đạt. */
   const claimsOf = (agent: SessionRow, status: string) =>
     (ledger.openRequestOf(agent.id)?.brief?.acceptance ?? []).map((_, index) =>
       status === "completed" ? { id: `A${index + 1}`, status: "met", evidence: "Observed in this session." } : { id: `A${index + 1}`, status: "not_met", evidence: "" },
     );
-  /** Đóng vai agent: gọi `report_result` với ticket nó được giao. */
   const report = async (agent: SessionRow, text: string, status: "completed" | "partial" | "not_done" = "completed") =>
     ok(agent, "report_result", { ticket: await ticketOf(agent), status, criteria: claimsOf(agent, status), gaps: status === "completed" ? "none" : "Not finished.", report: text });
-  /** Các tin tropero gửi cho một agent, cũ trước. */
   const inboxOf = async (agent: SessionRow) =>
     (await host.readTranscript(agent.hostSessionId, { limit: 500 })).filter((entry) => entry.role === "user" && entry.text.startsWith("[tropero]")).map((entry) => entry.text);
 
   /**
-   * Đóng vai client của một phiên hỏi danh sách tool: ghi lại đúng thứ cổng MCP ghi cho lần hỏi đó (D66), với token mà
-   * phiên host của nó được cấp. Cần `TOOLS`.
+   * Records exactly what the MCP gate records for that request (D66), with the token its host session was given. Needs `TOOLS`.
    */
   const listTools = (session: SessionRow) => {
     const now = ledger.getSession(session.id) as SessionRow;
@@ -236,7 +227,6 @@ export async function until(probe: () => boolean | Promise<boolean>, what: strin
   }
 }
 
-/** Số ngẫu nhiên lặp lại được, để một lần chạy hỏng có thể chạy lại y hệt. */
 export function seeded(seed: number): () => number {
   return () => {
     seed = (seed + 0x6d2b79f5) | 0;
@@ -249,8 +239,9 @@ export function seeded(seed: number): () => number {
 export type World = Awaited<ReturnType<typeof world>>;
 
 /**
- * Trần ngày đếm theo ngày của máy. Ca nào in hay xét "tới nửa đêm" thì đưa đồng hồ giả tới 12 giờ trưa kế tiếp trước khi làm gì,
- * để không vắt qua nửa đêm thật. Trả về nửa đêm kế tiếp và số giờ còn lại tới đó (12, trừ ngày đổi giờ).
+ * The day cap counts by the machine's day. A case that prints or checks "until midnight" first moves the fake clock to the next
+ * noon, so it never crosses a real midnight. Returns the next midnight and the hours left until it (12, except on clock-change
+ * days).
  */
 export function toNoon(w: Pick<World, "advance">): { midnight: number; hours: number; day: string; next: string } {
   const now = new Date();
@@ -262,7 +253,7 @@ export function toNoon(w: Pick<World, "advance">): { midnight: number; hours: nu
   return { midnight: midnight.getTime(), hours: Math.round((midnight.getTime() - noon.getTime()) / (60 * MINUTE)), day: name(noon), next: name(midnight) };
 }
 
-/** Gắn một agent con vào `owner` mà không qua `delegate_agent`: uỷ quyền lồng nhau chưa mở cho agent. */
+/** Nested delegation is not open to agents yet, so this attaches a child agent to `owner` directly. */
 export async function nest(w: World, owner: SessionRow, handle: string, prompt: string): Promise<SessionRow> {
   const id = newRequestId();
   return createTrackedSession(
@@ -277,10 +268,9 @@ export async function nest(w: World, owner: SessionRow, handle: string, prompt: 
   );
 }
 
-/** Chờ hệ thống lắng xuống rồi khẳng định không có lỗi nền và sổ cái nhất quán. */
 /**
- * Giữ lời gọi kế tiếp tới một phép của host cho tới `release()`; `reached()`: lời gọi đó đã tới host. Các lời gọi sau đi thẳng.
- * Để dựng đúng thứ tự "một việc đang chờ host thì một việc khác xảy ra".
+ * Holds the next call to a host operation until `release()`; `reached()`: that call reached the host. Later calls go straight
+ * through. Used to build the order "one thing is waiting on the host while another happens".
  */
 export function hold<K extends "createSession" | "listModels" | "readTranscript" | "getSession" | "cancelTurn">(w: World, method: K) {
   const real = w.host[method] as (...args: unknown[]) => Promise<unknown>;
@@ -304,16 +294,14 @@ export async function quiesce(w: World): Promise<void> {
   assert.deepEqual(w.ledger.check(), []);
 }
 
-// --- Một Manager trong một repo Git thật (G9) ---
 
 export const ASKED = "Make the login retry three times. Do not change the public API.";
 export const WORK = { title: "Retry the login", goal: "The retry lives in src/auth.", acceptance: ["The login retries three times."] };
-/** Lead của `world()` là lead-1, nên Lead đầu tiên được giao việc là lead-2. */
+/** The Lead of `world()` is lead-1, so the first Lead given work is lead-2. */
 export const NAME = "lead-2-retry-the-login";
 export const BRANCH = `tropero/${NAME}`;
 export const KEPT = `refs/tropero/kept/${NAME}`;
 
-/** Một Manager trong một repo Git thật, đã nghe người nói `said` (`null`: người chưa nói gì). */
 export async function shop(options: { declare?: unknown; tuning?: Tuning; said?: string | null; trusted?: boolean | ((project: string) => boolean) } = {}) {
   const dir = repo(options.declare);
   const home = project();
@@ -326,7 +314,6 @@ export async function shop(options: { declare?: unknown; tuning?: Tuning; said?:
     assert.equal(result.isError, true, result.text);
     return result.text;
   };
-  /** Giao một việc và chờ Lead của nó mở xong lượt đầu. */
   const give = async (work: Record<string, unknown> = WORK, handle = "lead-2") => {
     await w.ok(manager, "delegate_work", work);
     await w.orchestrator.settled();
@@ -336,7 +323,6 @@ export async function shop(options: { declare?: unknown; tuning?: Tuning; said?:
     return lead;
   };
   const branches = () => sh(dir, "for-each-ref", "--format=%(refname)", "refs/heads/tropero", "refs/tropero").split("\n").filter(Boolean);
-  /** Các tin phiên host hiện tại của Manager đã nhận: sau một lần đổi phiên, chỉ còn tin của phiên mới. */
   const managerInbox = async () => (await w.inboxOf(w.ledger.getSession(manager.id) as SessionRow)).join("\n\n");
   const stateOf = (handle: string) => w.ledger.work.assignmentNamed(handle)?.state;
   return { w, manager, dir, home, promptOf, refused, give, branches, managerInbox, stateOf };
@@ -344,7 +330,6 @@ export async function shop(options: { declare?: unknown; tuning?: Tuning; said?:
 
 export type Shop = Awaited<ReturnType<typeof shop>>;
 
-/** Đóng vai một Lead: ghi một file trong worktree của nó và commit. Trả về SHA. */
 export function commit(cwd: string, file: string, text: string): string {
   mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
   writeFileSync(path.join(cwd, file), text);
@@ -353,7 +338,6 @@ export function commit(cwd: string, file: string, text: string): string {
   return sh(cwd, "rev-parse", "HEAD");
 }
 
-/** Báo cáo mới nhất mang sự kiện này trong các tin Manager đã nhận: phần giữa thẻ mở và thẻ đóng của nó. */
 export async function workReport(s: Shop, event: string, lead = "lead-2"): Promise<string> {
   const opening = `<work-report lead="${lead}" `;
   const find = async () => (await s.managerInbox()).split(opening).filter((part) => new RegExp(`^work="[^"]*" event="${event}" `).test(part)).at(-1);

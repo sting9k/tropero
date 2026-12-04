@@ -24,7 +24,6 @@ describe("what the person outside the tree sees", () => {
         ["scout-1", 1, "lead-1", true],
       ]);
       assert.deepEqual([rows["scout-1"]?.turns, rows["scout-1"]?.tokens], [2, 4_200], "the agent's two tasks add up on its session");
-      // Lượt của Lead: một lượt người nói, và các lượt đọc kết quả.
       assert.equal(rows["lead-1"]?.tokens, 300);
       assert.ok((rows["lead-1"]?.turns ?? 0) >= 2);
       assert.deepEqual(tree?.total, { turns: (rows["lead-1"]?.turns ?? 0) + 2, tokens: 4_500, cacheTokens: 0 }, "the tree is the sum of its sessions");
@@ -52,11 +51,10 @@ describe("what the person outside the tree sees", () => {
     const ages = tree?.nodes.map((node) => node.ageMs) ?? [];
     assert.equal(ages[0], null);
     assert.ok((ages[1] ?? 0) >= 3 * 60_000 && (ages[2] ?? 0) >= 3 * 60_000);
-    // Lead mang nhiều chữ mô tả tool hơn agent lá: con số này là thứ người dùng thấy trong `tropero stats`.
     const [leadTools, , leafTools] = tree?.nodes.map((node) => node.toolTokens ?? 0) ?? [];
     assert.ok((leadTools ?? 0) > (leafTools ?? 0) && (leafTools ?? 0) > 0);
 
-    // Chủ của scout-1 đã đóng mà nó còn mở (quãng giữa lúc cha chết và lúc cây con bị dừng): nó vẫn phải hiện ra.
+    // scout-1's owner is closed while it is still open (between the parent dying and the subtree being stopped): it must still show.
     w.crash();
     w.ledger.closeSession(builder.id);
     assert.deepEqual(w.orchestrator.trees()[0]?.nodes.map((node) => [node.handle, node.depth]), [

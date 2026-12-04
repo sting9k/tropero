@@ -4,18 +4,17 @@ import { formatTokens } from "./format.ts";
 import { dayReopenedMessage, describeAge } from "./messages.ts";
 import type { DayBudgetView, InboxItem, OrchestratorLimits } from "./types.ts";
 
-/** Loại tin trong hộp thư đi: tropero báo một ghế rằng việc mới lại nhận được. */
 export const DAY_BUDGET_KIND = "day_budget";
 
-/** Nửa đêm kế tiếp theo giờ máy: lúc trần ngày đếm lại từ 0. */
 function nextMidnight(ms: number): number {
   const at = new Date(ms);
   return new Date(at.getFullYear(), at.getMonth(), at.getDate() + 1).getTime();
 }
 
 /**
- * Trần token theo ngày của cả môi trường (D107). Trần của cây không chặn được số cây; trần này chặn tổng. Chạm trần thì không cửa
- * nào nhận việc mới cho tới nửa đêm hoặc tới khi người cho thêm; việc đang chạy không bị dừng, vì mỗi việc và mỗi cây đã có trần riêng.
+ * The token cap per day for the whole environment (D107). A tree's cap does not limit how many trees there are; this one limits
+ * the total. At the cap no door takes new work until midnight or until the user adds more. Running work is not stopped: every task
+ * and every tree already has its own cap.
  */
 export class DayBudget {
   private readonly deps: {
@@ -24,7 +23,6 @@ export class DayBudget {
     clock: Clock;
     callHuman(): void;
     touch(id: SessionId): void;
-    /** Phần các agent đang làm còn có thể dùng thêm theo trần của chính chúng; `null`: không trần nào chặn. */
     exposure(): number | null;
   };
 
@@ -41,8 +39,8 @@ export class DayBudget {
   }
 
   /**
-   * Đưa các mốc của hôm nay về đúng với mức dùng và trần hiện tại. Gọi sau mỗi lần cộng usage, sau khi người cho thêm, ở mỗi vòng
-   * quét (ngày có thể vừa đổi) và trước mỗi lần xét cửa. Cửa đang mở mà còn ghế từng bị từ chối thì các ghế đó được báo.
+   * Call after every usage update, after the user adds tokens, on every sweep (the day may have changed) and before every door
+   * check. If the door is open and refused seats remain, they are told.
    */
   sync(): void {
     const { ledger, limits } = this.deps;
@@ -60,11 +58,9 @@ export class DayBudget {
       });
     }
     if (!over) this.reopen(day);
-    // Hàng chờ của người vừa đổi: mục mới được gọi ngay, mục đã rời thì nhịp gọi của nó bị quên.
     if (changed) this.deps.callHuman();
   }
 
-  /** Báo các ghế đã bị từ chối rằng việc mới lại nhận được: mỗi ghế một tin, một lần. */
   private reopen(today: string): void {
     const { ledger } = this.deps;
     const told = ledger.transaction(() => {
@@ -77,7 +73,6 @@ export class DayBudget {
     for (const id of told) this.deps.touch(id);
   }
 
-  /** Ví dụ `All sessions together have used 101M of the 100M tokens allowed for today`. */
   private spent(view: DayBudgetView): string {
     return `All sessions together have used ${formatTokens(view.used)} of the ${formatTokens(view.limit ?? 0)} tokens allowed for today`;
   }
@@ -87,8 +82,8 @@ export class DayBudget {
   }
 
   /**
-   * Cửa nhận việc: chạm trần ngày thì không agent nào được khởi động hay tiếp tục, không việc nào được giao, không ghế nào được mở.
-   * `caller`: phiên xin; `null` khi chính người gõ lệnh. Ghế gốc của phiên bị từ chối được ghi lại để báo khi cửa mở.
+   * `caller` is `null` when the user typed the command. A refused session's root seat is recorded so it can be told when the door
+   * reopens.
    */
   requireOpen(caller: SessionRow | null, operation: string, reader: "user" | "session" = "user"): void {
     this.sync();
@@ -111,7 +106,6 @@ export class DayBudget {
     });
   }
 
-  /** Người cho hôm nay thêm token. Cửa đang đóng mà trần mới cao hơn mức đã dùng thì mở lại. */
   add(tokens: number): DayBudgetView {
     const operation = "orchestrator.addEnvironmentBudget";
     if (!Number.isSafeInteger(tokens) || tokens <= 0) {
@@ -130,7 +124,6 @@ export class DayBudget {
     return this.view();
   }
 
-  /** Mục của hàng chờ khi hôm nay đã gần chạm hoặc đã chạm trần. */
   items(): InboxItem[] {
     const view = this.view();
     if (view.state === "open") return [];

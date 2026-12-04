@@ -4,9 +4,7 @@ import { describe, it } from "node:test";
 import type { SessionRow } from "@tropero/ledger";
 import { TOOLS, quiesce, reply, shop, world, type World } from "./world.ts";
 
-/** Workspace mà phiên host hiện tại của một ghế đang ở. */
 const workspaceOf = async (w: World, seat: SessionRow) => (await w.host.getSession((w.ledger.getSession(seat.id) as SessionRow).hostSessionId))?.workspaceId as string;
-/** Tên các workspace người thấy trong app của host, theo id. Workspace đã bị archive không có ở đây. */
 const titles = async (w: World) => new Map((await w.host.listWorkspaces()).map((workspace) => [workspace.id, workspace.title]));
 const titleOf = async (w: World, workspaceId: string) => (await titles(w)).get(workspaceId);
 
@@ -18,7 +16,6 @@ describe("the workspace of a seat on the host", () => {
 
     assert.equal(await titleOf(s.w, await workspaceOf(s.w, s.w.lead)), "lead-1 · tmp");
     assert.equal(await titleOf(s.w, await workspaceOf(s.w, s.manager)), `manager-1 · ${project}`);
-    // Lead của một việc chạy trong worktree riêng, và mang tên repo mà việc đó thuộc về.
     assert.equal(await titleOf(s.w, await workspaceOf(s.w, lead)), `lead-2 · ${project}`);
   });
 
@@ -81,7 +78,6 @@ describe("the workspace of a seat on the host", () => {
     await w.orchestrator.closeSeat({ session: "lead-1" });
     const chief = await w.orchestrator.openSeat({ role: "chief", provider: "fake/model", cwd: "/tmp", prompt: reply("READY") });
     assert.deepEqual([await titleOf(w, first), await titleOf(w, await workspaceOf(w, chief))], ["lead-1 · tmp", "chief-1 · tmp"]);
-    // Món nợ ở lại cho vòng sau, và lần nào host từ chối cũng được báo.
     assert.deepEqual(w.ledger.workspacesOwed().map((owed) => owed.seat.handle), ["lead-1"]);
     assert.deepEqual([...new Set(w.errors.map(String))], ["Error: The host would not rename it."]);
   });
@@ -97,7 +93,8 @@ describe("the workspace of a seat on the host", () => {
 
   it("is learned from the host for a seat that tropero took in without having opened it", async () => {
     const w = await world({}, TOOLS);
-    // Như bộ đối soát nhận về một ghế sau khi tiến trình chết giữa lúc mở nó, hay một ghế mở trước khi tropero ghi workspace.
+    // As the reconciler takes back a seat after the process died while opening it, or a seat opened before tropero recorded
+    // workspaces.
     const live = await w.host.createSession({ provider: "fake/model", cwd: "/tmp/notes", title: "lead-old" });
     const taken = w.ledger.insertSession({ host: w.host.info().host, hostSessionId: live.id, provider: "fake/model", role: "lead", cwd: "/tmp/notes", project: "/tmp/notes", handle: "lead-old" });
     await quiesce(w);

@@ -6,7 +6,6 @@ import { isTroperoError, sleep } from "@tropero/core";
 import type { SeatRole } from "@tropero/ledger";
 import { busy, project, quiesce, reply, until, world, type World } from "./world.ts";
 
-/** Một repo Git có một commit và thêm một worktree; trả về hai thư mục làm việc của nó. */
 function repoWithWorktree(): { main: string; worktree: string } {
   const main = project();
   const git = (...args: string[]) => execFileSync("git", args, { cwd: main, stdio: "ignore" });
@@ -143,7 +142,6 @@ describe("who supervises whom", () => {
 
     await open(w, "manager", here);
     await open(w, "chief", there);
-    // Chief đứng đầu; rồi từng dự án, Manager trước các Lead của nó.
     assert.deepEqual(chain(), [
       ["chief-1", null, ["lead-1", "lead-3", "manager-1"]],
       ["lead-1", "chief-1", []],
@@ -162,7 +160,7 @@ describe("who supervises whom", () => {
 describe("closing a lead", () => {
   it("is refused while an agent of it is at work; after that it stops the session and lists the results that had not reached it", async () => {
     const w = await world();
-    // Phiên của Lead nhận tin rồi làm rơi: kết quả của scout-1 không bao giờ tới nó.
+    // The Lead's session takes messages and drops them: scout-1's result never reaches it.
     const deliver = w.host.deliver.bind(w.host);
     w.host.deliver = async (to, delivery) => (to === w.lead.hostSessionId ? { accepted: true } : deliver(to, delivery));
     const scout = await w.delegate("scout", "Look", reply("FOUND"));
@@ -201,7 +199,7 @@ describe("closing a lead", () => {
 });
 
 describe("closing a seat while the agent host is still stopping its session", () => {
-  /** Host dừng phiên chậm: việc đóng ghế đứng chờ ở giữa. */
+  /** The host stops sessions slowly: closing a seat waits halfway. */
   async function slowStop(w: World) {
     const terminate = w.host.terminate.bind(w.host);
     w.host.terminate = async (id) => {

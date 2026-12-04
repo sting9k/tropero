@@ -4,26 +4,20 @@ import { formatTokens, spent } from "./format.ts";
 import { budgetRaisedMessage, budgetWarningMessage } from "./messages.ts";
 import type { InboxItem, OrchestratorLimits, StopReport, SystemEnd, TreeBudget } from "./types.ts";
 
-/** Loại tin trong hộp thư đi: tropero báo phiên gốc về trần token của cây. */
 export const BUDGET_KIND = "budget";
 
-/** Thứ phần trần token cần ở lớp điều phối: dừng một cây con, và các móc của vòng xử lý. */
 export interface TreeBudgetDeps {
   ledger: Ledger;
   limits: OrchestratorLimits;
   clock: Clock;
-  /** Hàng chờ của người vừa đổi: gọi người về mục mới, quên nhịp gọi của mục đã rời. */
   callHuman(): void;
-  /** Phiên này có tin mới chờ gửi. */
   touch(id: SessionId): void;
-  /** Xin một vòng xử lý đầy đủ sớm: có cây vừa chạm trần. */
   fullPump(): void;
   stopTree(rootId: SessionId, end: SystemEnd): Promise<StopReport>;
-  /** Chạy một bước mà lỗi của nó không làm hỏng các bước sau. */
   guarded(step: () => Promise<void>): Promise<void>;
 }
 
-/** Trần token của cây (D35): mức dùng, các mốc "gần chạm" và "đã dừng", việc giữ một cây đã chạm trần ở trạng thái dừng. */
+/** The tree's token cap (D35): usage, the "near" and "stopped" marks, and keeping a capped tree stopped. */
 export class TreeBudgets {
   private readonly deps: TreeBudgetDeps;
   private readonly ledger: Ledger;
@@ -37,16 +31,12 @@ export class TreeBudgets {
     this.clock = deps.clock;
   }
 
-  /** Mức dùng và trần của cây chứa `handle`. */
   ofTree(handle: string): { root: string; budget: TreeBudget } {
     const root = this.requireRoot(handle, "orchestrator.budgetOfTree");
     return { root: root.handle ?? root.id, budget: this.view(this.ledger.getTree(root.id)) };
   }
 
-  /**
-   * Người cho cây chứa `session` thêm token. Cây đang bị dừng mà trần mới cao hơn mức đã dùng thì giao được tiếp;
-   * các agent đã bị dừng không tự chạy lại: phiên gốc quyết tiếp tục agent nào bằng `resume_agent`.
-   */
+  /** Agents already stopped do not restart on their own: the root session decides which to resume with `resume_agent`. */
   add(input: { session: string; tokens: number }): { root: string; budget: TreeBudget } {
     const operation = "orchestrator.addBudget";
     if (!Number.isSafeInteger(input.tokens) || input.tokens <= 0) {
@@ -60,7 +50,7 @@ export class TreeBudgets {
     const before = this.view(this.ledger.getTree(root.id));
     this.ledger.addTreeTokens(root.id, input.tokens);
     const budget = this.view(this.sync(root.id, { quiet: true }));
-    // Phiên gốc chỉ biết tới trần khi đã được báo gần chạm hoặc đã bị từ chối: chưa từng thì việc nới không liên quan tới nó.
+    // The root session only knows of the cap if it was warned or refused; if not, raising the cap is none of its business.
     if (root.closedAt === null && before.state !== "open") {
       this.tellRoot(root, budgetRaisedMessage({ added: formatTokens(input.tokens), spent: spent(budget), was: before.state, now: budget.state }));
     }
@@ -73,9 +63,8 @@ export class TreeBudgets {
   }
 
   /**
-   * Đưa các mốc của một cây về đúng với mức dùng và trần hiện tại, và báo khi một mốc đổi. Gọi sau mỗi lần cộng usage,
-   * sau khi người nới trần, và ở mỗi vòng quét cho cây đang mang mốc (trần trong cấu hình có thể đã đổi qua một lần khởi động lại).
-   * `quiet`: người gọi tự báo cho phiên gốc.
+   * Call after every usage update, after the user raises the cap, and on every sweep for a tree with a mark (the configured cap may
+   * have changed across a restart). `quiet`: the caller tells the root session itself.
    */
   sync(treeId: SessionId, options: { quiet?: boolean } = {}): TreeRow {
     const tree = this.ledger.getTree(treeId);
@@ -88,12 +77,13 @@ export class TreeBudgets {
     const root = this.ledger.getSession(treeId);
     const live = root !== null && root.closedAt === null ? root : null;
     if (over && tree.stoppedAt === null) {
-      // Cây nhảy thẳng qua ngưỡng cảnh báo thì mốc `warned` vẫn được ghi: nới trần xong không báo "gần chạm" cho một cây vừa được nới.
+      // A tree that jumps straight past the warning threshold still gets the `warned` mark: after a raise, a tree just raised is not
+      // warned "near the cap".
       this.ledger.transaction(() => {
         this.ledger.markTree(treeId, "warned");
         this.ledger.markTree(treeId, "stopped");
       });
-      // Việc dừng agent chạm host nên thuộc về vòng xử lý: `hold` ở vòng đầy đủ kế tiếp.
+      // Stopping agents touches the host, so it belongs to the pump: `hold` runs in the next full pass.
       this.deps.fullPump();
     } else if (!over && tree.stoppedAt !== null) {
       this.ledger.unmarkTree(treeId, "stopped");
@@ -108,15 +98,13 @@ export class TreeBudgets {
     } else if (!near && tree.warnedAt !== null) {
       this.ledger.unmarkTree(treeId, "warned");
     }
-    // Hàng chờ của người vừa đổi: mục mới được gọi ngay, mục đã rời thì nhịp gọi của nó bị quên.
     this.deps.callHuman();
     return this.ledger.getTree(treeId);
   }
 
   /**
-   * Giữ các cây đã chạm trần ở trạng thái dừng: mọi agent còn mở trong cây bị dừng với mã `tree_budget_exceeded`.
-   * Chạy ở mỗi vòng đầy đủ chứ không chỉ lúc chạm trần: tiến trình chết giữa chừng, một agent không dừng được trên host,
-   * hay một agent được tạo xong đúng lúc cây dừng, đều được xử lý ở vòng sau.
+   * Runs on every full pass, not only when the cap is hit: a crash halfway, an agent the host could not stop, or an agent created
+   * just as the tree stopped are all handled next time.
    */
   async hold(): Promise<void> {
     for (const flagged of this.ledger.flaggedTrees()) {
@@ -125,7 +113,7 @@ export class TreeBudgets {
       const detail = `Stopped by tropero: ${this.ledger.getSession(tree.id)?.handle ?? tree.id} and its agents have used ${spent(this.view(tree))}.`;
       for (const child of this.ledger.childrenOf(tree.id)) {
         if (!this.ledger.openRequestOf(child)) continue;
-        // Người dùng vừa nới trần trong lúc agent trước đang được dừng: các agent còn lại chạy tiếp.
+        // The user raised the cap while the previous agent was being stopped: the rest keep running.
         if (this.ledger.getTree(tree.id).stoppedAt === null) break;
         await this.deps.guarded(async () => {
           const report = await this.deps.stopTree(child, { status: "canceled", reason: "tree_budget_exceeded", detail, inline: false, whole: true });
@@ -135,7 +123,6 @@ export class TreeBudgets {
     }
   }
 
-  /** Cây đã chạm trần thì không ai trong cây khởi động hay tiếp tục được agent nào. */
   requireOpen(caller: SessionRow, operation: string): void {
     if (this.limits.treeMaxTokens <= 0) return;
     const tree = this.ledger.getTree(caller.treeId);
@@ -177,13 +164,11 @@ export class TreeBudgets {
     };
   }
 
-  /** Một tin của tropero gửi thẳng cho phiên gốc, ngoài tin gom kết quả. Vòng xử lý kế tiếp gửi nó đi. */
   private tellRoot(root: SessionRow, body: string): void {
     this.ledger.enqueueMessage({ recipientId: root.id, kind: BUDGET_KIND, body, behavior: "queue", refId: null });
     this.deps.touch(root.id);
   }
 
-  /** Phiên gốc của cây chứa phiên mang tên `handle`. */
   private requireRoot(handle: string, operation: string): SessionRow {
     const named = this.ledger.findSessionByHandle(handle);
     const root = named && this.ledger.getSession(named.treeId);

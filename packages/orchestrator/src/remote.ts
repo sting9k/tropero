@@ -7,43 +7,36 @@ import type { Ledger, MailRow, RemoteAnswer, RemoteHostRow, RemoteOutRow, Remote
 import { mailLostMessage, remoteMailRefusedMessage, remoteMailWaitingMessage } from "./messages.ts";
 import type { OrchestratorLimits, RemoteLinks } from "./types.ts";
 
-/** Dấu của một hộp thư: thẻ của tropero giữ nó. Cũng là thứ `list_environment` dùng để bỏ qua workspace này. */
+/** Also what `list_environment` uses to skip this workspace. */
 export const MAILBOX_KEY = "tropero.mailbox";
 export const MAILBOX_TITLE = "tropero · mail";
-/** Thư mục của hộp thư, dưới nhà của tropero. */
 export const MAILBOX_DIR = "mailbox";
-/** Thẻ mà một tropero có route đẩy sang hộp thư của bên kia, theo `serverId` của nó. */
 const CARD_PREFIX = "tropero.seats.";
 const MAIL_PREFIX = "tropero.mail.";
 const ACK_PREFIX = "tropero.ack.";
 
-/** Vai có peer (D61): Lead với Lead, Manager với Manager. */
 const PEER_ROLES: readonly string[] = ["lead", "manager"];
 export const REMOTE_MAIL_KIND = "remote_mail";
-/** Tin báo cho một ghế rằng thư của nó đã không được ai đọc (D108): cùng một loại tin dù ghế nhận ở đây hay ở máy khác. */
+/** (D108) The same kind whether the recipient is here or on another machine. */
 export const MAIL_LOST_KIND = "mail_lost";
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
-/** Thẻ đổi nhịp mỗi phút; quá chừng này mà nhịp không đổi thì tropero bên kia được coi là đang không chạy. */
+/** The card's beat changes every minute; unchanged for longer than this, the other tropero counts as not running. */
 export const REMOTE_QUIET_MS = 3 * MINUTE_MS;
-/** Không nghe được một máy lâu chừng này thì ghế của nó thôi được kể trong `list_peers`. */
 const FORGET_MS = 7 * DAY_MS;
-/** Bên nhận tự dọn một bản ghi đã trả lời mà bên gửi không quay lại lấy (D112). */
+/** (D112) The receiver clears an answered record the sender never came back for. */
 const KEEP_MS = 30 * DAY_MS;
-/** Host đã đăng ký mà chưa thấy hộp thư nào: tìm lại sau chừng này, không liệt kê workspace của nó mỗi vòng. */
+/** A registered host with no mailbox yet: look again after this, instead of listing its workspaces every round. */
 const LOOK_AGAIN_MS = MINUTE_MS;
-/** Mỗi vòng, mỗi hộp thư: nhiều nhất chừng này bản ghi được nhận, và chừng này được đặt. */
 const BATCH = 50;
 const MAX_SEATS = 200;
-/** Số thẻ đẩy sang nhiều nhất được đọc mỗi vòng: mỗi thẻ là một máy đã đăng ký máy này. Thẻ thừa bị bỏ qua, theo thứ tự khoá. */
+/** Each card is a machine that registered this one. Extra cards are skipped, in key order. */
 const MAX_PUSHED = 32;
 const LABEL_MAX = 64;
-/** Giờ lớn nhất `Date` biểu diễn được. */
 const TIME_MAX = 8.64e15;
 
-/** Thẻ của một tropero: nó là ai, còn chạy không (`beat` đổi mỗi phút), và ghế nào của nó nhận thư peer. */
 interface Card {
   v: 1;
   server: string;
@@ -53,19 +46,16 @@ interface Card {
   seats: Array<{ id: string; handle: string; role: string; writes: boolean }>;
 }
 
-/** Một bản ghi trên đường. `id`: `<sổ cái gửi>.<số>`. `after`: bản ghi phải được nhận trước nó. */
+/** `id`: `<sending ledger>.<n>`. `after`: the record that must be received before this one. */
 export interface Envelope {
   v: 1;
   id: string;
   kind: "peer" | "unread";
   from: { server: string; ledger: string; seat?: string; handle?: string; role?: string };
   to: { server: string; ledger: string; seat: string };
-  /** `peer`: thân thư. */
   body?: string;
-  /** `unread`: id của thư (do bên nhận bản ghi này gửi) mà không ai đọc. */
   about?: string;
   hash: string;
-  /** Giờ gửi theo đồng hồ bên gửi. */
   sent: number;
   after: string | null;
 }
@@ -74,7 +64,6 @@ interface Receipt {
   v: 1;
   id: string;
   hash: string;
-  /** Sổ cái đã trả lời. */
   by: string;
   state: RemoteAnswer;
   reason?: string;
@@ -86,9 +75,11 @@ const parseId = (text: unknown): { ledger: string; n: number } | null => {
   return match ? { ledger: match[1] as string, n: Number(match[2]) } : null;
 };
 const isText = (value: unknown, max: number): value is string => typeof value === "string" && value.length > 0 && value.length <= max;
-/** Tên ghế đi vào prompt của agent ở máy này, và agent gõ lại nó: chỉ chữ, số, `.`, `_`, `-`. Ví dụ `lead-12`. */
+/**
+ * The handle goes into agents' prompts here, and agents type it back: only letters, digits, `.`, `_`, `-`. Example: `lead-12`.
+ */
 const isHandle = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value);
-/** Một mốc giờ in ra được: máy kia gửi gì cũng không làm `Date` ném lỗi ở đây. */
+/** Whatever the other machine sends, `Date` must not throw on it here. */
 const isTime = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= TIME_MAX;
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -124,8 +115,8 @@ function readReceipt(value: unknown): Receipt | null {
 
 const digest = (parts: readonly string[]): string => createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 32);
 /**
- * Mã băm của một bản ghi: phủ mọi trường của nó. Bản ghi mà mã băm không khớp nội dung là bản ghi dở hoặc đã bị sửa: bên nhận
- * không lấy nó, và bên gửi đặt lại bản thật. Không phải chữ ký (D113): ai sửa được bản ghi cũng tính lại được mã băm.
+ * Covers every field of a record. A record whose hash does not match is half-written or was edited: the receiver does not take it,
+ * and the sender puts the real one back. Not a signature (D113): whoever can edit a record can recompute the hash.
  */
 export const sealOf = (envelope: Omit<Envelope, "hash">): string =>
   digest([
@@ -144,30 +135,28 @@ export const sealOf = (envelope: Omit<Envelope, "hash">): string =>
     envelope.after ?? "",
   ]);
 
-/** Tên ngắn của một host khi không ai đặt tên cho nó. Ví dụ `srv_oZE1vbvK1Oqu` → `oZE1vb`. */
 const shortOf = (server: string): string => server.replace(/^srv_/, "").replaceAll(/[^A-Za-z0-9]/g, "").slice(0, 6) || "host";
-/** Tên một máy như agent sẽ gõ lại sau dấu `@`: chỉ chữ, số, `.`, `_`, `-`. Ví dụ `Dev Box #2` → `Dev-Box-2`. */
+/** A machine name as agents type it after `@`: only letters, digits, `.`, `_`, `-`. Example: `Dev Box #2` → `Dev-Box-2`. */
 export const cleanLabel = (label: string, server: string): string =>
   label
     .replaceAll(/[^A-Za-z0-9._-]+/g, "-")
     .replace(/^[-.]+|[-.]+$/g, "")
     .slice(0, 32) || shortOf(server);
 
-/** Tên mỗi host đã biết, không trùng nhau: hai host cùng tên thì cả hai mang thêm đuôi lấy từ `serverId`. */
+/** Two hosts with the same name both get a suffix taken from `serverId`. */
 function labelsOf(ledger: Ledger): Map<string, string> {
   const hosts = ledger.remote.hosts();
   const count = Map.groupBy(hosts, (host) => host.label.toLowerCase());
   return new Map(hosts.map((host) => [host.server, (count.get(host.label.toLowerCase())?.length ?? 0) > 1 ? `${host.label}-${shortOf(host.server)}` : host.label]));
 }
 
-/** Tên một ghế ở máy khác như mọi ghế ở đây thấy nó. Ví dụ `lead-1@devbox`. Đọc sổ cái, nên đúng cả khi kênh liên máy đang tắt. */
+/** Example: `lead-1@devbox`. Reads the ledger, so it is right even with the cross-machine channel off. */
 export function farName(ledger: Ledger, seat: RemoteSeatRow | number | null, labels: ReadonlyMap<string, string> = labelsOf(ledger)): string {
   const row = typeof seat === "number" ? ledger.remote.seat(seat) : seat;
   if (!row) return "a session on another machine";
   return `${row.handle}@${labels.get(row.server) ?? shortOf(row.server)}`;
 }
 
-/** Tên của một đầu thư: ghế ở đây theo tên của nó, ghế ở máy khác theo `farName`. */
 export function mailParty(ledger: Ledger, mail: MailRow, end: "sender" | "recipient"): string {
   const local = end === "sender" ? mail.senderId : mail.recipientId;
   if (local !== null) return ledger.getSession(local)?.handle ?? local;
@@ -179,22 +168,16 @@ export interface RemoteDeps {
   ledger: Ledger;
   clock: Clock;
   limits: OrchestratorLimits;
-  /** Kênh peer cùng máy có bật không (D61): thư từ máy khác chỉ tới được ghế có peer. */
   peers: boolean;
-  /** `enabled`: kênh liên máy có bật không (`peers.remote`). `directory`: thư mục của hộp thư. `name`: tên máy này tự xưng (`peers.name`). */
   options: { enabled: boolean; directory: string; name: string | null; everyMs?: number };
-  /** Người giữ hiện tại của ghế đã thấy tool này trong danh sách nó lấy chưa. */
   has(seat: SessionRow, tool: string): boolean;
-  /** Tên tool để viết cho peer. */
   writeTool: string;
   touch(id: SessionId): void;
   onError(error: unknown): void;
 }
 
-/** Thư của một ghế ở đây mà máy kia vừa báo là không ai đọc, gom theo ghế gửi và ghế nhận: mỗi cặp một tin. */
 type Unread = Map<string, { sender: SessionRow; to: string; mail: Array<{ sentMs: number; body: string; expiredAt: number | null }> }>;
 
-/** Một hộp thư trong một vòng quét. `server`: host giữ nó; `null`: hộp thư của máy này. */
 interface Box {
   id: string;
   notes: Record<string, unknown>;
@@ -202,10 +185,11 @@ interface Box {
 }
 
 /**
- * Đường chở thư giữa tropero này và tropero ở máy khác (D111, D112). Paseo chỉ giữ hộ: mỗi tropero có một hộp thư, là một workspace
- * không agent, và mọi bản ghi là một khoá trong ghi chú của workspace đó. Bên có route làm mọi việc chở. Mỗi vòng quét đọc hộp
- * thư của mình và của từng host đã đăng ký, rồi đưa mỗi hộp về đúng trạng thái sổ cái nói, bằng nhiều nhất một phép vá.
- * Mọi bước đều lặp lại được: sổ cái được ghi trước, hộp thư sau, và vòng sau làm nốt thứ vòng trước bỏ dở.
+ * Carries mail between this tropero and tropero on other machines (D111, D112). Paseo only holds it: each tropero has a mailbox, a
+ * workspace with no agent, and every record is a key in that workspace's notes. The side with a route does all the carrying. Each
+ * round reads its own mailbox and each registered host's, then brings every box to the state the ledger says, with at most one
+ * patch. Every step can repeat: the ledger is written first and the mailbox after, and the next round finishes what the last one
+ * left.
  */
 export class Remote {
   private readonly deps: RemoteDeps;
@@ -214,18 +198,12 @@ export class Remote {
   private readonly clock: Clock;
   private timer: NodeJS.Timeout | null = null;
   private running: Promise<void> | null = null;
-  /** Vòng sẽ chạy ngay sau vòng đang chạy, chung cho mọi người gọi tới trong lúc đó. */
   private next: Promise<void> | null = null;
   private mailbox: string | null = null;
-  /** Tên máy này đang tự xưng, biết từ vòng quét đầu tiên nối được host. */
   private name: string | null = null;
-  /** Host đã đăng ký mà lần tìm gần nhất không thấy hộp thư, và lúc tìm. */
   private readonly looked = new Map<string, number>();
-  /** Thẻ gần nhất đã ghi vào sổ cái của mỗi host: thẻ chưa đổi thì không ghi lại. Mỗi host một mục. */
   private readonly met = new Map<string, string>();
-  /** Danh bạ mà tiến trình trước để lại đã được rà chưa. */
   private swept = false;
-  /** Host mang cùng sổ cái với máy này đã được báo: mỗi host một lần mỗi tiến trình. */
   private readonly twins = new Set<string>();
   private passes = 0;
   private failures = 0;
@@ -256,11 +234,12 @@ export class Remote {
   start(): void {
     if (this.timer) return;
     if (!this.enabled) {
-      // Kênh vừa bị tắt: thẻ của máy này được rút một lần, để máy khác thôi kể ghế ở đây. Thư đang chờ ở lại nguyên.
+      // The channel was just turned off: this machine's card is withdrawn once, so other machines stop listing seats here. Waiting mail
+      // stays.
       if (this.ledger.getConfig("remote.published") === "1") void this.round(() => this.withdraw());
       return;
     }
-    // Nhịp đều bỏ qua khi còn vòng đang chạy: một host trả lời chậm không làm các vòng dồn lại.
+    // The regular beat skips while a round is running: a slow host does not pile rounds up.
     this.timer = setInterval(() => void (this.busy || this.scan()), this.deps.options.everyMs ?? 5_000);
     this.timer.unref();
     void this.scan();
@@ -272,8 +251,8 @@ export class Remote {
   }
 
   /**
-   * Một vòng quét bắt đầu sau lời gọi này. Đang có vòng chạy thì nó có thể đã đọc sổ cái trước thứ người gọi vừa ghi, nên một
-   * vòng nữa chạy ngay sau nó. Lỗi không nối được host là chuyện thường: vòng sau thử lại.
+   * A round starts after this call. A round already running may have read the ledger before what the caller just wrote, so another
+   * runs right after it. Failing to reach a host is normal: the next round tries again.
    */
   scan(): Promise<void> {
     if (!this.enabled) return Promise.resolve();
@@ -295,14 +274,12 @@ export class Remote {
     return this.running;
   }
 
-  // --- Thứ các ghế ở đây thấy ---
 
-  /** Tên máy này tự xưng với máy khác. Không lấy tên máy của hệ điều hành: nó theo thư vào prompt của agent ở máy khác. */
+  /** Not the OS host name: it travels with mail into agents' prompts on other machines. */
   private selfLabel(server: string): string {
     return cleanLabel(this.deps.options.name ?? "", server);
   }
 
-  /** Ghế cùng vai ở máy khác mà `caller` viết tới được: còn trong danh bạ của một tropero mới nghe được gần đây. */
   peersOf(caller: SessionRow): Array<{ seat: RemoteSeatRow; name: string; quietMs: number | null }> {
     if (!this.enabled) return [];
     const now = this.clock.now();
@@ -316,7 +293,6 @@ export class Remote {
     });
   }
 
-  /** Đường sang các máy khác như sổ cái thấy lúc này, cho `tropero status`. */
   links(): RemoteLinks {
     if (!this.enabled) return { enabled: false, name: null, machines: [] };
     const now = this.clock.now();
@@ -336,12 +312,11 @@ export class Remote {
           waiting: tally.get(host.server)?.queued ?? 0,
         };
       })
-      // Máy đã im quá lâu và không còn gì chờ nó thì thôi được kể, như trong `list_peers`.
+      // A machine silent too long with nothing waiting for it is no longer listed, as in `list_peers`.
       .filter((machine) => machine.waiting > 0 || (machine.heardMs !== null && machine.heardMs <= FORGET_MS));
     return { enabled: true, name: this.name, machines };
   }
 
-  // --- Vòng quét ---
 
   private async pass(): Promise<void> {
     this.passes++;
@@ -357,7 +332,7 @@ export class Remote {
         const box = await this.theirs(peer.serverId);
         if (box) await this.carry(box, me, card, directory);
       } catch (error) {
-        // Một host không nối được không chặn các host sau nó.
+        // A host that cannot be reached does not block the hosts after it.
         if (!(isTroperoError(error) && (error.category === "host_unavailable" || error.category === "target_not_found"))) throw error;
         this.failures++;
       }
@@ -376,7 +351,7 @@ export class Remote {
     return { v: 1, server: me.server, ledger: me.ledger, label: this.selfLabel(me.server), beat: Math.floor(this.clock.now() / MINUTE_MS), seats };
   }
 
-  /** Hộp thư của máy này. Mở theo thư mục là phép lặp lại được: workspace bị archive bằng tay thì được mở lại, ghi chú còn nguyên. */
+  /** Opening by folder is repeatable: a workspace archived by hand is reopened, its notes intact. */
   private async own(): Promise<Box> {
     if (this.mailbox !== null) {
       const found = await this.host.readWorkspace(this.mailbox);
@@ -390,9 +365,9 @@ export class Remote {
   }
 
   /**
-   * Hộp thư của tropero ở một host đã đăng ký. `null`: ở đó chưa có tropero nào bật kênh liên máy. Hộp thư đã biết được đọc thẳng
-   * theo id. Khi chưa biết cái nào, hoặc thẻ của cái đã biết đứng yên (tropero ở đó có thể đã dời nhà sang thư mục khác), các
-   * workspace của host đó được liệt kê lại, nhiều nhất một lần mỗi phút, và hộp thư có nhịp mới nhất được chọn.
+   * `null`: no tropero there has turned on the channel. A known mailbox is read directly by id. When none is known, or the known
+   * one's card stands still (tropero there may have moved home to another folder), the host's workspaces are listed again, at most
+   * once a minute, and the mailbox with the newest beat is chosen.
    */
   private async theirs(server: string): Promise<Box | null> {
     const marked = (found: WorkspaceNotes | null) => (found && readCard(found.notes[MAILBOX_KEY])?.server === server ? { ...found, server } : null);
@@ -412,7 +387,6 @@ export class Remote {
     return found.sort((a, b) => beatOf(b) - beatOf(a) || a.id.localeCompare(b.id))[0] ?? direct;
   }
 
-  /** Ghi vào sổ cái thứ một thẻ nói: tropero đó còn chạy, và ghế nào của nó nhận thư. */
   private meet(card: Card, how: { routed: boolean; mailbox: string | null; label: string }): void {
     const seen = digest([JSON.stringify([card, how])]);
     if (this.met.get(card.server) === seen) return;
@@ -423,46 +397,46 @@ export class Remote {
     });
   }
 
-  /** Đưa một hộp thư về trạng thái sổ cái nói: thẻ, thư tới máy này, và thư máy này gửi. */
   private async carry(box: Box, me: { server: string; ledger: string }, card: Card, directory: HostDirectory): Promise<void> {
     const patch: Record<string, unknown> = {};
     const { notes } = box;
     const mine = box.server === null;
     const registered = (server: string) => directory.hosts.some((host) => host.serverId === server);
-    /** Máy này gọi sang được host đó ngay lúc này. Host đã đăng ký mà đường sang đang đứt thì được coi như host không có route. */
+    /** A registered host whose route is down counts as a host without a route. */
     const reachable = (server: string) => directory.hosts.some((host) => host.serverId === server && host.online);
 
-    // Thẻ.
     if (mine) {
       if (!isDeepStrictEqual(notes[MAILBOX_KEY], card)) patch[MAILBOX_KEY] = card;
       const pushed = new Set<string>();
       for (const key of Object.keys(notes).filter((key) => key.startsWith(CARD_PREFIX)).sort()) {
         if (pushed.size >= MAX_PUSHED) break;
         const theirs = readCard(notes[key]);
-        // Host mà máy này gọi sang được thì đọc thẳng ở hộp thư của nó.
+        // A host this machine can call is read directly in its own mailbox.
         if (!theirs || theirs.server !== key.slice(CARD_PREFIX.length) || theirs.server === me.server || reachable(theirs.server) || this.twin(theirs, me)) continue;
         pushed.add(theirs.server);
-        // Thẻ đẩy cũ hơn danh bạ máy này đã tự đọc ở hộp thư của máy kia (đường đẩy của nó đứt từ trước): danh bạ mới hơn ở lại,
-        // và máy kia thành im lặng thay vì được ghi là vừa nghe.
+        // A pushed card older than the directory this machine read itself in the other machine's mailbox (its push path broke earlier):
+        // the newer directory stays, and the other machine counts as silent rather than just heard.
         const known = this.ledger.remote.host(theirs.server);
         if (known && known.ledger === theirs.ledger && known.beat !== null && theirs.beat < known.beat) continue;
-        // Host đã đăng ký mà đường sang đang đứt vẫn mang tên người đã đặt cho nó, không đổi sang tên nó tự xưng.
+        // A registered host whose route is down keeps the name the user gave it, not the name it calls itself.
         this.meet(theirs, { routed: false, mailbox: null, label: directory.hosts.find((host) => host.serverId === theirs.server)?.label ?? "" });
       }
-      // Tropero đã rút thẻ, hoặc host không còn được đăng ký: ghế của nó thôi được kể. Dòng và thư đang chờ ở lại.
+      // Its tropero withdrew the card, or the host is no longer registered: its seats are no longer listed. Rows and waiting mail stay.
       for (const host of this.ledger.remote.hosts()) {
-        // Chỉ ghi khi có gì để đổi: host vừa thôi được đăng ký, thẻ vừa bị rút, hoặc đây là vòng đầu của tiến trình này.
+        // Write only when something changes: the host was just unregistered, the card just withdrawn, or this is the process's first
+        // round.
         const stale = host.routed || this.met.has(host.server) || !this.swept;
         if (pushed.has(host.server) || registered(host.server) || !stale) continue;
         this.met.delete(host.server);
         this.ledger.remote.syncSeats(host.server, host.ledger ?? "", []);
-        // Không còn ghế nào của nó được một thư trỏ tới: quên cả host, để thẻ lạ tới rồi đi không làm sổ cái lớn mãi.
+        // No mail points at any of its seats any more: forget the host too, so strange cards coming and going do not grow the ledger
+        // forever.
         if (!this.ledger.remote.forgetHost(host.server) && host.routed) this.ledger.remote.sawHost({ ...host, routed: false, mailbox: null });
       }
       this.swept = true;
     } else {
       const theirs = readCard(notes[MAILBOX_KEY]) as Card;
-      // Hai tropero mang cùng một sổ cái sẽ coi bản ghi của nhau là của mình: không gì được chở giữa chúng.
+      // Two tropero sharing one ledger would take each other's records as their own: nothing is carried between them.
       if (this.twin(theirs, me)) return;
       this.meet(theirs, { routed: true, mailbox: box.id, label: directory.hosts.find((host) => host.serverId === box.server)?.label ?? "" });
       if (!isDeepStrictEqual(notes[CARD_PREFIX + me.server], card)) patch[CARD_PREFIX + me.server] = card;
@@ -470,9 +444,8 @@ export class Remote {
 
     const receipts = new Map<string, Receipt>();
     const incoming: Envelope[] = [];
-    /** Bản ghi của sổ cái này đang có trong hộp, nguyên như nó nằm ở đó. */
     const present = new Map<number, unknown>();
-    // Biên nhận trước, bản ghi sau: thứ tự khoá trong ghi chú không nói gì.
+    // Receipts first, records after: key order in the notes means nothing.
     for (const [key, value] of Object.entries(notes)) {
       if (!key.startsWith(ACK_PREFIX)) continue;
       const receipt = readReceipt(value);
@@ -487,23 +460,24 @@ export class Remote {
         continue;
       }
       const envelope = readEnvelope(value);
-      // Mã băm không khớp nội dung: bản ghi dở hoặc đã bị sửa. Không lấy, không trả lời: bên gửi đặt lại bản thật.
+      // Hash does not match: half-written or edited. Do not take it or answer: the sender puts the real one back.
       if (envelope && envelope.hash !== sealOf(envelope)) continue;
       if (envelope && envelope.id === key.slice(MAIL_PREFIX.length) && envelope.to.server === me.server && (mine || envelope.from.server === box.server)) {
         incoming.push(envelope);
       } else if (mine && isRecord(value) && isText(value.hash, 64) && !(envelope && envelope.to.server !== me.server)) {
-        // Một bản ghi trong hộp thư của máy này mà máy này không đọc được (bản tropero khác): trả lời để bên gửi không chờ mãi.
+        // A record in this machine's mailbox it cannot read (another tropero version): answer so the sender does not wait forever.
         const receipt: Receipt = { v: 1, id: key.slice(MAIL_PREFIX.length), hash: value.hash, by: me.ledger, state: "refused", reason: "unsupported" };
         if (!isDeepStrictEqual(receipts.get(receipt.id), receipt)) patch[ACK_PREFIX + receipt.id] = receipt;
       } else if (mine && envelope && envelope.from.server === me.server && (receipts.has(envelope.id) || this.clock.now() - envelope.sent > KEEP_MS)) {
-        // Bản ghi do một sổ cái cũ của chính máy này công bố: bên kia vẫn được lấy nó, nhưng không ai ở đây còn chờ câu trả lời.
-        // Đã có câu trả lời, hoặc đã quá lâu, thì dọn.
+        // A record published by an earlier ledger of this very machine: the other side may still take it, but nobody here waits for the
+        // answer.
+        // Answered, or too old: clear it.
         patch[key] = null;
         patch[ACK_PREFIX + envelope.id] = null;
       }
     }
 
-    // Thư tới máy này: nhận vào sổ cái trong một giao dịch, rồi mới trả lời.
+    // Mail to this machine: taken into the ledger in one transaction, then answered.
     const now = this.clock.now();
     incoming.sort((a, b) => a.from.ledger.localeCompare(b.from.ledger) || (parseId(a.id) as { n: number }).n - (parseId(b.id) as { n: number }).n);
     this.ledger.transaction(() => {
@@ -512,24 +486,24 @@ export class Remote {
       for (const envelope of incoming) {
         const id = parseId(envelope.id) as { ledger: string; n: number };
         const known = this.ledger.remote.received(id.ledger, id.n);
-        // Gửi cho một sổ cái trước của máy này, và sổ cái đó đã trả lời: câu trả lời ấy là của nó, không bị thay.
+        // Sent to an earlier ledger of this machine, which already answered: that answer is its own and is not replaced.
         const before = receipts.get(envelope.id);
         if (!known && envelope.to.ledger !== me.ledger && before && before.by !== me.ledger && before.hash === envelope.hash) continue;
-        // Trần tính trên thư mới nhận, không trên thư đang phải chờ: một ghế đầy thư không chặn thư của ghế khác.
+        // The cap counts newly taken mail, not mail that has to wait: a seat full of mail does not block another seat's.
         if (!known && taken >= BATCH) continue;
         const answer = known ? (known.hash === envelope.hash ? known : { state: "refused" as const, reason: "conflict" }) : envelope.to.ledger !== me.ledger ? this.answer(envelope, "refused", "gone") : this.take(envelope, unread);
-        // Chưa nhận được: thư đứng trước nó chưa tới, hoặc ghế nhận đang đầy thư chờ.
+        // Not taken yet: mail ahead of it has not arrived, or the receiving seat is full of waiting mail.
         if (!answer) continue;
         if (!known) taken++;
         const receipt: Receipt = { v: 1, id: envelope.id, hash: envelope.hash, by: me.ledger, state: answer.state, ...(answer.reason ? { reason: answer.reason } : {}) };
         const answered = isDeepStrictEqual(receipts.get(envelope.id), receipt);
         if (known && answered && now - known.at > KEEP_MS) {
-          // Bên gửi không quay lại lấy câu trả lời: dọn. Nó đặt lại thì sổ khử trùng trả đúng câu cũ.
+          // The sender never came back for the answer: clear it. If it puts the record back, the dedup ledger returns the same answer.
           patch[MAIL_PREFIX + envelope.id] = null;
           patch[ACK_PREFIX + envelope.id] = null;
         } else if (!answered) {
           patch[ACK_PREFIX + envelope.id] = receipt;
-          // Bên gửi vừa đặt lại một bản ghi đã dọn: câu trả lời nằm lại đủ lâu để nó quay lại lấy.
+          // The sender just put back a record that was cleared: the answer stays long enough for it to come back.
           if (known) this.ledger.remote.answeredAgain(id.ledger, id.n);
         }
       }
@@ -539,7 +513,7 @@ export class Remote {
       }
     });
 
-    // Thư máy này gửi: có câu trả lời thì chốt rồi xoá; chưa có thì bản ghi phải có mặt ở đúng hộp thư.
+    // Mail this machine sent: with an answer, settle then delete; without one, the record must be in the right mailbox.
     const settledNow = new Set<number>();
     const mineOnWire = new Set([...present.keys(), ...[...receipts.keys()].flatMap((id) => ((parseId(id) as { ledger: string; n: number }).ledger === me.ledger ? [(parseId(id) as { n: number }).n] : []))]);
     for (const n of mineOnWire) {
@@ -548,14 +522,15 @@ export class Remote {
       const receipt = receipts.get(id);
       if (row?.state === "queued") {
         const real = this.envelope(row, me);
-        // Trong hộp là một bản ghi khác mang cùng id (sổ cái này từng bị lùi lại, hoặc ai đó đã sửa nó): bản ghi thật thay nó bên dưới.
+        // Another record with the same id is in the box (this ledger was rolled back, or someone edited it): the real record replaces it
+        // below.
         const other = present.has(n) && !isDeepStrictEqual(present.get(n), real);
         if (other) {
           present.delete(n);
           if (this.boxOf(row, reachable) !== box.server) patch[MAIL_PREFIX + id] = null;
         }
         if (other || !receipt || receipt.by === me.ledger || receipt.hash !== (real?.hash ?? null)) {
-          // Câu trả lời cho bản ghi khác đó thì bỏ. Câu trả lời đang đứng cạnh đúng bản ghi thật thì bên nhận tự thay.
+          // An answer to that other record is dropped. An answer standing beside the real record is replaced by the receiver itself.
           if (receipt && !present.has(n)) patch[ACK_PREFIX + id] = null;
           continue;
         }
@@ -578,7 +553,10 @@ export class Remote {
     if (Object.keys(patch).length > 0) await this.host.patchWorkspace(box.id, patch, box.server ?? undefined);
   }
 
-  /** Hộp thư mà một bản ghi gửi đi phải nằm: của host nhận khi gọi sang được nó (`serverId`), không thì của máy này (`null`). `undefined`: chưa biết. */
+  /**
+   * The receiving host's mailbox if this machine can call it (`serverId`), otherwise this machine's own (`null`). `undefined`: not
+   * known yet.
+   */
   private boxOf(row: RemoteOutRow, reachable: (server: string) => boolean): string | null | undefined {
     const seat = this.ledger.remote.seat(row.toSeat);
     const host = seat ? this.ledger.remote.host(seat.server) : null;
@@ -586,7 +564,9 @@ export class Remote {
     return host.routed && reachable(host.server) ? (host.mailbox === null ? undefined : host.server) : null;
   }
 
-  /** Thẻ này mang cùng sổ cái với máy này (một `ledger.db` được chép sang máy khác). Báo một lần, rồi bỏ qua host đó. */
+  /**
+   * This card carries the same ledger as this machine (a `ledger.db` copied to another machine). Report once, then skip that host.
+   */
   private twin(card: Card, me: { server: string; ledger: string }): boolean {
     if (card.ledger !== me.ledger) return false;
     if (!this.twins.has(card.server) && this.twins.size < MAX_PUSHED) {
@@ -596,7 +576,7 @@ export class Remote {
     return true;
   }
 
-  /** Bản ghi trên đường của một dòng gửi đi; dựng lại từ sổ cái mỗi lần, nên luôn như nhau. */
+  /** Rebuilt from the ledger every time, so always identical. */
   private envelope(row: RemoteOutRow, me: { server: string; ledger: string }): Envelope | null {
     const seat = this.ledger.remote.seat(row.toSeat);
     const mail = this.ledger.getMail(row.mailId);
@@ -621,8 +601,8 @@ export class Remote {
   }
 
   /**
-   * Nhận một bản ghi chưa từng thấy. `null`: chưa nhận được lúc này, bản ghi nằm lại trong hộp thư. Gọi trong một giao dịch.
-   * Thư được nhận vào bảng thư như mọi thư: từ đó hộp thư đi của máy này giao nó, với mọi luật của máy này (dừng, hàng rào, trần).
+   * `null`: cannot be taken now; the record stays in the mailbox. Called inside a transaction. Mail goes into the mail table like
+   * all mail: from there this machine's outbox delivers it under all of this machine's rules (halts, fences, caps).
    */
   private take(envelope: Envelope, unread: Unread): { state: RemoteAnswer; reason: string | null } | null {
     if (envelope.after !== null) {
@@ -630,7 +610,8 @@ export class Remote {
       if (!this.ledger.remote.received(before.ledger, before.n)) return null;
     }
     if (envelope.kind === "unread") {
-      // Một thư máy này gửi đã không được ai đọc trước khi ghế nhận bị đóng (D108). Lời báo viết từ dòng thư của chính máy này.
+      // Mail this machine sent was read by nobody before the receiving seat closed (D108). The notice is written from this machine's own
+      // mail row.
       const about = parseId(envelope.about) as { ledger: string; n: number };
       const row = about.ledger === this.ledger.identity() ? this.ledger.remote.out(about.n) : null;
       const mail = row?.kind === "peer" ? this.ledger.getMail(row.mailId) : null;
@@ -652,8 +633,8 @@ export class Remote {
     const body = envelope.body as string;
     if (body.trim() === "" || body.length > this.deps.limits.mailMaxChars) return this.answer(envelope, "refused", "too_long");
     const from = envelope.from as Required<Envelope["from"]>;
-    // Trần thư chờ tính theo ghế gửi khi ghế đó có trong danh bạ của máy nó. Mọi người gửi ngoài danh bạ (một ghế vừa đóng, hoặc
-    // một tên không ai công bố) chia chung một phần: số tên bịa ra không nới được trần.
+    // The waiting-mail cap counts per sending seat when that seat is in its machine's directory. Every sender outside the directory (a
+    // seat just closed, or a name nobody published) shares one portion: made-up names cannot stretch the cap.
     const listed = ((known) => (known?.listed && known.server === from.server ? known : null))(this.ledger.remote.seatOf(from.ledger, from.seat));
     const waiting = this.ledger.unreceivedMail(seat.id).filter((mail) => (listed ? mail.remoteSender === listed.id : mail.remoteSender !== null && this.ledger.remote.seat(mail.remoteSender)?.listed !== true));
     if (waiting.length >= this.deps.limits.mailMaxWaiting) return null;
@@ -663,7 +644,6 @@ export class Remote {
     return this.answer(envelope, "accepted", null, mail.id);
   }
 
-  /** Máy kia đã trả lời một bản ghi. Thư bị từ chối thì ghế gửi được báo vì sao. */
   private settle(row: RemoteOutRow, receipt: Receipt): void {
     this.ledger.transaction(() => {
       if (!this.ledger.remote.settle(row.id, receipt.state, receipt.reason ?? null) || receipt.state === "accepted" || row.kind !== "peer") return;
@@ -676,7 +656,10 @@ export class Remote {
     });
   }
 
-  /** Thư chưa có câu trả lời sau `remoteMailNoticeHours`: ghế gửi được báo một lần. Thư vẫn nằm chờ và được giao khi nối lại. */
+  /**
+   * Mail with no answer after `remoteMailNoticeHours`: the sending seat is told once. The mail keeps waiting and is delivered on
+   * reconnect.
+   */
   private remind(): void {
     const now = this.clock.now();
     const overdue = this.ledger.remote.overdue(now - this.deps.limits.remoteMailNoticeHours * HOUR_MS);
@@ -700,9 +683,9 @@ export class Remote {
   }
 
   /**
-   * Rút thẻ của máy này: khỏi hộp thư của nó, và khỏi hộp thư của các host nó đang gọi sang được. Chạy ở lần khởi động đầu tiên
-   * sau khi kênh bị tắt; hỏng thì lần khởi động sau thử lại. Host đang không nối được giữ thẻ cũ: nhịp của thẻ đứng yên, nên bên
-   * đó thấy máy này im lặng rồi thôi kể ghế của nó.
+   * Withdraws this machine's card from its own mailbox and from the mailboxes of the hosts it can call. Runs at the first start
+   * after the channel is turned off; if it fails, the next start tries again. A host that cannot be reached keeps the old card: its
+   * beat stands still, so that side sees this machine go silent and stops listing its seats.
    */
   private async withdraw(): Promise<void> {
     const directory = await this.host.directory();

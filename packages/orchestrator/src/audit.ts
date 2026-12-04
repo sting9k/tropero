@@ -8,24 +8,20 @@ import { SEAT_TITLE, describeAge, expiredOn, plural, truncateMiddle } from "./me
 import { mailParty } from "./remote.ts";
 import type { AuditDelivery, AuditLine, AuditNotice, AuditReport, AuditSaid, AuditSeat, AuditTask, AuditWork } from "./types.ts";
 
-/** Số việc một ghế đã giao và số thư gần đây được liệt kê khi chủ thể là một ghế. */
 const SEAT_TASKS = 50;
 const SEAT_MAIL = 20;
-/** Một thư sang máy khác đang ở đâu, theo thứ sổ cái này biết. */
 const FAR_MAIL = {
   queued: "not taken by the tropero on that machine yet",
   accepted: "taken by the tropero on that machine; whether it was read is not known here",
   refused: "refused by the tropero on that machine",
 } as const;
-/** Số thư ghế giao việc đã đọc trước lần giao, in cạnh một việc. */
 const HEARD_MAIL = 10;
-/** Bản in cho người cắt mỗi đoạn văn dài ở chừng này; bản `--json` giữ đủ. */
 const TEXT_CHARS = 4_000;
 
 /**
- * Chuỗi truy vết của một việc (D65), dựng từ sổ cái: lời của người, ghế đã nhận lời và những phiên host đã giữ ghế đó,
- * từng lần giao từ ghế xuống tới việc được hỏi, mọi thứ đã được gửi và hỏi trong lúc làm, kết quả và đường nó đi tiếp.
- * Chỉ đọc sổ cái: không ghi gì, không hỏi host. `inspect_staff` dùng `task()` của lớp này để in một lời giao.
+ * The audit trail of a task (D65), built from the ledger: the user's words, the seat that took them and the host sessions that
+ * held it, each delegation from the seat down to the task asked about, everything sent and asked along the way, the result and
+ * where it went. Reads the ledger only: writes nothing, asks the host nothing.
  */
 export class Audit {
   private readonly ledger: Ledger;
@@ -36,7 +32,7 @@ export class Audit {
     this.evidence = deps.evidence;
   }
 
-  /** `subject`: tham chiếu kết quả (`result:scout-1#4`), tên một agent (lần giao gần nhất của nó), hoặc tên một ghế. */
+  /** `subject`: a result reference (`result:scout-1#4`), an agent name (its latest task) or a seat name. */
   of(subject: string): AuditReport {
     const operation = "orchestrator.audit";
     const name = subject.trim();
@@ -59,7 +55,6 @@ export class Audit {
     return this.ofTask(name, latest, requests.slice(0, -1).map((request) => this.line(request)));
   }
 
-  /** Một lời giao như chủ của agent đã viết, kèm mọi thứ sổ cái có về nó. */
   task(request: RequestRow): AuditTask {
     const agent = this.ledger.getSession(request.targetId);
     const result = this.ledger.resultForRequest(request.id);
@@ -95,7 +90,7 @@ export class Audit {
   }
 
   private ofTask(subject: string, request: RequestRow, earlier: AuditLine[]): AuditReport {
-    // Đi ngược lên: chủ của mỗi lần giao là một agent thì nó cũng đang mang một nhiệm vụ lúc giao.
+    // Walk up: when a task's owner is an agent, that agent was carrying a task of its own at the time.
     const chain = [request];
     for (let owner = this.ledger.getSession(request.ownerId); owner && !isSeat(owner.role); owner = this.ledger.getSession((chain[0] as RequestRow).ownerId)) {
       const above = this.ledger.requestCurrentAt(owner.id, (chain[0] as RequestRow).createdAt);
@@ -105,8 +100,8 @@ export class Audit {
     const target = this.ledger.getSession(request.targetId);
     const seat = target ? this.ledger.getSession(target.treeId) : null;
     const intent = request.intentId === null ? null : this.ledger.getIntent(request.intentId);
-    // Mọi lời giao đều mang lời gần nhất của người, kể cả việc ghế giao vì thư của một phiên khác: in thư ghế đã đọc trong quãng
-    // mà lời của người không đổi, để người thấy còn thứ gì khác có thể đã dẫn tới việc này.
+    // Every brief carries the user's latest words, even work a seat assigned because of another session's mail. So print the mail the
+    // seat read while the user's words stayed the same: the user sees what else may have led to this task.
     const first = chain[0] as RequestRow;
     const giver = this.ledger.getSession(first.ownerId);
     const heard =
@@ -139,7 +134,7 @@ export class Audit {
       mail: this.ledger.recentMailOf(seat.id, SEAT_MAIL).map((mail) => {
         const read = mail.messageId !== null && this.ledger.getMessage(mail.messageId)?.state === "confirmed";
         const [from, to] = [mailParty(this.ledger, mail, "sender"), mailParty(this.ledger, mail, "recipient")];
-        // Thư sang máy khác: sổ cái này chỉ biết tropero ở đó đã nhận nó chưa, không biết nó đã được đọc chưa.
+        // Mail to another machine: this ledger only knows whether tropero there received it, not whether it was read.
         if (mail.recipientId === null) return { at: mail.createdAt, from, to, read: false, lost: false, far: this.ledger.remote.outOf(mail.id)?.state ?? "queued", text: mail.body };
         return { at: mail.createdAt, from, to, read, lost: !read && this.ledger.getSession(mail.recipientId)?.closedAt != null, text: mail.body };
       }),
@@ -163,7 +158,6 @@ export class Audit {
     };
   }
 
-  /** Việc mà một Lead nhận từ một Manager; `null` với ghế không mang phân công. */
   private work(seat: SessionRow): AuditWork | null {
     const assignment = seat.kind === "managed" ? this.ledger.work.assignmentOf(seat.id) : null;
     if (!assignment) return null;
@@ -250,7 +244,6 @@ export class Audit {
     };
   }
 
-  /** Một mục đã tới người nhận bằng cách nào và tới đâu rồi. `due`: mục còn đáng gửi (chưa bị huỷ, chưa được trả lời). */
   private delivery(messageId: MessageId | null, inline: boolean, recipientId: SessionId, due: boolean): AuditDelivery {
     if (inline) return { how: "tool_call", state: "confirmed", attempts: 0, confirmedAt: null };
     const message = messageId === null ? null : this.ledger.getMessage(messageId);
@@ -271,11 +264,9 @@ export class Audit {
   }
 }
 
-/** Ví dụ `2026-12-03 14:02:11Z`. */
 const stamp = (ms: number) => `${new Date(ms).toISOString().slice(0, 19).replace("T", " ")}Z`;
 const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th")}`;
 const indent = (text: string) => text.split("\n").map((line) => (line === "" ? "" : `  ${line}`)).join("\n");
-/** Một đoạn văn do agent hay người viết, lùi vào và cắt ở `TEXT_CHARS`. */
 const quoted = (text: string) => indent(truncateMiddle(text.trim(), TEXT_CHARS));
 
 function delivered(delivery: AuditDelivery, to: string): string {
@@ -405,7 +396,7 @@ function renderTask(task: AuditTask, step: number): string[] {
 
 const renderLine = (line: AuditLine) => `- ${stamp(line.givenAt)} ${line.agent} "${line.title}": ${line.status === "open" ? "still open" : `${line.status}, ${line.ref}`}`;
 
-/** Bản in cho người của một chuỗi truy vết. Mọi giờ là UTC. */
+/** All times are UTC. */
 export function renderAudit(report: AuditReport): string {
   const sections: string[][] = [[`Audit of ${report.subject}, from tropero's own records. Times are UTC.`]];
   if (report.seat) sections.push(["# The session the user spoke to", ...renderSeat(report.seat)]);

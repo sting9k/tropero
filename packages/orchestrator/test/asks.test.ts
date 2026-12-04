@@ -8,7 +8,6 @@ import { ASKED, hold, quiesce, reply, shop, until, type Shop } from "./world.ts"
 const WHICH = "Which database should the retry run against: staging or production?";
 const WHEN = "May the work wait until Monday?";
 
-/** Mục `ask` của hàng chờ, rút gọn về những gì người đọc: ai hỏi, hỏi gì, lệnh nào trả lời. */
 const asked = (s: Shop) =>
   s.w.orchestrator
     .inbox()
@@ -47,7 +46,6 @@ describe("a question from a Manager or the Chief to the user", () => {
     assert.match(message, /<user-answer>\nStaging\. And yes, Monday is fine\.\n<\/user-answer>/);
     assert.ok(message.includes(`<your-question>\n${WHICH}\n</your-question>\n<your-question>\n${WHEN}\n</your-question>`), message);
 
-    // Lời đó là lời của người: việc Manager giao sau đó mang nó nguyên văn, kèm nhãn nói nó tới bằng đường nào.
     const lead = await s.give();
     assert.match(
       s.promptOf(lead),
@@ -63,7 +61,7 @@ describe("a question from a Manager or the Chief to the user", () => {
     await s.w.ok(s.manager, "ask_user", { question: WHICH });
     await s.w.ok(chief, "ask_user", { question: WHEN });
 
-    // Khởi động lại xét mọi ghế đang hỏi: lời người nói trước câu hỏi không phải câu trả lời.
+    // On restart every asking seat is looked at again: what the user said before the question is not an answer.
     s.w.crash();
     await s.w.boot();
     await quiesce(s.w);
@@ -84,7 +82,7 @@ describe("a question from a Manager or the Chief to the user", () => {
     const item = s.w.orchestrator.inbox().find((entry) => entry.kind === "approval") as InboxItem;
     await s.w.orchestrator.decide({ id: Number(item.key.split(":")[1]), approve: false, note: "Not now: the release is tomorrow." });
     await quiesce(s.w);
-    // Lý do từ chối là lời của người với Chief, nhưng về một việc khác: câu hỏi vẫn chờ.
+    // The refusal reason is the user's words to the Chief, but about something else: the question still waits.
     assert.deepEqual(asked(s), [["chief-1", WHEN, true, 'tropero answer chief-1 "<your answer>"']]);
 
     await s.w.say("Yes, Monday is fine.", s.w.ledger.getSession(chief.id) as SessionRow);
@@ -94,7 +92,7 @@ describe("a question from a Manager or the Chief to the user", () => {
 
   it("is not recorded while tropero cannot read the conversation: what the user said just before it would later count as the answer", async () => {
     const s = await shop();
-    // Người vừa nói thêm một câu mà tropero chưa chép; host mất kết nối đúng lúc Manager hỏi.
+    // The user just said one more sentence tropero has not copied; the host drops its connection just as the Manager asks.
     await s.w.say("Keep the public API as it is.", s.manager);
     s.w.host.simulateDisconnect();
     const result = await s.w.tool(s.manager, "ask_user", { question: WHICH });

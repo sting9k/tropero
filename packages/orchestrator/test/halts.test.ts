@@ -22,13 +22,10 @@ const failure = async (attempt: Promise<unknown> | (() => unknown)) => {
   assert.ok(isTroperoError(caught), `expected a refusal, got ${String(caught)}`);
   return `${caught.message}\n${caught.nextAction ?? ""}`;
 };
-/** Tuổi đổi theo từng lần chạy: bỏ khỏi phép so. */
 const steady = (text: string) => text.replaceAll(/\b\d+s\b/g, "0s");
-/** Các tin tropero đã gửi một phiên, bỏ dấu mang mã tin ở cuối mỗi tin. */
 const mail = async (w: World, seat: SessionRow) => (await w.inboxOf(w.ledger.getSession(seat.id) as SessionRow)).map((text) => text.replace(/\n\n<tropero-message id="[^"]+"\/>$/, ""));
 const now = (w: World, seat: SessionRow) => w.ledger.getSession(seat.id) as SessionRow;
 const halted = (w: World) => w.ledger.haltedSeats().map((seat) => seat.handle);
-/** Ngày giờ một ghế bị dừng, như tin của nó phải viết. */
 const whenHalted = (w: World, seat: SessionRow) => {
   const at = new Date(now(w, seat).haltedAt as number).toISOString();
   return `${at.slice(0, 10)} at ${at.slice(11, 16)} UTC`;
@@ -44,12 +41,11 @@ const NOTICE = (when: string, agents: string) =>
     "The user resumed you, so the work goes on. Look at where it stands before you act: what you had started may be half done.",
   ].join("\n");
 
-/** Tên các phiên host còn mở. */
 const live = async (w: World) => (await w.host.listSessions()).filter((session) => session.status !== "closed").map((session) => session.title).sort();
 
 /**
- * chief-1 đã nghe người nói; manager-1 ở `/tmp` với lead-1 dưới nó; lead-2 ở một dự án khác, không có Manager nên thuộc về Chief.
- * lead-1 có implementer-1 đang làm một lượt dài.
+ * chief-1 has heard the user; manager-1 is in `/tmp` with lead-1 under it; lead-2 is in another project with no Manager, so it
+ * belongs to the Chief. lead-1 has implementer-1 in a long turn.
  */
 async function floor() {
   const w = await world({}, TOOLS);
@@ -72,7 +68,6 @@ describe("tropero halt, typed by the user", () => {
     const f = await floor();
     const { w } = f;
     const scout = await nest(w, f.builder, "scout-7", busy("Y", 5_000));
-    // lead-2 đang ở giữa một lượt dài của chính nó.
     await w.host.deliver(f.other.hostSessionId, { messageId: "user-long", text: busy("Z", 5_000), behavior: "queue" });
     await until(async () => (await w.host.getSession(f.other.hostSessionId))?.status === "running", "lead-2 to be in a turn");
 
@@ -96,15 +91,12 @@ describe("tropero halt, typed by the user", () => {
       ],
     );
     assert.deepEqual([now(w, f.builder).closedAt !== null, now(w, scout).closedAt !== null], [true, true]);
-    // Ghế còn mở, phiên host của nó còn nguyên, và nó hiện ra là `halted` chứ không phải rảnh.
     assert.deepEqual(w.ledger.openSeats().map((seat) => seat.handle), ["lead-1", "manager-1", "chief-1", "lead-2"]);
     assert.deepEqual(w.orchestrator.trees().map((tree) => [tree.nodes[0]?.handle, tree.nodes[0]?.state]), [["chief-1", "halted"], ["manager-1", "halted"], ["lead-1", "halted"], ["lead-2", "halted"]]);
     for (const seat of [f.chief, f.manager, f.lead, f.other]) assert.ok(await w.host.getSession(seat.hostSessionId), `${seat.handle} keeps its host session`);
-    // Mọi tool của một ghế bị dừng bị từ chối, kể cả tool chỉ đọc.
     assert.equal(steady(await refused(w, f.lead, "list_agents")), REFUSED("lead-1"));
     assert.equal(steady(await refused(w, f.chief, "list_staff")), REFUSED("chief-1"));
 
-    // Dừng lần nữa không đổi gì: mốc cũ được giữ, và người đọc đúng điều đó.
     const stamps = w.ledger.haltedSeats().map((seat) => seat.haltedAt);
     w.advance(MINUTE);
     const again = await w.orchestrator.haltSeats({ all: true });
@@ -119,9 +111,7 @@ describe("tropero halt, typed by the user", () => {
       ].join("\n"),
     );
     assert.deepEqual(w.ledger.haltedSeats().map((seat) => seat.haltedAt), stamps);
-    // Mỗi ghế vẫn chỉ có một tin chờ nó, không phải một tin cho mỗi lần dừng.
     assert.deepEqual([f.chief, f.manager, f.lead, f.other].map((seat) => w.ledger.messagesTo(seat.id, "halt_notice", 0).length), [1, 1, 1, 1]);
-    // Tin của lead-1 kể agent của chính nó; agent lồng bên dưới (kết quả số 1 của cây) đã nằm trong kết quả của chủ nó.
     const when = whenHalted(w, f.lead);
     w.orchestrator.resumeSeats({ session: "lead-1" });
     await until(async () => (await mail(w, f.lead)).length === 1, "lead-1 to read that it was halted");
@@ -139,11 +129,9 @@ describe("tropero halt, typed by the user", () => {
     assert.deepEqual(await mail(w, f.chief), [
       "[tropero] Automated system notice. The user halted manager-1, with the session under it. Nothing runs there until the user resumes them: their tools are refused, what you write to them is kept, and their submissions are not examined. Work, branches and worktrees are as they were. Do not hand that work to another session and do not work around the halt: only the user ends it.",
     ]);
-    // Chief còn chạy: nó thấy cấp dưới bị dừng, và thư nó viết được giữ lại kèm lý do.
     assert.match(steady(await w.ok(f.chief, "list_staff")), /^You supervise 2 sessions:\n- manager-1 \(Manager\) in \/tmp: halted by the user, runs again only when the user resumes it; supervises lead-1\n- lead-2 \(Lead\) in [^\n]+: idle; no agents open\n/);
     assert.match(await w.ok(f.chief, "message_staff", { staff: "manager-1", message: "Tell me where the migration stands." }), / The user halted manager-1: the message is kept, and manager-1 reads it when the user resumes it\. Only the user can do that\.$/);
 
-    // Thời gian trôi, vòng quét chạy: không gì tới ghế bị dừng, và nó không bị nhắc.
     const before = { manager: (await mail(w, f.manager)).length, lead: (await mail(w, f.lead)).length };
     w.advance(30 * MINUTE);
     await w.orchestrator.pump();
@@ -151,7 +139,7 @@ describe("tropero halt, typed by the user", () => {
     assert.deepEqual({ manager: (await mail(w, f.manager)).length, lead: (await mail(w, f.lead)).length }, before);
 
     const when = [whenHalted(w, f.manager), whenHalted(w, f.lead)];
-    // Một Lead người mở dưới Manager đang bị dừng không bị dừng theo, nên không được đếm là vừa chạy lại.
+    // A Lead the user opened under a stopped Manager is not stopped with it, so it is not counted as resumed.
     await open(w, "lead", "/tmp");
     assert.deepEqual(w.orchestrator.resumeSeats({ session: "manager-1" }), { resumed: ["manager-1", "lead-1"] });
     assert.deepEqual(halted(w), []);
@@ -164,10 +152,8 @@ describe("tropero halt, typed by the user", () => {
     ]);
     await until(async () => (await mail(w, f.chief)).length === 2, "the Chief to be told of the resume");
     assert.equal((await mail(w, f.chief))[1], "[tropero] Automated system notice. The user resumed manager-1, with the session under it: they run again, and what was kept for them is being delivered.");
-    // Ghế chạy lại như trước: tool của nó trả lời.
     assert.equal(await w.ok(f.lead, "list_agents"), "No agents are working for you.");
     await quiesce(w);
-    // Không tin nào tới hai lần sau khi mọi thứ đã lắng.
     assert.deepEqual([(await mail(w, f.manager)).length, (await mail(w, f.lead)).length, (await mail(w, f.chief)).length], [before.manager + 2, before.lead + 1, 2]);
   });
 
@@ -175,7 +161,6 @@ describe("tropero halt, typed by the user", () => {
     const f = await floor();
     const { w } = f;
     const { deliver } = w.host;
-    // Thư của Chief chưa tới được manager-1 lúc lệnh dừng tới: host không nhận tin nào cho nó.
     let tried = false;
     w.host.deliver = async (id, delivery) => {
       if (id !== f.manager.hostSessionId) return deliver.call(w.host, id, delivery);
@@ -221,7 +206,6 @@ describe("tropero halt, typed by the user", () => {
       ].join("\n"),
     );
     assert.deepEqual([halted(w).length, now(w, f.builder).closedAt, f.resultOf(f.builder)], [4, null, null]);
-    // Agent còn chạy đó cũng không gọi được tool nào: nó thuộc một cây đang bị dừng.
     assert.equal(steady(await refused(w, f.builder, "notify_owner", { message: "Still migrating." })), `The user halted lead-1, the session you work for 0s ago: no tool of tropero runs here until the user resumes it.\n${END("lead-1")}`);
 
     w.host.terminate = terminate;
@@ -229,7 +213,6 @@ describe("tropero halt, typed by the user", () => {
     const again = await w.orchestrator.haltSeats({ session: "lead-1" });
     assert.deepEqual(again.nodes, [{ handle: "lead-1", role: "lead", state: "already_halted", turnKept: null, stopped: ["implementer-1"], running: [] }]);
     assert.deepEqual(f.resultOf(f.builder), ["canceled", "stopped", "Stopped because the user halted the session it worked for."]);
-    // Tin chờ lead-1 kể điều đúng sau lần dừng thứ hai: agent đó đã bị dừng, không còn "kết quả sẽ tới như thường".
     const when = whenHalted(w, f.lead);
     w.orchestrator.resumeSeats({ session: "lead-1" });
     await until(async () => (await mail(w, f.lead)).length === 1, "lead-1 to read that it was halted");
@@ -250,7 +233,6 @@ describe("tropero halt, typed by the user", () => {
     w.orchestrator.resumeSeats({ session: "lead-1" });
     await until(async () => (await mail(w, f.lead)).length === 1, "lead-1 to read that it was halted");
     assert.deepEqual(await mail(w, f.lead), [NOTICE(when, " implementer-1 could not be stopped then. Its result arrives as usual.")]);
-    // Lượt của agent đó đã bị huỷ lúc dừng: khi cây chạy lại, nó được xét như mọi agent khác và lead-1 đọc kết quả của nó.
     await until(async () => (await mail(w, f.lead)).length === 2, "lead-1 to read the result");
     assert.match((await mail(w, f.lead))[1] as string, /<agent-result agent="implementer-1" [^>]*status="canceled" ref="result:implementer-1#1" cause="turn_canceled"/);
     await quiesce(w);
@@ -258,7 +240,6 @@ describe("tropero halt, typed by the user", () => {
 
   it("is refused where there is nothing to halt or to resume, and a halted session is not renewed or driven from the command line until it is resumed; closing it stays possible", async () => {
     const w = await world({}, TOOLS);
-    // Không có Chief: Lead dưới một Manager không phải là "cấp dưới của Chief".
     await open(w, "manager", "/tmp");
     assert.equal(await failure(w.orchestrator.haltSeats({ staff: true })), 'No Chief is open, so no session is under one.\nName a session, or halt every session with "tropero halt --all".');
     await w.orchestrator.closeSeat({ session: "manager-1" });
@@ -269,19 +250,17 @@ describe("tropero halt, typed by the user", () => {
     assert.equal(await failure(() => w.orchestrator.resumeSeats({ session: "lead-1" })), "lead-1 is not halted, and no session under it is.\nHalted now: lead-2.");
     assert.equal(await failure(w.orchestrator.renewSeat({ session: "lead-2" })), 'lead-2 is halted.\nResume it first with "tropero resume lead-2", then renew it.');
     assert.equal(await failure(w.orchestrator.callAsUser({ session: "lead-2", tool: "list_agents", args: {} })), 'lead-2 is halted: nothing runs in it until you resume it.\nRun "tropero resume lead-2" first.');
-    // lead-1 không bị dừng, nên vẫn chạy như thường.
     assert.equal(await w.ok(w.lead, "list_agents"), "No agents are working for you.");
     const closed = await w.orchestrator.closeSeat({ session: "lead-2" });
     assert.deepEqual([closed.handle, now(w, other).closedAt !== null, halted(w)], ["lead-2", true, []]);
 
-    // Một Chief không có cấp dưới, rồi không còn ghế nào: không có gì để dừng, và người lẫn Chief đọc đúng điều đó.
     const chief = await open(w, "chief", project());
     await w.orchestrator.closeSeat({ session: "lead-1" });
     await w.say(SAID, chief);
     assert.equal(await refused(w, chief, "stop_hierarchy", { scope: "staff", reason: WHY }), "You supervise no session right now, so there is nothing to halt.\nlist_staff shows who is under you.");
     assert.equal(await failure(w.orchestrator.haltSeats({ staff: true })), 'No session is open under the Chief.\nRun "tropero status" to see the sessions.');
     await w.orchestrator.closeSeat({ session: "chief-1" });
-    // Dừng tất cả thì không bị từ chối: nó còn giữ thứ chưa mở (ca của trigger kiểm điều đó).
+    // Stopping everything is never refused: it still holds what has not opened yet (the trigger case checks that).
     assert.equal(describeHalt(await w.orchestrator.haltSeats({ all: true }), true), "No session is open, so none was halted.");
     await quiesce(w);
   });
@@ -291,7 +270,6 @@ describe("tropero halt, typed by the user", () => {
     const { w } = f;
     const { cancelTurn } = w.host;
     let changed = false;
-    // Giữa lượt huỷ lượt đầu tiên, người mở một Lead mới dưới Chief và đóng lead-2.
     w.host.cancelTurn = async (id) => {
       if (!changed) {
         changed = true;
@@ -327,7 +305,7 @@ describe("tropero halt, typed by the user", () => {
     await halting;
     w.host.cancelTurn = cancelTurn;
     assert.deepEqual(calls, [f.other.hostSessionId]);
-    // Không agent nào bị dừng, nên không gì khác đánh thức vòng xử lý: tin cho Chief vẫn đi ngay.
+    // No agent is stopped, so nothing else wakes the pump: the message to the Chief still goes at once.
     await until(async () => (await mail(w, f.chief)).length === 1, "the Chief to be told");
     assert.deepEqual(await mail(w, f.chief), [
       "[tropero] Automated system notice. The user halted lead-2. Nothing runs there until the user resumes it: its tools are refused, what you write to it is kept, and its submissions are not examined. Work, branches and worktrees are as they were. Do not hand that work to another session and do not work around the halt: only the user ends it.",
@@ -444,7 +422,7 @@ describe("tropero halt, typed by the user", () => {
     assert.deepEqual(w.orchestrator.resumeSeats({ session: "chief-1" }), { resumed: ["chief-1", "manager-1", "lead-1", "lead-2"] });
     await until(async () => (await mail(w, f.chief)).length === 3, "the Chief to read that it was halted, then that lead-2 runs again");
     await quiesce(w);
-    // manager-1 bị dừng cùng lúc với Chief: Chief chưa từng đọc là nó bị dừng, nên không có tin nào về nó.
+    // manager-1 was stopped together with the Chief: the Chief never read that it was stopped, so it gets no message about it.
     assert.deepEqual((await mail(w, f.chief)).slice(1), [NOTICE(when, ""), "[tropero] Automated system notice. The user resumed lead-2: it runs again, and what was kept for it is being delivered."]);
   });
 
@@ -452,7 +430,7 @@ describe("tropero halt, typed by the user", () => {
     const f = await floor();
     const { w } = f;
     const { terminate } = w.host;
-    // Tiến trình "chết" đúng lúc đang dừng agent đầu tiên: lời gọi tới host không bao giờ trả về.
+    // The process "dies" while stopping the first agent: the host call never returns.
     let reached = false;
     w.host.terminate = () => {
       reached = true;
@@ -464,7 +442,7 @@ describe("tropero halt, typed by the user", () => {
     assert.equal(await failure(() => w.orchestrator.resumeSeats({ session: "lead-1" })), "lead-1 is still being halted.\nRun this again in a moment.");
     w.crash();
     w.host.terminate = terminate;
-    // Host trả lời chậm: lượt làm nốt chạy ở nền, ngoài hàng đợi của vòng xử lý, và `settled()` phải chờ cả nó.
+    // A slow host: the finishing turn runs in the background, outside the pump's queue, and `settled()` must wait for it too.
     const { cancelTurn } = w.host;
     w.host.cancelTurn = async (id) => {
       await sleep(200);
@@ -479,7 +457,6 @@ describe("tropero halt, typed by the user", () => {
     assert.equal(halted(w).length, 4);
     assert.deepEqual([now(w, f.builder).closedAt !== null, f.resultOf(f.builder)?.slice(0, 2)], [true, ["canceled", "stopped"]]);
     assert.equal(steady(await refused(w, f.lead, "list_agents")), REFUSED("lead-1"));
-    // Một tin cho mỗi ghế, còn nằm chờ: vòng quét sau không viết thêm tin nào.
     w.advance(2 * MINUTE);
     await w.orchestrator.pump();
     await quiesce(w);
@@ -488,7 +465,6 @@ describe("tropero halt, typed by the user", () => {
     w.orchestrator.resumeSeats({ all: true });
     await until(async () => (await mail(w, f.other)).length === 1 && (await mail(w, f.chief)).length === 1 && (await mail(w, f.manager)).length === 1, "each session to read that it was halted");
     await quiesce(w);
-    // Mọi ghế chạy lại cùng lúc: không ai được báo riêng về cấp dưới của mình.
     assert.deepEqual([await mail(w, f.other), await mail(w, f.chief), await mail(w, f.manager)], when.map((at) => [NOTICE(at, "")]));
   });
 });
@@ -568,14 +544,13 @@ describe("a Chief asking to halt sessions", () => {
       ["done", ['Halted 4 sessions: nothing in them runs until you run "tropero resume <name>", or "tropero resume --all". Nothing was deleted.', ...lines].join("\n")],
     );
     assert.deepEqual(halted(w), ["lead-1", "manager-1", "lead-2", "lead-3"]);
-    // Chief không nằm trong phạm vi `staff`: nó đọc kết cục từng ghế, và không nhận thêm tin "cấp dưới bị dừng" cho việc chính nó xin.
     await until(async () => (await mail(w, f.chief)).length === 1, "the Chief to be told the outcome");
     assert.deepEqual(await mail(w, f.chief), [
       ["[tropero] Automated system notice. The user approved what you asked for (item 1): halting every session under the Chief. tropero has done it.", "Halted 4 sessions: nothing in them runs until the user resumes them, and only the user can. Nothing was deleted.", ...lines].join("\n"),
     ]);
     await quiesce(w);
     assert.equal((await mail(w, f.chief)).length, 1);
-    // Chief đã đọc rằng các ghế đó bị dừng, nên nó phải được báo khi người cho chúng chạy lại.
+    // The Chief read that those seats were stopped, so it must be told when the user lets them run again.
     assert.deepEqual(w.orchestrator.resumeSeats({ all: true }), { resumed: ["manager-1", "lead-1", "lead-2", "lead-3"] });
     await until(async () => (await mail(w, f.chief)).length === 2, "the Chief to be told of the resume");
     assert.equal((await mail(w, f.chief))[1], "[tropero] Automated system notice. The user resumed manager-1, lead-2 and lead-3, with the session under them: they run again, and what was kept for them is being delivered.");
@@ -603,7 +578,6 @@ describe("a Chief asking to halt sessions", () => {
     assert.deepEqual(halted(w), ["lead-1", "manager-1", "chief-1", "lead-2"]);
     await quiesce(w);
     assert.deepEqual(await mail(w, f.chief), [], "nothing reaches a halted Chief");
-    // Chỉ lead-1 chạy lại: Manager của nó còn bị dừng, nên không có gì để báo nó.
     assert.deepEqual(w.orchestrator.resumeSeats({ session: "lead-1" }), { resumed: ["lead-1"] });
     assert.deepEqual([halted(w), w.ledger.messagesTo(f.manager.id, "staff_resume", 0)], [["manager-1", "chief-1", "lead-2"], []]);
     const when = whenHalted(w, f.chief);
@@ -612,7 +586,6 @@ describe("a Chief asking to halt sessions", () => {
     const [first, second] = await mail(w, f.chief);
     assert.equal(first, NOTICE(when, ""));
     assert.match(second as string, /^\[tropero\] Automated system notice\. The user approved what you asked for \(item 1\): halting every session, the Chief included\. tropero has done it\.\nHalted 4 sessions: /);
-    // `resume chief-1` cho chạy lại cả mọi ghế đang bị dừng dưới nó.
     assert.deepEqual(halted(w), []);
     await quiesce(w);
     assert.equal((await mail(w, f.chief)).length, 2);
@@ -625,17 +598,15 @@ describe("a Chief asking to halt sessions", () => {
     assert.equal(await ask({ scope: "everything" }), '"scope" must be "target", "staff" or "all"; you passed "everything".\nCall again with one of the three.');
     assert.equal(await ask({ scope: "target" }), 'With "scope": "target", "staff" must name the session to halt.\nTake the name from list_staff.');
     assert.equal(await ask({ scope: "all", staff: "manager-1" }), '"staff" goes with "scope": "target" only, and you passed "scope": "all".\nTo halt manager-1 alone, pass "scope": "target".');
-    // Lead của một Manager không phải cấp dưới trực tiếp của Chief (D58): Chief dừng nó bằng cách dừng Manager của nó.
+    // A Manager's Lead is not the Chief's direct staff (D58): the Chief stops it by stopping its Manager.
     assert.equal(await ask({ scope: "target", staff: "lead-1" }), "You do not supervise lead-1. It answers to manager-1.\nYou supervise: manager-1, lead-2.");
     assert.equal(await ask({ scope: "staff", reason: "x".repeat(4_001) }), '"reason" has 4001 characters, and the limit is 4000.\nSay why in a sentence or two.');
     assert.deepEqual(w.orchestrator.inbox().filter((item) => item.kind === "approval"), []);
 
     await w.orchestrator.haltSeats({ session: "manager-1" });
     assert.equal(await ask({ scope: "target", staff: "manager-1" }), "Every session in that scope is halted already.\nNothing runs there until the user resumes it. There is nothing more to ask for.");
-    // Phạm vi còn ghế đang chạy thì vẫn xin được, và mục duyệt nói ghế nào đã bị dừng.
     await w.ok(f.chief, "stop_hierarchy", { scope: "staff", reason: WHY });
     assert.match(w.orchestrator.inbox().find((item) => item.kind === "approval")?.text ?? "", /\n {2}- manager-1 \(Manager\) in \/tmp: halted already\n {2}- lead-1 \(Lead\) in \/tmp: halted already\n {2}- lead-2 \(Lead\) in [^\n]+: no agent at work\n/);
-    // Hai ghế đích khác nhau là hai lời xin; xin lại đúng ghế đang chờ duyệt thì bị từ chối như mọi lời xin lặp.
     await open(w, "lead", f.there);
     await w.ok(f.chief, "stop_hierarchy", { scope: "target", staff: "lead-2", reason: WHY });
     await w.ok(f.chief, "stop_hierarchy", { scope: "target", staff: "lead-3", reason: WHY });
@@ -649,7 +620,7 @@ describe("an approved halt that the agent host leaves unanswered", () => {
     const f = await floor();
     const { w } = f;
     await w.ok(f.chief, "stop_hierarchy", { scope: "staff", reason: WHY });
-    // Host không trả lời lời huỷ lượt: việc đã duyệt không tự kết thúc được, kể cả khi tiến trình được bảo dừng.
+    // The host never answers the cancel: approved work cannot end itself, even when the process is told to stop.
     w.host.cancelTurn = () => new Promise<never>(() => undefined);
     const began = Date.now();
     const deciding = w.orchestrator.decide({ id: 1, approve: true });
@@ -678,7 +649,6 @@ describe("work a Manager gave, when the user halts sessions", () => {
     await s.w.orchestrator.settled();
     assert.ok(Date.now() - started < 10_000, "the gate command was stopped, not waited for");
     assert.deepEqual([latest(s).state, s.w.ledger.work.gateRunsOf(latest(s).id)], ["queued", []]);
-    // Vòng quét không xét lần nộp của một Lead bị dừng, kể cả khi cổng giờ đã qua được.
     writeFileSync(marker, "");
     s.w.advance(30 * MINUTE);
     await s.w.orchestrator.pump();
@@ -698,7 +668,7 @@ describe("work a Manager gave, when the user halts sessions", () => {
   });
 
   it("stops the project's setup command that was running for a Manager's work when that Manager is halted, and opens no Lead: the work is recorded as never started, and the Manager reads why once it runs again", async () => {
-    // Lệnh setup này báo là nó đã chạy rồi không bao giờ tự xong: chỉ lệnh dừng mới kết thúc được nó trước hạn của chính nó.
+    // This setup command says it has started and then never finishes: only a stop ends it before its own timeout.
     const started = path.join(project(), "started");
     const s = await shop({ declare: { worktree: { setup: `touch ${started}; while true; do sleep 0.1; done` } } });
     await s.w.ok(s.manager, "delegate_work", WORK);
@@ -735,7 +705,8 @@ describe("work a Manager gave, when the user halts sessions", () => {
     await s.w.ok(lead, "submit_work", CLAIMS);
     await until(() => latest(s).state === "waiting", "the submission to wait for the Manager");
     const before = sh(s.dir, "rev-parse", "main");
-    // Lệnh Git đầu tiên của việc đưa vào nhánh đích (đọc lại đầu nhánh của Lead) kéo dài nửa giây: lệnh dừng tới trong quãng đó.
+    // The first Git command of integration (reading the Lead's branch head again) takes half a second: the stop arrives in that
+    // window.
     const shim = gitShim(`case "$*" in *"rev-parse --verify"*"refs/heads/tropero/lead-2-"*) touch "$SHIM/reached"; sleep 0.5;; esac`);
     try {
       const deciding = s.w.tool(s.manager, "integrate_branch", { staff: "lead-2", head: tip });

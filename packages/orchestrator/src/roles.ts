@@ -1,12 +1,11 @@
 import type { SessionRole } from "@tropero/ledger";
 
 /**
- * Bảng tool × vai (D106): nguồn duy nhất cho câu "phiên này có tool nào". `toolsOf` dựng danh sách từ đây, `call` từ chối theo
- * đây, `callAsUser` đọc ở đây tool nào người gọi thay được, và `tool-table.md` là chính bảng này in ra.
- * Vai không có trong một dòng thì không bao giờ có tool đó.
+ * The tool × role table (D106), the only source for "which tools does this session have": `toolsOf` builds lists from it, `call`
+ * refuses by it, `callAsUser` reads which tools the user may call on a session's behalf, and `tool-table.md` is this table
+ * printed. A role missing from a row never gets that tool.
  */
 
-/** Điều kiện có tên của một ô. Mỗi cái là một dữ kiện về phiên lúc hỏi; ném lỗi khi xét thì coi là sai. */
 export const CONDITIONS = {
   delegates: "its definition lets it start agents, and it is not at the deepest level",
   owns: "it has agents of its own",
@@ -17,23 +16,20 @@ export const CONDITIONS = {
 } as const;
 export type Condition = keyof typeof CONDITIONS;
 
-/** `always`, hoặc: có khi ít nhất một điều kiện trong danh sách đúng. */
 export type Cell = "always" | readonly Condition[];
 
-/** Đích của một tool phải là gì với người gọi. Lời gọi với đích khác bị từ chối ở chính tool đó. */
 export type Scope = "own_agents" | "own_results" | "direct_staff" | "own_project" | "peers";
 
 export interface ToolRow {
   name: string;
   roles: Partial<Record<SessionRole, Cell>>;
-  /** Người gọi thay được cho phiên, từ dòng lệnh (D33). Sai: đó là lời của chính phiên, hoặc việc người có lệnh riêng để làm. */
   asUser: boolean;
   scope?: Scope;
 }
 
 const OWNER: Cell = ["delegates", "owns"];
 
-/** Thứ tự dòng là thứ tự tool trong danh sách của mọi vai. */
+/** Row order is the tool order in every role's list. */
 export const TOOL_TABLE: readonly ToolRow[] = [
   { name: "report_result", roles: { agent: "always" }, asUser: false },
   { name: "await_owner", roles: { agent: "always" }, asUser: false },
@@ -72,7 +68,7 @@ const ROWS = new Map(TOOL_TABLE.map((row) => [row.name, row]));
 
 export const rowOf = (tool: string): ToolRow | null => ROWS.get(tool) ?? null;
 
-/** Ô này có mở cho một phiên không. `holds` ném lỗi thì điều kiện đó sai: lỗi lúc xét quyền là cấm, không phải cho qua. */
+/** A condition that throws is false: an error while checking permission denies, it never allows. */
 function open(cell: Cell | undefined, holds: (condition: Condition) => boolean): boolean {
   if (cell === undefined) return false;
   if (cell === "always") return true;
@@ -85,7 +81,6 @@ function open(cell: Cell | undefined, holds: (condition: Condition) => boolean):
   });
 }
 
-/** Tên các tool của một phiên, theo thứ tự của bảng. Mỗi điều kiện được hỏi nhiều nhất một lần. */
 export function toolNames(role: SessionRole, holds: (condition: Condition) => boolean): string[] {
   const known = new Map<Condition, boolean>();
   const once = (condition: Condition): boolean => {
@@ -95,7 +90,6 @@ export function toolNames(role: SessionRole, holds: (condition: Condition) => bo
   return TOOL_TABLE.filter((row) => open(row.roles[role], once)).map((row) => row.name);
 }
 
-/** Bảng in ra cho người đọc và cho file mẫu của bộ kiểm: mỗi tool một dòng, mỗi vai một cột. */
 export function renderToolTable(roles: readonly SessionRole[]): string {
   const cell = (found: Cell | undefined) => (found === undefined ? "never" : found === "always" ? "always" : `when ${found.join(" or ")}`);
   const lines = [

@@ -7,27 +7,25 @@ import { parseIntent, renderIntent } from "./intent.ts";
 import { criterionId, expiredOn, quoteAgentText, renderBranch, renderClaims, truncateMiddle, type CriterionView, type ResultView } from "./messages.ts";
 import type { OrchestratorLimits } from "./types.ts";
 
-/** Độ dài tối đa của một dòng khi đọc báo cáo theo trang. */
 const EVIDENCE_LINE_CHARS = 4_000;
 export const RESULT_REF = /^result:([A-Za-z0-9_-]+)#(\d+)$/;
 export const RESULT_REFS = /result:[A-Za-z0-9_-]+#\d+/g;
 const INTENT_REF = /^intent:(\d+)$/;
 
-/** Agent kết thúc sạch: tự báo cáo, bị chính chủ dừng, hoặc bị dừng vì cây chạm trần. Chỉ khi đó phiên của nó mới tiếp tục được. */
+/**
+ * A clean end: the agent reported, was stopped by its own owner, or was stopped by the tree's cap. Only then can its session be
+ * resumed.
+ */
 export const endedCleanly = (result: ResultRow) =>
   AGENT_OUTCOMES.includes(result.status as AgentOutcome) || (result.status === "canceled" && (result.reason === "stopped" || result.reason === "tree_budget_exceeded"));
 
-/**
- * Kết quả của agent như thứ để dẫn chiếu: tên tham chiếu (`result:scout-1#4`), ai được đọc, bản in cho chủ,
- * bản đính kèm vào lời giao của agent khác, và việc đọc bản đầy đủ theo trang.
- */
 export class Evidence {
   private readonly ledger: Ledger;
   private readonly limits: OrchestratorLimits;
   private readonly modelChoices: readonly string[];
   private readonly oversees: (callerId: SessionId, treeId: SessionId | null) => boolean;
 
-  /** `oversees`: phiên gọi có giám sát trực tiếp ghế gốc của cây này không; khi đó nó đọc được bằng chứng trong cây (D60). */
+  /** `oversees`: whether the caller directly supervises this tree's root seat; if so it may read evidence in the tree (D60). */
   constructor(deps: { ledger: Ledger; limits: OrchestratorLimits; modelChoices: readonly string[]; oversees(callerId: SessionId, treeId: SessionId | null): boolean }) {
     this.ledger = deps.ledger;
     this.limits = deps.limits;
@@ -35,18 +33,17 @@ export class Evidence {
     this.oversees = deps.oversees;
   }
 
-  /** Việc nên làm khi một tham chiếu không đọc được: ghế giám sát lấy tham chiếu từ `inspect_staff`, phiên khác từ thứ nó nhận. */
   private whereRefsAre(callerId: SessionId, otherwise: string): string {
     const role = this.ledger.getSession(callerId)?.role;
     return role === "manager" || role === "chief" ? "Use a ref exactly as inspect_staff shows it, for a session you supervise." : otherwise;
   }
 
-  /** Ví dụ `result:scout-1#4`: agent viết ra nó và số thứ tự toàn cục, không tái dùng. */
+  /** Example: `result:scout-1#4`, the agent that wrote it and a global number that is never reused. */
   refOf(result: ResultRow): string {
     return `result:${this.ledger.getSession(result.sessionId)?.handle ?? result.sessionId}#${result.index}`;
   }
 
-  /** Kết quả đứng sau một tham chiếu mà `callerId` được đọc. Không tồn tại và không được đọc trả cùng một lỗi. */
+  /** Not found and not allowed return the same error. */
   resolve(callerId: SessionId, ref: string, operation: string): { result: ResultRow; ref: string } {
     const match = RESULT_REF.exec(ref.trim());
     if (!match) {
@@ -65,12 +62,11 @@ export class Evidence {
     return { result, ref: ref.trim() };
   }
 
-  /** Lúc phần thân của một kết quả bị bỏ vì hết hạn lưu (D64): nó hết hạn cùng nhiệm vụ đã sinh ra nó. `null`: còn nguyên. */
+  /** The body expires with the task that produced it (D64). */
   expiredAt(result: ResultRow): number | null {
     return this.ledger.getRequest(result.requestId)?.expiredAt ?? null;
   }
 
-  /** Lời khai theo tiêu chí của một kết quả, ghép với nguyên văn tiêu chí trong lời giao. `null`: agent không khai theo tiêu chí. */
   criteriaOf(result: ResultRow, request: RequestRow | null): CriterionView[] | null {
     if (!result.claims) return null;
     const claims = new Map(result.claims.criteria.map((claim) => [claim.id, claim]));
@@ -102,21 +98,17 @@ export class Evidence {
     };
   }
 
-  /** Số đo trên nhánh của một kết quả, kèm làn của nhiệm vụ đã sinh ra nó. */
   workOf(result: ResultRow, request: RequestRow | null): ResultView["work"] {
     return result.work ? { ...result.work, lane: request?.brief?.writes ?? null } : null;
   }
 
-  /**
-   * Đọc một trang của thứ đứng sau một tham chiếu: báo cáo của một agent kèm lời khai theo tiêu chí, hoặc lời của người
-   * đã được chép cho một cây. Đọc được cả khi agent viết ra nó đã bị dọn.
-   */
+  /** Readable even after the agent that wrote it is cleaned up. */
   read(callerId: SessionId, input: { ref: string; offset: number; limit: number }): string {
     const operation = "orchestrator.readEvidence";
     const intent = INTENT_REF.exec(input.ref.trim());
     if (intent) {
       const row = this.ledger.getIntent(Number(intent[1]));
-      // Bản ghi lời thuộc về ghế gốc mà người đã nói với: id của ghế đó cũng là id của cây.
+      // The record of the user's words belongs to the root seat the user spoke to; that seat's id is also the tree's id.
       if (!row || !(this.ledger.canReadIntent(callerId, row.id) || this.oversees(callerId, row.sessionId))) {
         throw new TroperoError({
           category: "target_not_found",
@@ -143,8 +135,8 @@ export class Evidence {
     const head = `${ref}: report of ${session?.handle ?? result.sessionId} on "${request?.title ?? ""}", status ${result.status}${cause}${result.detail ? ` (${result.detail})` : ""}.`;
     const handoff = this.ledger.handoffOf(result.requestId).map((id) => this.refOf(this.ledger.getResult(id) as ResultRow));
     const attached = handoff.length > 0 ? `\nResults attached to it: ${handoff.join(", ")}.` : "";
-    // Bằng chứng ở đây không cắt: đây là nơi đọc bản đầy đủ.
-    // Số đo trên nhánh do tropero viết, nên nó ở lại khi thân báo cáo hết hạn lưu.
+    // Evidence is not cut here: this is where the full text is read.
+    // tropero writes the branch figures, so they stay when the report body expires.
     const claims = `${renderBranch(this.workOf(result, request), request?.ownerId === callerId)}${renderClaims(this.criteriaOf(result, request), result.claims?.gaps ?? null, Number.MAX_SAFE_INTEGER)}`;
     if (request && request.expiredAt !== null) {
       const expired = `${head} Its text ${expiredOn(request.expiredAt)}.`;
@@ -156,9 +148,8 @@ export class Evidence {
     return this.page(`${head}${attached}`, `${claims}${body}`, input, operation, "End of the report.");
   }
 
-  /** Một trang của `text`: dừng ở số dòng xin đọc hoặc ở trần ký tự, cái nào tới trước. */
   private page(head: string, text: string, input: { ref: string; offset: number; limit: number }, operation: string, closing: string): string {
-    // Một dòng rất dài được chia thành nhiều dòng, để không phần nào nằm ngoài tầm của `offset`.
+    // A very long line is split into several, so no part is out of reach of `offset`.
     const lines = text.trimEnd().split("\n").flatMap((line) => chunksOf(line, EVIDENCE_LINE_CHARS));
     if (input.offset >= lines.length) {
       throw new TroperoError({
@@ -183,10 +174,7 @@ export class Evidence {
     return `${first} Lines ${input.offset + 1}-${end} of ${lines.length}.${rest.length > 0 ? `\n${rest.join("\n")}` : ""}\n\n${page.join("\n")}\n\n${more}`;
   }
 
-  /**
-   * Kiểm và dựng phần đính kèm của một lần giao việc. Mỗi mục là một đường dẫn file hoặc một tham chiếu kết quả.
-   * Một mục hỏng thì từ chối cả lần giao, nêu đủ mọi mục hỏng: agent không bao giờ bắt đầu với bộ tài liệu thiếu.
-   */
+  /** One bad entry refuses the whole delegation, naming every bad entry: an agent never starts with a partial set. */
   attach(caller: SessionRow, files: string[], operation: string, canRead: boolean): { items: Attachment[]; text: string } {
     if (files.length === 0) return { items: [], text: "" };
     const items: Attachment[] = [];
@@ -240,7 +228,7 @@ export class Evidence {
     const body = result.body.trim();
     const cut = body.length > this.limits.attachmentInlineChars;
     const claims = `${renderBranch(this.workOf(result, request), false)}${renderClaims(this.criteriaOf(result, request), result.claims?.gaps ?? null, this.limits.evidenceMaxChars)}`;
-    // Thân là lời của agent đã viết ra nó: không để nó đóng được khối này hay giả tin hệ thống trong lời giao của agent khác.
+    // The body is the agent's words: it must not close this block or fake a system message in another agent's brief.
     const shown = body === "" ? "(the agent left no report)" : quoteAgentText(truncateMiddle(body, this.limits.attachmentInlineChars));
     const more = cut ? (canRead ? `\n[Shortened. Read all of it with read_evidence, ref "${ref}".]` : "\n[Shortened by tropero.]") : "";
     const cause = result.reason ? `, cause ${result.reason}` : "";

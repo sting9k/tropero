@@ -15,19 +15,15 @@ export interface ViewDeps {
   roots: RootHealth;
   hasTools(provider: string): boolean;
   toolsFor(id: SessionId): ToolDefinition[];
-  /** Các mục đang chờ người duyệt (D73). */
   approvals(): InboxItem[];
-  /** Câu hỏi các ghế giám sát đang chờ người trả lời (D104). */
   asks(): InboxItem[];
-  /** Mục của trần token theo ngày, khi hôm nay đã gần chạm hoặc đã chạm (D107). */
   day(): InboxItem[];
-  /** Sự kiện từ ngoài mà một nguồn trigger đã không làm gì (D115). */
   triggers(): InboxItem[];
 }
 
 /**
- * Xếp các ghế theo dự án (D58): Chief trước; rồi từng dự án theo ghế mở sớm nhất của nó, Manager đứng trước các Lead.
- * Thứ tự mở được giữ trong từng nhóm.
+ * Seats by project (D58): the Chief first; then each project by its earliest seat, Manager before its Leads. Open order is kept
+ * within each group.
  */
 function byProject(roots: SessionRow[]): SessionRow[] {
   const rank = (seat: SessionRow) => (seat.role === "chief" ? 0 : seat.role === "manager" ? 1 : 2);
@@ -36,7 +32,6 @@ function byProject(roots: SessionRow[]): SessionRow[] {
   return roots.map((seat, index) => ({ seat, index })).sort((a, b) => group(a.seat) - group(b.seat) || rank(a.seat) - rank(b.seat) || a.index - b.index).map((entry) => entry.seat);
 }
 
-/** Các khung nhìn chỉ đọc trên sổ cái: agent của một chủ, cây cho người đứng ngoài, và hàng chờ của người dùng. */
 export class Views {
   private readonly deps: ViewDeps;
   private readonly host: HostAdapter;
@@ -50,7 +45,6 @@ export class Views {
     this.clock = deps.clock;
   }
 
-  /** Các agent đang làm việc cho `callerId`, đang chờ trả lời, hoặc đang chờ giao kết quả. */
   listAgents(callerId: SessionId): AgentView[] {
     const connected = this.host.isConnected();
     const now = this.clock.now();
@@ -82,7 +76,6 @@ export class Views {
     return this.openAgents(agent.id).length > 0 ? "waiting" : "working";
   }
 
-  /** Agent của một chủ còn nhiệm vụ đang mở. `blocked`: đang chờ chủ trả lời. */
   openAgents(ownerId: SessionId): Array<{ id: SessionId; handle: string; title: string; blocked: boolean }> {
     const open: Array<{ id: SessionId; handle: string; title: string; blocked: boolean }> = [];
     for (const childId of this.ledger.childrenOf(ownerId)) {
@@ -98,14 +91,10 @@ export class Views {
     return open;
   }
 
-  /**
-   * Khung nhìn của người đứng ngoài: mỗi cây một mục, từng phiên kèm trạng thái, việc đang làm và mức đã dùng.
-   * `root`: chỉ cây chứa phiên mang tên này (kể cả cây đã đóng). `closed`: kể cả các phiên đã đóng, cho thống kê.
-   */
   trees(options: { root?: string; closed?: boolean } = {}): TreeView[] {
     let roots: SessionRow[];
     if (options.root === undefined) {
-      // Cây nào còn một phiên mở thì được in, kể cả khi phiên gốc của nó đã đóng.
+      // A tree with any open session is printed, even when its root session is closed.
       const ids = new Set(this.ledger.listOpenSessions().map((session) => session.treeId));
       roots = byProject([...ids].flatMap((id) => this.ledger.getSession(id) ?? []));
     } else {
@@ -127,7 +116,8 @@ export class Views {
       const ids = new Set<SessionId>([root.id, ...shown.map((session) => session.id)]);
       const children = new Map<SessionId, SessionRow[]>();
       for (const session of shown) {
-        // Chủ đã đóng và không được in thì phiên này treo dưới tổ tiên gần nhất còn in: một agent đang chạy không bao giờ biến mất khỏi cây.
+        // When the owner is closed and not printed, this session hangs under the nearest printed ancestor: a running agent never
+        // disappears from the tree.
         let owner = this.ledger.everOwnerOf(session.id);
         while (owner && !ids.has(owner)) owner = this.ledger.everOwnerOf(owner);
         children.set(owner ?? root.id, [...(children.get(owner ?? root.id) ?? []), session]);
@@ -144,7 +134,7 @@ export class Views {
           provider: session.provider,
           depth,
           owner: session.id === root.id ? null : (this.ledger.getSession(this.ledger.everOwnerOf(session.id) ?? root.id)?.handle ?? null),
-          // Ghế bị người dừng (D102): trạng thái trên host không nói gì, vì không gì trong cây của nó chạy.
+          // A seat the user stopped (D102): the host state says nothing, since nothing in its tree runs.
           state: !open ? "closed" : request ? this.stateOf(session, request, question, connected) : session.haltedAt !== null ? "halted" : (session.attention ?? session.observedStatus ?? "unknown"),
           title: request?.title ?? null,
           ageMs: open && request ? now - request.taskAt : null,
@@ -182,14 +172,14 @@ export class Views {
   }
 
   /**
-   * Hàng chờ của người (D39): mọi câu hỏi và cảnh báo đang mở, các cây gần chạm hoặc đã chạm trần token, và các mục chờ duyệt (D73).
-   * Mục cần người (`needsYou`) đứng trước, cũ trước; mục còn nằm ở chủ của agent đứng sau.
+   * The user's queue (D39): open questions and alerts, trees near or at their token cap, and approval items (D73). Items that need
+   * the user (`needsYou`) first, oldest first; items still with an agent's owner after them.
    */
   inbox(): InboxItem[] {
     const items: InboxItem[] = [];
     for (const tree of this.ledger.flaggedTrees()) {
       const root = this.ledger.getSession(tree.id);
-      // Phiên gốc đã đóng thì không còn ai để giao thêm: trần của cây đó không còn là việc phải quyết.
+      // With the root session closed nobody can assign more: that tree's cap is no longer a decision to make.
       if (root && root.closedAt === null) items.push(this.deps.budgets.item(root, tree));
     }
     for (const root of this.ledger.renewAdvised()) items.push(this.deps.roots.item(root));
@@ -198,7 +188,6 @@ export class Views {
     return items.sort((a, b) => Number(b.needsYou) - Number(a.needsYou) || a.since - b.since);
   }
 
-  /** Một câu hỏi hoặc một cảnh báo đang mở, dưới dạng một mục của hàng chờ. */
   ladderItem(item: NoticeRow): InboxItem {
     const session = this.ledger.getSession(item.sessionId);
     const handle = session?.handle ?? item.sessionId;
@@ -220,7 +209,7 @@ export class Views {
       done: needsYou
         ? `${told}; nobody ${asked ? "answered" : "acted on it"}, and no level is left below you.`
         : `${told}${item.escalations > 0 ? ", then raised above it" : ""}. It reaches you only if nobody below deals with it.`,
-      // Cảnh báo do tropero viết: không trả lời được, chỉ xem agent rồi xử lý.
+      // An alert tropero wrote: it cannot be answered, only looked at and handled.
       next: asked ? [`tropero answer ${handle} "<your answer>"`, stop] : [...(owner ? [`tropero call ${owner} inspect_agent '{"agent":"${handle}"}'`] : []), stop],
       since: item.createdAt,
       waitingMs: this.clock.now() - item.createdAt,
@@ -241,7 +230,7 @@ export class Views {
     };
     if ((notice.kind === "question" || notice.kind === "alert") && notice.reminders > 0) return { ...view, reminders: notice.reminders, waitingMs: this.clock.now() - notice.createdAt };
     if (notice.kind !== "escalation") return view;
-    // Người nhận chỉ điều khiển được agent trực tiếp của mình: tìm agent đó trên đường từ agent được nói tới đi lên.
+    // The recipient only controls its direct agents: find that agent on the path up from the agent in question.
     const open = notice.subject ? this.ledger.openAlert(notice.sessionId, notice.subject) : this.ledger.openQuestion(notice.sessionId);
     let via = this.ledger.ownerOf(notice.sessionId);
     while (via && this.ledger.ownerOf(via) !== recipientId) via = this.ledger.ownerOf(via);

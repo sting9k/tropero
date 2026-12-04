@@ -6,49 +6,37 @@ import type { Ledger, ResultWork, SessionRow, WorkStore, WorktreeRow } from "@tr
 import type { Declared } from "@tropero/project";
 import { laneOutside } from "./lanes.ts";
 
-/** Số đường dẫn nhiều nhất trong mỗi danh sách của một số đo; phần còn lại chỉ được đếm. */
 const LISTED_PATHS = 20;
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-/** Nơi một agent cách ly làm việc, lúc nó sắp được mở. */
 export interface Place {
   worktree: WorktreeRow;
-  /** Thư mục làm việc của agent: cùng vị trí trong repo với thư mục của chủ. */
   cwd: string;
-  /** Lệnh dựng môi trường người khai cho dự án; `null`: không có, hoặc dự án chưa được tin. Agent tự chạy khi cần (D90). */
   setup: string | null;
-  /** Số thay đổi chưa commit trong thư mục của chủ lúc giao: chúng không có trong worktree của agent. */
   ownerDirty: number;
 }
 
 export interface IsolationDeps {
   ledger: Ledger;
-  /** Thư mục của tropero trên máy này; `null`: tầng worktree đang tắt. */
   dir: string | null;
-  /** Thư mục chứa mọi worktree của một dự án. */
   root(project: string): Promise<string>;
-  /** Tên worktree chưa ai dùng trong dự án. */
   freeName(project: string, root: string, wanted: string): Promise<string>;
-  /** Khai báo của người cho một worktree, đọc ở đầu nhánh đích của người chứ không ở nhánh của chủ agent (D74); `null`: nhánh đó không còn. */
+  /** Read at the head of the user's target branch, not the agent owner's branch (D74). */
   declaredFor(worktree: WorktreeRow): Promise<Declared | null>;
-  /** Gỡ một worktree vừa tạo mà không dùng tới, theo đường gỡ thường. */
-  /** Gỡ ở nền một worktree chưa ai dùng; không chờ, và không ném lỗi. */
   discard(worktree: WorktreeRow): void;
 }
 
 /**
- * Worktree riêng của agent (D78, D90): tạo lúc giao việc, đo nhánh lúc giao kết quả. Việc gỡ đi chung đường với worktree của
- * phân công, ở `Work`.
- *
- * Làn của một agent cách ly được đo trên những gì đã commit vào nhánh của nó; thứ chưa commit không nằm trên nhánh và được
- * kể riêng. Đường dẫn trong số đo tính từ thư mục làm việc của agent, cùng toạ độ với làn.
+ * An agent's own worktree (D78, D90): created at delegation, its branch measured when the result arrives. Removal goes the same
+ * way as an assignment's worktree, in `Work`. An isolated agent's lane is measured on what it committed to its branch; anything
+ * uncommitted is not on the branch and is listed apart. Paths are relative to the agent's working directory, like the lane.
  */
 export class Isolation {
   private readonly deps: IsolationDeps;
   private readonly ledger: Ledger;
   private readonly store: WorkStore;
-  /** Worktree đang được tạo trong tiến trình này: vòng quét không coi chúng là phần dở của một tiến trình đã chết. */
+  /** Worktrees this process is creating: the sweep must not treat them as leftovers of a dead process. */
   private readonly creating = new Set<number>();
 
   constructor(deps: IsolationDeps) {
@@ -58,8 +46,8 @@ export class Isolation {
   }
 
   /**
-   * Thư mục này có nằm trong một repo Git không, xét bằng vài lần `stat`: đủ để quyết tham số `isolation` có mặt trong lược đồ
-   * hay không mà không chạy Git ở mỗi lần hỏi danh sách tool. Lời gọi thật vẫn hỏi Git.
+   * Decided with a few `stat` calls, not Git: it only decides whether the `isolation` parameter is in the schema, and that is asked
+   * on every tool list. The real call still asks Git.
    */
   offered(cwd: string): boolean {
     if (this.deps.dir === null) return false;
@@ -74,9 +62,9 @@ export class Isolation {
   }
 
   /**
-   * Tạo worktree cho một agent sắp mở: mọc từ commit chủ đang đứng, trên nhánh `tropero/<tên agent>`. Ném `invalid_request`
-   * khi không tạo được; thư mục, nhánh và dòng sổ cái đã tạo dở được gỡ ở nền. `at`: commit đã đọc sẵn, để các ứng viên của
-   * một nhóm mọc từ cùng một chỗ dù chủ có commit thêm giữa chừng (D91).
+   * Grows from the owner's current commit, on branch `tropero/<agent name>`. On failure throws `invalid_request`; the half-made
+   * folder, branch and ledger row are removed in the background. `at`: a commit already read, so every candidate of a group grows
+   * from the same place even if the owner commits meanwhile (D91).
    */
   async create(owner: SessionRow, handle: string, operation: string, at: string | null = null): Promise<Place> {
     const refuse = (message: string, nextAction: string) => new TroperoError({ category: "invalid_request", operation, message, nextAction });
@@ -105,48 +93,42 @@ export class Isolation {
     }
   }
 
-  /** Phiên của agent đã nằm trong sổ cái: worktree thuộc về nó. Chạy trong giao dịch ghi phiên. */
+  /** Runs in the transaction that records the session. */
   bind(place: Place, sessionId: SessionId): void {
     this.store.readyWorktree(place.worktree.id, sessionId);
   }
 
-  /** Việc mở agent đã xong, thành hay hỏng. Hỏng thì worktree vừa tạo được gỡ: chưa ai làm gì trong đó. */
+  /** On failure the new worktree is removed: nobody did anything in it. */
   opened(place: Place, session: SessionRow | null): void {
     if (session === null) this.drop(place.worktree);
     else this.creating.delete(place.worktree.id);
   }
 
   /**
-   * Gỡ ở nền, tới lượt nó trong hàng gỡ của repo. Người gọi không chờ: lần gỡ xếp trước nó có thể mất hàng phút, và lời gọi
-   * `delegate_agent` đã hỏng, cùng lệnh dừng đang chờ nó, không có gì để chờ ở đó.
+   * In the background, in its turn in the repo's removal queue. The caller does not wait: a removal ahead of it can take minutes,
+   * and the failed `delegate_agent` call, with the stop that waits on it, has nothing to wait for.
    */
   private drop(worktree: WorktreeRow): void {
     this.creating.delete(worktree.id);
     this.deps.discard(worktree);
   }
 
-  /** Worktree riêng mà một agent đang làm việc trong đó; `null`: agent dùng chung thư mục với chủ, hoặc worktree đã bị gỡ. */
   placeOf(sessionId: SessionId): WorktreeRow | null {
     const worktree = this.store.worktreeOf(sessionId);
     return worktree && worktree.state === "ready" && this.store.assignmentOfWorktree(worktree.id) === null ? worktree : null;
   }
 
-  /** Worktree riêng của một agent, kể cả khi đã bị gỡ. */
   everOf(sessionId: SessionId): WorktreeRow | null {
     const worktree = this.store.worktreeOf(sessionId);
     return worktree && this.store.assignmentOfWorktree(worktree.id) === null ? worktree : null;
   }
 
-  /**
-   * Thứ còn trong worktree của một agent mà chưa nằm trên nhánh: thay đổi chưa commit và file chưa theo dõi, dạng
-   * `"modified: src/a.ts"`. Rỗng: không có gì, hoặc agent không có worktree riêng.
-   */
   async loose(sessionId: SessionId): Promise<string[]> {
     const worktree = this.placeOf(sessionId);
     return worktree ? loose(await treeState(worktree.path)) : [];
   }
 
-  /** Đo mọi kết quả chưa được đo của các agent có worktree riêng. Không ném lỗi: không đo được thì số đo nói vì sao. */
+  /** Never throws: when measuring fails, the figures say why. */
   async measure(): Promise<void> {
     for (const entry of this.store.unmeasuredResults()) {
       const worktree = this.everOf(entry.sessionId);
@@ -163,7 +145,7 @@ export class Isolation {
       const head = await resolveCommit(worktree.project, `refs/heads/${worktree.branch}`);
       if (head === null) throw new Error(`the branch ${worktree.branch} no longer exists`);
       work.head = head;
-      // Agent có thể đã ghép nhánh của chủ vào nhánh mình: phần của riêng nó tính từ tổ tiên chung, không từ lúc mọc.
+      // The agent may have merged its owner's branch into its own: its own part counts from the common ancestor, not from where it grew.
       const tip = worktree.target === null ? null : await resolveCommit(worktree.project, worktree.target);
       const from = (tip === null ? null : await mergeBase(worktree.project, tip, head)) ?? worktree.base;
       work.from = from;

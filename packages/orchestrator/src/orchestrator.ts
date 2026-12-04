@@ -149,31 +149,26 @@ import {
   type TreeView,
 } from "./types.ts";
 
-/** `kind` của tin gửi chủ: câu hỏi, ghi chú và kết quả của các agent. */
 export const UPDATES_KIND = "updates";
-/** `kind` của các tin tropero gửi cho agent để đẩy nhiệm vụ đi tiếp. */
 const INPUT_KINDS = ["answer", "steer", "interrupt", "nudge", "resume", "reanchor"];
-/** Tin chỉ là lời khuyên hoặc lời nhắc lại: không giao được thì nhiệm vụ vẫn chạy tiếp như cũ. */
+/** Advice or repeats only: if one cannot be delivered, the task carries on as before. */
 const ADVISORY_KINDS = ["steer", "reanchor"];
-/** Ý định dừng một cây agent, ghi trước khi chạm vào host. */
+/** The intent to stop an agent tree, written before touching the host. */
 export const STOP_AGENT = "stop_agent";
-/** Quá chừng này mà vẫn không dừng xong một cây sau khi khởi động lại thì thôi thử. */
+/** Give up stopping a tree after a restart once this long has passed. */
 const STOP_RECOVERY_WINDOW_MS = 10 * 60_000;
-/** D64: phần thân của việc đã xong được giữ chừng này khi không ai đặt `expireAfterMs`. */
+/** How long the body of finished work is kept when nobody sets `expireAfterMs` (D64). */
 const DEFAULT_EXPIRE_AFTER_MS = 90 * 24 * 60 * 60_000;
-/** Các tool agent dùng để nói về nhiệm vụ đang làm của chính nó. */
-/** `kind` của tin trao việc đang đứng của một dự án cho Manager vừa mở (D89). */
 const WORK_STANDING_KIND = "work_standing";
 const WORKER_TOOLS = new Set(["report_result", "await_owner", "notify_owner", "attach_handoff"]);
-/** Tool của Manager làm thay đổi việc đã giao (D77). Người gọi thay từ dòng lệnh thì Manager được báo bằng một tin riêng. */
+/** When the user calls one from the command line, the Manager is told in its own message. */
 const WORK_TOOLS = new Set(["delegate_work", "integrate_branch", "stop_lead", "end_work"]);
-/** `kind` của tin báo một ghế giám sát rằng người vừa gọi một tool của nó từ dòng lệnh. */
 const OPERATOR_KIND = "operator";
-/** Tool nhận việc mới: trần ngày của môi trường (D107) chặn chúng. Người gọi thay từ dòng lệnh thì nghe lời từ chối dành cho người. */
+/** The day cap (D107) blocks these. When the user calls one from the command line, they get the refusal meant for the user. */
 const TAKES_WORK = new Set(["delegate_agent", "resume_agent", "interrupt_agent", "delegate_work"]);
 /**
- * Tool của chủ làm thay đổi cây, và phần lời mà người gõ khi gọi nó từ dòng lệnh: tham số nào, và lời đó là gì đối với agent được nhắc tới.
- * Tool không có ở đây chỉ đọc: gọi thay thì không ai cần được báo.
+ * Owner tools that change the tree, and which typed parameter is what to the agent named. Tools not listed only read: calling them
+ * on someone's behalf needs no notice.
  */
 const TYPED_AS: Record<string, { field: string; what: string } | null> = {
   delegate_agent: { field: "task", what: "a task for" },
@@ -181,15 +176,14 @@ const TYPED_AS: Record<string, { field: string; what: string } | null> = {
   resume_agent: { field: "task", what: "a further task for" },
   steer_agent: { field: "message", what: "an instruction to" },
   reply_agent: { field: "answer", what: "an answer to a question from" },
-  // Lý do dừng không phải lời dặn cho agent nào.
+  // A stop reason is not an instruction to any agent.
   stop_agent: null,
 };
 
-/** Bản bàn giao của một Lead đổi phiên: số kết quả gần nhất được liệt kê, và độ dài tối đa của ghi chú phiên trước viết. */
 const HANDOFF_RESULTS = 10;
 const HANDOFF_NOTE_CHARS = 8_000;
 
-/** Dự án chứa `cwd` (D57). Thư mục không tồn tại thì là chính đường dẫn đó: host sẽ từ chối mở phiên ở đó. */
+/** A folder that does not exist is its own project: the host will refuse to open a session there. */
 function projectOf(cwd: string): string {
   try {
     return projectKey(cwd);
@@ -198,40 +192,36 @@ function projectOf(cwd: string): string {
   }
 }
 
-/** Tên workspace của một ghế trong app của host (D99). Ví dụ `manager-1 · shop`; ghế đã đóng: `manager-1 (closed)`. */
+/** Example: `manager-1 · shop`; a closed seat: `manager-1 (closed)` (D99). */
 function workspaceTitle(seat: SessionRow): string {
   return seat.closedAt === null ? `${seat.handle} · ${projectName(seat.project ?? seat.cwd)}` : `${seat.handle} (closed)`;
 }
 
 const ORCHESTRATE_CAPABILITIES: readonly AgentCapability[] = ["read", "search", "skills"];
-/** Chế độ của một ghế khi người không chọn. Ghế giám sát chỉ có `orchestrate` (D56). */
+/** Supervising seats only have `orchestrate` (D56). */
 const DEFAULT_MODE: Record<SeatRole, LeadMode> = { lead: "flexible", manager: "orchestrate", chief: "orchestrate" };
 type Seat = SessionRow & { role: SeatRole };
 
-/** Giới hạn tropero tự thêm cho agent loại chỉ đọc chạy trên provider không giới hạn được tool. */
 const READ_ONLY_LIMIT = "Do not change any files: your agent type is read-only.";
 const ACCEPTANCE_MAX = 8;
 const CONSTRAINTS_MAX = 8;
 const WRITES_MAX = 20;
 
-/** Thứ `toolsFor` cần biết về một phiên, kể cả phiên chưa kịp vào sổ cái. */
-/** `managed`: ghế Lead của một phân công (D69). */
 type Identity = { role: SessionRole; cwd: string; project: string | null; definition: string | null; depth: number; managed: boolean };
-/** Ai nói: chủ của agent, hoặc người dùng gõ thay chủ ở dòng lệnh. Lời tới agent ghi đúng tên người nói. */
+/** Messages to the agent name exactly who spoke. */
 type Actor = "owner" | "human";
-/** Một phiên đang được tạo: chưa có trong sổ cái nhưng đã chiếm chỗ trong cây và đã giữ làn. */
-type Starting = Identity & { ownerId: SessionId | null; rootId: SessionId; handle: string; writes: string[] | null; /** Sẽ làm việc trong worktree riêng (D78): không chia thư mục với ai. */ apart?: boolean };
-/** Mức dùng so với một trần đang bật, ví dụ `{ what: "turns", text: "41 of 50 turns", ratio: 0.82 }`. */
+/** A session being created: not in the ledger yet, but already holding its place in the tree and its lane. */
+type Starting = Identity & { ownerId: SessionId | null; rootId: SessionId; handle: string; writes: string[] | null; apart?: boolean };
 type BudgetUse = { what: "turns" | "tokens" | "time"; text: string; ratio: number };
 
 type TurnHint = { outcome: TurnOutcome; turnId: string | null; contextTokens: number | null };
 
-/** Ví dụ `tk-3f9a2c`. Ngắn để agent chép lại không sai; chỉ cần khác ticket trước của cùng nhiệm vụ. */
+/** Short so agents copy it right; it only has to differ from the task's previous ticket. */
 const newTicket = () => `tk-${randomBytes(3).toString("hex")}`;
 
 /**
- * Dấu băm ngắn của cấu hình một phiên lúc mở. Hai phiên cùng dấu thì chạy cùng system prompt, cùng nhóm tool gốc và cùng tool của tropero,
- * nên số đo của chúng so được với nhau; model không nằm trong dấu, nó là một cột riêng.
+ * Two sessions with the same hash run the same system prompt, base tool groups and tropero tools, so their figures compare; the
+ * model is not in the hash, it is a column of its own.
  */
 const configHash = (spec: { systemPrompt?: string; thinking?: string | null; capabilities?: readonly string[] | null }, tools: ToolDefinition[]) =>
   createHash("sha256")
@@ -244,21 +234,14 @@ const configHash = (spec: { systemPrompt?: string; thinking?: string | null; cap
 
 
 /**
- * Luật uỷ quyền và đường đi của kết quả.
- *
- * Vòng đời một agent được giao việc:
- * `delegate` → working → lượt kết thúc → ghi kết quả (settling) → giao cho chủ đúng một lần → dừng phiên.
- * Giữa chừng agent có thể hỏi chủ (`blocked`, chờ `reply`), và chủ có thể `steer`, `interrupt` hoặc `stop`.
- *
- * Một nhiệm vụ kết thúc khi **lượt gần nhất có một tin của tropero cho nhiệm vụ đó** (lời giao việc, câu trả lời,
- * chỉ dẫn, lời đổi việc, lời nhắc) đã kết thúc, không còn tin nào đang trên đường tới agent, và agent không còn
- * câu hỏi nào đang mở. Kết quả khi đó là:
- * - báo cáo agent đã gửi bằng `report_result`, nếu agent có tool của tropero. Lượt kết thúc mà không có báo cáo
- *   thì agent bị nhắc, tối đa `maxReportNudges` lần, rồi nhiệm vụ bị ghi là thất bại: không bao giờ suy ra "xong" từ việc lượt kết thúc;
- * - tin cuối của lượt đó, nếu agent không có tool.
- *
- * Mọi bước đều đọc lại từ sổ cái và host, không dựa vào trạng thái trong bộ nhớ:
- * tiến trình chết ở bất kỳ đâu thì lần `pump` sau làm tiếp từ đúng chỗ đó.
+ * Delegation rules and the path of results. An agent's life: `delegate` → working → turn ends → result recorded (settling) →
+ * delivered to the owner exactly once → session stopped. Meanwhile the agent may ask its owner (`blocked`, waiting for `reply`),
+ * and the owner may `steer`, `interrupt` or `stop`. A task ends when **the latest turn that carries a tropero message for that
+ * task** (brief, answer, guidance, retask, nudge) has ended, no message is on its way to the agent, and the agent has no open
+ * question. The result then is: the report sent with `report_result`, if the agent has tropero's tools (a turn ending without a
+ * report gets a nudge, up to `maxReportNudges` times, then the task is recorded as failed: "done" is never inferred from a turn
+ * ending); or the last message of that turn, if the agent has no tools. Every step reads the ledger and the host again, never in-
+ * memory state: wherever the process dies, the next `pump` continues from exactly there.
  */
 export class Orchestrator implements ToolSurface {
   private readonly host: HostAdapter;
@@ -293,24 +276,22 @@ export class Orchestrator implements ToolSurface {
   private readonly transcriptLimit: number;
   private readonly modelChoices: readonly string[];
 
-  /** Phiên gốc đang được đổi phiên host: mỗi phiên một lần đổi tại một thời điểm. */
+  /** One renewal per session at a time. */
   private readonly renewing = new Set<SessionId>();
-  /** Một lượt đặt tên workspace đang chạy: lượt thứ hai không chen vào. */
   private naming = false;
-  /** Dự án mà một ghế đang được mở cho Chief (D100): hai lời gọi sát nhau không mở hai ghế ở một chỗ, và không cùng lọt qua trần số ghế. */
+  /**
+   * Projects where a seat is being opened for the Chief (D100): two calls close together do not open two seats in one place, nor
+   * both get past the seat cap.
+   */
   private readonly seating = new Set<string>();
-  /** Phiên đã được cấp token nhưng chưa có bản ghi trong sổ cái. */
   private readonly starting = new Map<SessionId, Starting>();
-  /** Dấu tiến triển gần nhất của từng agent đang chạy, và kích thước context lần đo trước. Mất khi khởi động lại: đồng hồ đứng lâu tính lại từ đầu. */
+  /** Lost on restart: the stall clock starts over. */
   private readonly watch = new Map<SessionId, { mark: string | null; since: number; contextTokens: number | null }>();
-  /** Lời gọi tool gần nhất của từng phiên và số lần nó lặp lại y hệt. */
   private readonly repeats = new Map<SessionId, { signature: string; count: number }>();
-  /** Agent vừa bị nén context và chưa được gửi lại lời giao. */
   private readonly compacted = new Set<SessionId>();
-  /** Kết cục lượt gần nhất theo sự kiện; chính xác hơn suy từ trạng thái phiên. */
+  /** More exact than inferring it from the session's state. */
   private readonly hints = new Map<SessionId, TurnHint>();
   private readonly dirty = new Set<SessionId>();
-  /** Trạng thái host báo gần nhất của từng phiên đang mở: chỉ khi nó đổi mới cần xét lại phiên. */
   private readonly lastStatus = new Map<SessionId, string>();
   private readonly counters = {
     pumps: 0,
@@ -350,7 +331,8 @@ export class Orchestrator implements ToolSurface {
     this.modelChoices = [...new Set(options.modelChoices ?? [])];
     this.healthEveryMs = options.healthEveryMs ?? DEFAULT_HEALTH_EVERY_MS;
     this.models = new Models({ host: this.host, clock: this.clock, modelChoices: this.modelChoices, onUnsupported: options.onUnsupported ?? "drop" });
-    // Một nhịp gọi người cho mọi thứ đang chờ người (D103): hàng chờ là danh sách, sổ cái nhớ đã gọi mấy lần.
+    // One calling rhythm for everything waiting on the user (D103): the queue is the list, and the ledger remembers how many times it
+    // called.
     this.calls = new HumanCalls({
       ledger: this.ledger,
       clock: this.clock,
@@ -534,7 +516,7 @@ export class Orchestrator implements ToolSurface {
         this.launchSeat({
           role: "lead",
           kind: "managed",
-          // Chết giữa lúc mở: phân công được ghi là chưa bắt đầu (`Work.recover`), nên phiên host tạo dở không được nhận về.
+          // A crash during opening records the assignment as not started (`Work.recover`), so a half-created host session is not adopted.
           recovery: "discard",
           setup: this.seatSetup("lead", lead.provider, lead.cwd, lead.project, lead.mode, "tool.delegate_work", true),
           ...lead,
@@ -542,7 +524,8 @@ export class Orchestrator implements ToolSurface {
       closeLead: (seat, by, onClose) => this.retireSeat(seat as Seat, "orchestrator.closeSeat", by, onClose),
       agentsAtWork: (seatId) => this.atWork(seatId),
       stopAgents: (seat, detail, operation) => this.stopAgentsOf(seat, detail, operation),
-      // Một lần nộp chưa nói việc đã xong: lời khai được kiểm như của một báo cáo `partial`, nên tiêu chí chưa đạt vẫn nộp được.
+      // A submission does not claim the work is done: its claims are checked like a `partial` report, so unmet criteria can still be
+      // submitted.
       claimProblems: (callerId, acceptance, criteria) => this.reportProblems(callerId, acceptance, { status: "partial", criteria }),
       candidates: Math.min(Math.max(Math.trunc(options.candidates ?? 1), 1), MAX_CANDIDATES),
       rootOf: (id) => this.ledger.getSession(this.rootOf(id)),
@@ -554,17 +537,15 @@ export class Orchestrator implements ToolSurface {
     });
   }
 
-  // --- Vòng đời ---
 
-  /** Bắt đầu nghe sự kiện của host và quét định kỳ. */
   start(): void {
     if (this.detach) return;
     this.backfillProjects();
-    // Trước vòng xử lý đầu tiên: phân công mà tiến trình trước bỏ dở được dọn và Manager của nó được báo.
+    // Before the first pump: assignments the previous process left half done are cleaned up and their Manager told.
     void this.exclusive(() => this.guarded(() => this.work.recover()));
-    // Việc người đã duyệt mà tiến trình trước chưa làm xong (D103).
+    // Approved work the previous process did not finish (D103).
     this.requests.recover();
-    // Lần giao của một trigger đã ghi mà tiến trình trước chưa làm (D114).
+    // Trigger deliveries recorded but not acted on by the previous process (D114).
     this.triggers.sweep();
     this.remote.start();
     this.detach = this.host.subscribe((event) => this.onEvent(event));
@@ -585,7 +566,6 @@ export class Orchestrator implements ToolSurface {
     this.sweep = this.timer = null;
   }
 
-  /** Chờ mọi lần xử lý đã xếp hàng chạy xong. */
   async settled(): Promise<void> {
     for (;;) {
       if (this.timer) {
@@ -594,7 +574,8 @@ export class Orchestrator implements ToolSurface {
       }
       const seen = this.chain;
       await seen;
-      // Việc đang chạy ở nền (phân công đang được chuẩn bị, lần nộp đang được xét): xong hoặc hỏng hẳn thì mới coi là yên.
+      // Background work (an assignment being prepared, a submission being checked) counts as settled only once it finishes or fails for
+      // good.
       if (this.work.busy) {
         await this.work.settled();
         continue;
@@ -619,13 +600,12 @@ export class Orchestrator implements ToolSurface {
     }
   }
 
-  // --- Ghế điều phối (D56) ---
 
   /**
-   * Mở một ghế: một phiên gốc bền mang tên riêng (`lead-2`, `manager-1`, `chief-1`) và có sẵn tool của tropero.
-   * Chế độ (D31) là bộ tool gốc của phiên, cố định từ lúc mở: `flexible` có mọi nhóm; `orchestrate` chỉ đọc, tìm và nạp skill,
-   * nên chỉ mở được trên provider giới hạn được tool gốc. Manager và Chief luôn ở `orchestrate`.
-   * Mỗi dự án (D57) có nhiều nhất một Manager đang mở, mỗi sổ cái nhiều nhất một Chief.
+   * A seat is a durable root session with its own name (`lead-2`, `manager-1`, `chief-1`) and tropero's tools. The mode (D31) is the
+   * session's base tool set, fixed at opening: `flexible` has every group; `orchestrate` only reads, searches and loads skills, so
+   * it can only open on a provider that can limit base tools. Managers and the Chief are always `orchestrate`. Each project (D57)
+   * has at most one open Manager, each ledger at most one Chief.
    */
   async openSeat(input: { role: SeatRole; provider: string; cwd: string; prompt?: string; title?: string; mode?: LeadMode }): Promise<SessionRow> {
     const operation = "orchestrator.openSeat";
@@ -637,8 +617,8 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Mở một ghế đã qua các phép kiểm của người gọi: đặt tên, và với một Manager thì trao việc Manager trước để lại (D89).
-   * `prompt` nhận tên ghế, để lời mở gọi được ghế bằng tên. `tookOver`: Manager này đã nhận việc đang đứng.
+   * The caller has done its checks. Here: naming, and for a Manager taking over the work its predecessor left (D89). `prompt` gets
+   * the seat's name, so the opening can call the seat by name. `tookOver`: this Manager took over standing work.
    */
   private async seatAt(input: {
     role: SeatRole;
@@ -656,7 +636,8 @@ export class Orchestrator implements ToolSurface {
     const handle = `${role}-${this.ledger.nextSequence(`handle:${role}`)}`;
     const prompt = typeof input.prompt === "function" ? input.prompt(handle) : input.prompt;
     let tookOver = false;
-    // Manager mở trên một dự án còn việc do Manager trước giao: nó nhận việc đó bằng một tin, ghi cùng giao dịch với phiên (D89).
+    // A Manager opened on a project with work its predecessor gave takes that work over in a message, written in the same transaction
+    // as the session (D89).
     const takeOver = (row: SessionRow) => {
       const lines = this.work.standing(project);
       tookOver = lines.length > 0;
@@ -681,16 +662,17 @@ export class Orchestrator implements ToolSurface {
       if (role === "manager") this.touch(seat.id);
       return { seat, tookOver };
     } catch (error) {
-      // Hai lệnh mở cùng một ghế chạy sát nhau: chỉ mục duy nhất của sổ cái chặn lệnh sau, và lý do được nói lại bằng lời của ghế.
+      // Two opens of the same seat close together: only the ledger's unique index stops the second, and the reason is said again in seat
+      // terms.
       this.requireVacant(role, project, input.operation);
       throw error;
     }
   }
 
   /**
-   * Mở Manager của một dự án cho một nguồn trigger (D115). Người gọi đã xét dự án được tin, trần ngày, trần số ghế và việc dự án
-   * chưa có Manager; ở đây chỉ còn phép kiểm của chính việc mở ghế. Chết giữa lúc mở: phiên host tạo dở bị bỏ, vì ghế chỉ có
-   * nghĩa cùng lời dặn mà `onCommit` ghi.
+   * The caller already checked trust, the day cap, the seat cap and that the project has no Manager; only the checks of opening a
+   * seat itself are left. A crash during opening drops the half-created host session, since the seat only means something with the
+   * instruction `onCommit` writes.
    */
   private async openForTrigger(input: { provider: string; cwd: string; project: string; prompt(handle: string): string; onCommit(seat: SessionRow): void }): Promise<SessionRow> {
     const operation = "triggers.open";
@@ -706,28 +688,26 @@ export class Orchestrator implements ToolSurface {
     }
   }
 
-  /** Một lần giao tới cửa nhận trigger (D114). Trả lời ngay: thứ được nhận đã nằm trong sổ cái. */
   receiveTrigger(request: TriggerRequest): TriggerReply {
     return this.triggers.receive(request);
   }
 
-  /** Có nguồn trigger nào mang tên này không. */
   hasTrigger(name: string): boolean {
     return this.triggers.has(name);
   }
 
-  /** Các nguồn trigger và việc chúng đã làm, cho `tropero trigger list`. */
   triggerOverview(): TriggerOverview {
     return this.triggers.overview();
   }
 
   /**
-   * `prepare_repository` (D101): Chief xin người cho tropero dựng một repo. Không gì được làm ở đây: lời xin thành một mục chờ
-   * duyệt mang đúng việc sẽ làm, và kết cục tới Chief bằng tin (D103).
+   * Nothing is done here: the request becomes an approval item carrying exactly what will be done, and the outcome reaches the Chief
+   * as a message (D103).
    */
   private async askToPrepare(caller: SessionRow, input: { directory: string; clone: string | null }): Promise<string> {
     const operation = `tool.${PREPARE_REPOSITORY.name}`;
-    // Dạng chuẩn của tham số: cùng đích và cùng địa chỉ là cùng một lời xin, dù đích được viết qua một symlink.
+    // Canonical parameters: the same destination and address are the same request, even when the destination is written through a
+    // symlink.
     const directory = path.isAbsolute(input.directory) ? await canonicalPath(input.directory) : input.directory;
     return this.requests.ask(caller, { kind: PREPARE_KIND, tool: PREPARE_REPOSITORY.name, subject: JSON.stringify([directory, input.clone]) }, async (signal) => {
       const plan = await planPreparation({ directory, clone: input.clone }, { operation, home: this.options.home ?? null, trusts: (target) => this.trusted(projectOf(target)), signal });
@@ -736,8 +716,7 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * `stop_hierarchy` (D102): Chief xin người cho tropero dừng một phạm vi. Không gì bị dừng ở đây: lời xin thành một mục chờ duyệt,
-   * và phạm vi được đọc lại lúc người duyệt (D103).
+   * Nothing is stopped here: the request becomes an approval item, and the scope is read again when the user approves (D103).
    */
   private askToStop(caller: SessionRow, input: { scope: string; staff: string | null; reason: string }): Promise<string> {
     const operation = `tool.${STOP_HIERARCHY.name}`;
@@ -757,14 +736,11 @@ export class Orchestrator implements ToolSurface {
     });
   }
 
-  /**
-   * `tropero halt` (D102): người dừng một ghế cùng mọi ghế dưới nó, mọi ghế dưới Chief, hoặc mọi ghế. Làm ngay, không qua mục duyệt:
-   * chính người vừa ra lệnh. Không tool nào của agent tới được đây.
-   */
+  /** Done at once, without an approval item: the user just gave the order. No agent tool reaches here. */
   async haltSeats(input: { session: string } | { staff: true } | { all: true }): Promise<HaltReport> {
     const operation = "orchestrator.haltSeats";
     const scope: HaltScope = "session" in input ? { scope: "target", seat: this.requireSeat(input.session, operation).id } : "staff" in input ? { scope: "staff" } : { scope: "all" };
-    // Dừng tất cả khi chưa ghế nào mở vẫn có việc để làm: đặt mốc giữ các trigger tự chạy (D119).
+    // Stopping everything with no seat open still has work to do: set the mark that holds self-running triggers (D119).
     if (scope.scope !== "all" && this.halts.seatsIn(scope).length === 0) {
       const chief = this.ledger.openSeats().some((seat) => seat.role === "chief");
       throw new TroperoError({
@@ -777,21 +753,20 @@ export class Orchestrator implements ToolSurface {
     return this.halts.halt(scope, { since: this.clock.now(), asker: null, operation });
   }
 
-  /** `tropero resume` (D102): người cho một ghế cùng mọi ghế đang bị dừng dưới nó, hoặc mọi ghế, chạy lại. Chỉ lệnh của người gọi tới đây. */
+  /** Only the user's commands reach here. */
   resumeSeats(input: { session: string } | { all: true }): ResumeReport {
     const operation = "orchestrator.resumeSeats";
     return this.halts.resume("session" in input ? { seat: this.requireSeat(input.session, operation).id } : { all: true }, operation);
   }
 
-  /** Provider và chế độ của Lead mà tropero mở thay một ghế giám sát (D83, D100). */
   private leadFor(caller: SessionRow): { provider: string; mode: LeadMode } {
     return { provider: this.options.lead?.provider ?? caller.provider, mode: this.options.lead?.mode ?? "flexible" };
   }
 
   /**
-   * Chief mở một Manager hoặc một Lead cho một dự án (D100). Lời của người với Chief đi cùng nguyên văn: bản ghi lời của ghế mới
-   * được gieo từ bản của Chief, nên việc ghế đó giao về sau phục vụ đúng lời đó. Chief chỉ viết `part`. Không mở gì ở chỗ đã có
-   * một ghế giữ: khi đó câu trả lời nêu tên ghế ấy, để Chief chỉ người tới nó (D98).
+   * The Chief opens a Manager or a Lead for a project (D100). The user's words to the Chief go along verbatim: the new seat's record
+   * is seeded from the Chief's, so the work that seat assigns later serves exactly those words. The Chief only writes `part`.
+   * Nothing opens where a seat already holds the place: the reply names that seat, so the Chief points the user to it (D98).
    */
   private async startCoordinator(caller: SessionRow, input: { role: string; directory: string; part: string }): Promise<string> {
     const operation = `tool.${START_COORDINATOR.name}`;
@@ -825,7 +800,7 @@ export class Orchestrator implements ToolSurface {
         nextAction: `Only the user can trust it, with "tropero trust ${root}". Tell them that; do not look for another folder that reaches the same files.`,
       });
     }
-    // Chỗ đã có ghế giữ, và trần số ghế: xét lại sau lần chờ đọc transcript, ngay trước khi mở.
+    // The place being held, and the seat cap: checked again after the wait to read the transcript, right before opening.
     const toIt = (name: string) => {
       const stopped = this.ledger.findSessionByHandle(name)?.haltedAt != null ? ` The user halted ${name}: it runs again only after "tropero resume ${name}".` : "";
       return `Nothing was opened, and nothing was sent to ${name}. What the user wants there, the user says to ${name} in the Paseo app: tell them its name.${stopped}`;
@@ -853,7 +828,7 @@ export class Orchestrator implements ToolSurface {
     room();
     const { provider, mode } = role === "manager" ? { provider: caller.provider, mode: DEFAULT_MODE.manager } : this.leadFor(caller);
     const setup = this.seatSetup(role, provider, cwd, project, mode, operation);
-    // Lời của người được chép sau mọi phép kiểm khác (như D70): không có lời nào thì không có gì để một ghế mới phục vụ.
+    // The user's words are copied after every other check (as D70): without any, a new seat has nothing to serve.
     const intent = await this.intents.capture(caller, null, null, { always: true });
     if (!intent) throw refuse("The user has not asked you for anything yet. A session is opened only to carry out something the user asked for.", "Wait until the user tells you what they want.");
     this.requireStanding(caller, operation);
@@ -870,11 +845,13 @@ export class Orchestrator implements ToolSurface {
         project,
         setup,
         operation,
-        // Chết giữa lúc mở: phiên host tạo dở không được nhận về làm một ghế thiếu lời người; Chief hoặc người mở lại.
+        // A crash during opening does not adopt the half-created host session as a seat without the user's words; the Chief or the user
+        // opens it again.
         recovery: "discard",
         prompt: (handle) => coordinatorBrief({ handle, role, chief, root: projectRoot(project), intent: shown, part: input.part }),
         onCommit: (row) => {
-          // Phiên host của ghế đã được tạo, nhưng Chief vừa bị dừng hay bị đóng: ghế không được ghi, và phiên host đó bị dừng.
+          // The seat's host session was created, but the Chief was just stopped or closed: the seat is not recorded, and that host session
+          // is stopped.
           this.requireStanding(caller, operation);
           this.intents.seed(row.id, intent);
           this.ledger.noteOrigin(row.id, caller.id, input.part.trim());
@@ -890,7 +867,6 @@ export class Orchestrator implements ToolSurface {
     }
   }
 
-  /** Tạo phiên host của một ghế đã qua mọi phép kiểm. `kind: "managed"`: ghế Lead của một phân công (D69). */
   private async launchSeat(input: {
     role: SeatRole;
     provider: string;
@@ -928,9 +904,10 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Đặt tên các workspace mà tropero còn nợ (D99): của ghế vừa mở, vừa sang workspace khác, hoặc vừa đóng. Người tìm một ghế trong
-   * app của host bằng tên này. Ghế chưa có dòng nào (mở trước khi có bảng, hoặc được nhận về sau một lần chết giữa chừng) thì
-   * workspace của nó được hỏi từ host ở đây. Host không trả lời thì món nợ ở lại cho vòng sau; workspace không còn thì hết nợ.
+   * Names the workspaces tropero still owes a name (D99): of a seat just opened, just moved to another workspace, or just closed.
+   * The user finds a seat in the host's app by this name. A seat with no row yet (opened before the table existed, or adopted after
+   * a crash) has its workspace asked from the host here. If the host does not answer the debt stays for the next round; if the
+   * workspace is gone the debt is cleared.
    */
   private async nameWorkspaces(): Promise<void> {
     if (this.naming) return;
@@ -940,7 +917,7 @@ export class Orchestrator implements ToolSurface {
         const live = await this.host.getSession(seat.hostSessionId);
         this.ledger.noteWorkspace(seat.id, live?.workspaceId ?? null);
       }
-      // Một workspace mà host không chịu đặt tên không giữ chân các workspace sau nó: món nợ của nó ở lại, lỗi đầu tiên được báo sau cùng.
+      // A workspace the host refuses to name does not hold up those after it: its debt stays, and the first error is reported last.
       const failures: unknown[] = [];
       for (const { seat, workspaceId } of this.ledger.workspacesOwed()) {
         try {
@@ -951,7 +928,7 @@ export class Orchestrator implements ToolSurface {
             continue;
           }
         }
-        // Ghế đóng trong lúc chờ host thì cái tên vừa đặt đã cũ: món nợ ở lại cho vòng sau.
+        // The seat closed while we waited for the host, so the name just set is stale: the debt stays for the next round.
         if ((this.ledger.getSession(seat.id)?.closedAt === null) === (seat.closedAt === null)) this.ledger.settleWorkspace(seat.id, workspaceId);
       }
       if (failures.length > 0) throw failures[0];
@@ -961,8 +938,7 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Cấp trên và các cấp dưới trực tiếp của một ghế lúc này, theo tên (D58). `mute`: các cấp dưới mà người giữ hiện tại
-   * không có tool viết lên (D66), vì phiên của chúng mở khi chưa có cấp trên.
+   * `mute`: staff whose current holder has no tool to write up (D66), because their session opened when there was no supervisor.
    */
   supervisionOf(seat: SessionRow): { supervisor: string | null; staff: string[]; mute: string[] } {
     const open = this.ledger.openSeats();
@@ -971,7 +947,6 @@ export class Orchestrator implements ToolSurface {
     return { supervisor: supervisorOf(seat, open)?.handle ?? null, staff: staff.map(name), mute: staff.filter((other) => !this.supervision.canWriteUp(other)).map(name) };
   }
 
-  /** Ném lỗi khi ghế Manager của dự án, hoặc ghế Chief, đang có phiên giữ. */
   private requireVacant(role: SeatRole, project: string, operation: string): void {
     if (role === "lead") return;
     const holder = this.ledger.openSeats().find((seat) => seat.role === role && (role === "chief" || seat.project === project));
@@ -980,7 +955,7 @@ export class Orchestrator implements ToolSurface {
     throw new TroperoError({
       category: "invalid_request",
       operation,
-      // Dự án của một repo là thư mục `.git` chung của nó (D57): nói bằng thư mục repo, thứ người nhận ra.
+      // A repo's project is its shared `.git` folder (D57): speak of the repo folder, which the user recognises.
       message:
         role === "chief"
           ? `${handle} is already the Chief.`
@@ -989,7 +964,6 @@ export class Orchestrator implements ToolSurface {
     });
   }
 
-  /** Phần của một phiên host do vai và chế độ của ghế quyết định. Ném lỗi khi chế độ không có, hoặc provider không giữ được nó. */
   private seatSetup(role: SeatRole, provider: string, cwd: string, project: string | null, mode: LeadMode, operation: string, managed = false) {
     const title = SEAT_TITLE[role];
     if (role !== "lead" && mode !== "orchestrate") {
@@ -1015,7 +989,6 @@ export class Orchestrator implements ToolSurface {
     };
   }
 
-  /** Ghế đang mở mang tên này. Tên lạ, tên của một agent và ghế đã nghỉ bị từ chối kèm việc nên làm. */
   private requireSeat(name: string, operation: string): Seat {
     const seat = this.ledger.findSessionByHandle(name);
     if (!seat || !isSeat(seat.role)) {
@@ -1025,37 +998,38 @@ export class Orchestrator implements ToolSurface {
     return seat as Seat;
   }
 
-  /** Điền dự án cho các ghế mở từ trước khi sổ cái có cột này (D57). */
+  /** For seats opened before the ledger had this column (D57). */
   private backfillProjects(): void {
     for (const seat of this.ledger.openSeats()) if (seat.project === null) this.ledger.setProject(seat.id, projectOf(seat.cwd));
   }
 
-  // --- Người giữ mới của một ghế (D32, D50) ---
 
   /**
-   * Chuyển một ghế sang phiên host mới. Phiên tropero giữ nguyên: tên, agent đang mở, kết quả, bộ đếm; phiên host mới mở đầu
-   * bằng bản bàn giao dựng từ sổ cái. `note: false`: không hỏi phiên cũ ghi chú bàn giao. `mode`: bỏ trống thì giữ chế độ cũ.
+   * The tropero session stays: name, open agents, results, counters; the new host session opens with a handover built from the
+   * ledger. `note: false`: do not ask the old session for a handover note. `mode`: empty keeps the old mode.
    */
   async renewSeat(input: { session: string; mode?: LeadMode; note?: boolean }): Promise<RenewReport> {
     const operation = "orchestrator.renewSeat";
     const root = this.requireSeat(input.session, operation);
     const handle = root.handle ?? root.id;
     if (this.renewing.has(root.id)) throw new TroperoError({ category: "agent_busy", operation, message: `${handle} is already being renewed.`, nextAction: "Wait for that renewal to finish." });
-    // Phiên mới sẽ mở một lượt để đọc bản bàn giao: trong một ghế bị dừng không gì được chạy (D102). Hỏi lại trong giao dịch chuyển
-    // phiên: người có thể dừng ghế trong lúc phiên cũ viết ghi chú bàn giao hay phiên host mới đang được tạo.
+    // The new session will open a turn to read the handover: nothing may run in a stopped seat (D102). Ask again in the renew
+    // transaction: the user may stop the seat while the old session writes its note or the new host session is being created.
     const halted = () =>
       this.ledger.getSession(root.id)?.haltedAt != null ? new TroperoError({ category: "invalid_request", operation, message: `${handle} is halted.`, nextAction: `Resume it first with "tropero resume ${handle}", then renew it.` }) : null;
     const refusal = halted();
     if (refusal) throw refusal;
     const setup = this.seatSetup(root.role, root.provider, root.cwd, root.project, input.mode ?? root.mode ?? DEFAULT_MODE[root.role], operation, root.kind === "managed");
 
-    // Từ đây hộp thư đi giữ tin của phiên này (xem constructor): tin giao lúc này sẽ tới phiên host sắp bị dừng.
+    // From here the outbox holds this session's messages (see the constructor): a message delivered now would reach the host session
+    // about to be stopped.
     this.renewing.add(root.id);
     try {
       const note = input.note === false ? { text: null, why: "not asked for" } : await this.askHandoffNote(root);
-      // Lời người nói sau lần giao gần nhất chỉ nằm trong transcript của phiên cũ: chép vào sổ cái trước khi phiên đó mất.
+      // Words the user said since the last delegation are only in the old session's transcript: copy them into the ledger before it
+      // goes.
       const intent = await this.intents.capture(root, null, null, { always: true }).catch(() => this.ledger.latestIntent(root.id));
-      // Provider chỉ báo tổng theo phiên: đọc số cuối của phiên cũ, vì phiên mới đếm lại từ 0.
+      // The provider only reports session totals: read the old session's last figure, since the new one counts from 0.
       const last = await this.host.getSession(root.hostSessionId).catch(() => null);
       if (last) this.meter(root, last, null);
 
@@ -1067,7 +1041,7 @@ export class Orchestrator implements ToolSurface {
           root.role === "lead"
             ? {
                 agents: describeAgents(this.views.listAgents(root.id)),
-                // Kết quả chưa tới được phiên cũ không nằm ở đây: nó tới phiên mới bằng tin, như mọi kết quả.
+                // Results that never reached the old session are not here: they reach the new one as messages, like every result.
                 results: this.ledger.latestResultsOwnedBy(root.id, HANDOFF_RESULTS).filter((result) => result.messageId !== null && this.ledger.getMessage(result.messageId)?.state === "confirmed").map((result) => {
                   const { ref, handle: agent, definition, title, status } = this.evidence.view(result);
                   return { ref, handle: agent, definition, title, status };
@@ -1083,9 +1057,10 @@ export class Orchestrator implements ToolSurface {
         events: root.role === "manager" ? this.triggers.handoff(root.id) : [],
         ...((assignment) => (assignment ? { assignment: this.work.view(assignment), submitted: this.work.submitted(assignment) } : {}))(this.work.assignmentOf(root)),
       });
-      // Agent đang được tạo dưới phiên host cũ phải có mặt trên host trước khi phiên đó bị dừng, để được cắt ra kịp (D54).
+      // Agents being created under the old host session must exist on the host before it is stopped, so they can be cut loose in time
+      // (D54).
       while ([...this.starting.values()].some((entry) => entry.ownerId === root.id)) await sleep(20);
-      // Mỗi lần thử một token riêng: lần thử hỏng thu hồi token của nó.
+      // Each try has its own token: a failed try revokes its token.
       const renew = async (workspaceId: string | null) => {
         const token = this.hasTools(root.provider) ? this.ledger.issueToken(root.id) : null;
         const spec = await this.withDefaults({ provider: root.provider, cwd: root.cwd, title: last?.title ?? handle, ...setup.spec, prompt, ...(workspaceId !== null ? { workspaceId } : {}) }, token);
@@ -1100,16 +1075,17 @@ export class Orchestrator implements ToolSurface {
           },
         });
       };
-      // Phiên mới mở trong chính workspace của ghế (D99): một ghế là một dòng trong app của host, đổi phiên bao nhiêu lần cũng vậy.
-      // Người đã archive workspace đó thì host mở một workspace mới, và nó được đặt tên như lúc mở ghế.
-      // Ghế nhận về từ một phiên người mở tay (D122) đang ở workspace của người: phiên tropero mở thay nó có workspace riêng.
+      // The new session opens in the seat's own workspace (D99): a seat is one row in the host's app however many times it is renewed.
+      // If the user archived that workspace, the host opens a new one, named as at seat opening.
+      // A seat adopted from a session the user opened by hand (D122) sits in the user's workspace: the session tropero opens in its
+      // place gets its own.
       const workspaceId = this.attachments.handOpened(root) ? null : (this.ledger.workspaceOf(root.id) ?? last?.workspaceId ?? null);
       const renewed = await renew(workspaceId).catch((error: unknown) => {
         if (workspaceId === null || !isTroperoError(error) || error.category !== "target_not_found") throw error;
         return renew(null);
       });
       await this.guarded(() => this.nameWorkspaces());
-      // Mọi thứ trong bộ nhớ về phiên này là của phiên host cũ.
+      // Everything in memory about this session belongs to the old host session.
       this.forget(root.id);
       return {
         handle,
@@ -1131,29 +1107,32 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Cho một ghế nghỉ hẳn (D56): dừng phiên host của nó và đóng phiên. Ghế còn agent có nhiệm vụ đang mở thì bị từ chối.
-   * Kết quả đã có và thư đã gửi mà ghế chưa nhận được kể lại trong báo cáo, để người đọc thay.
+   * Retires a seat for good (D56): stops its host session and closes it. Refused while the seat has agents with open tasks. Results
+   * and mail it never received are listed in the report, for the user to read instead.
    */
   async closeSeat(input: { session: string }): Promise<CloseReport> {
     const operation = "orchestrator.closeSeat";
     const seat = this.requireSeat(input.session, operation);
-    // Ghế của một phân công: phân công kết thúc cùng nó, và worktree của nó đi qua phép chứng minh trước khi gỡ (D72, D77).
+    // An assignment's seat: the assignment ends with it, and its worktree passes the proof before removal (D72, D77).
     const assignment = this.work.assignmentOf(seat);
     if (!assignment) return this.retireSeat(seat, operation);
     const { closed, work } = await this.work.end(assignment, seat, null);
     return { ...closed, work };
   }
 
-  /** Tên các agent còn nhiệm vụ mở hoặc đang được tạo dưới một ghế. */
   private atWork(seatId: SessionId): string[] {
     return [...this.views.openAgents(seatId).map((agent) => agent.handle), ...[...this.starting.values()].filter((entry) => entry.ownerId === seatId).map((entry) => entry.handle)];
   }
 
-  /** Đóng một ghế đã được xác định. `by`: ghế đã ra lệnh đóng, `null` khi là người. `onClose` chạy trong cùng giao dịch đóng phiên trong sổ cái. */
+  /**
+   * `by`: the seat that ordered the close, `null` for the user. `onClose` runs in the same ledger transaction that closes the
+   * session.
+   */
   private async retireSeat(seat: Seat, operation: string, by: SessionId | null = null, onClose?: () => void): Promise<CloseReport> {
     const handle = seat.handle ?? seat.id;
-    // Sổ cái chỉ đếm lượt nó thấy kết thúc. Ghế do một sự kiện mở ra mà chưa có lượt nào được hỏi lại ở host trước khi gì được
-    // đóng: phiên đã trả lời hay đã gọi tool thì nó đã đọc sự kiện, dù lượt đầu còn chạy hay tropero đã lỡ lúc lượt đó kết thúc.
+    // The ledger only counts turns it saw end. For a seat an event opened with no turn yet, ask the host again before closing
+    // anything: if the session answered or called a tool it read the event, even if its first turn is still running or tropero missed
+    // its end.
     const idle = seat.turns === 0 && this.triggers.openedSeat(seat.id) && !(await this.hasActed(seat));
     if (this.renewing.has(seat.id)) throw new TroperoError({ category: "agent_busy", operation, message: `${handle} is being renewed.`, nextAction: "Wait for that renewal to finish." });
     const working = this.atWork(seat.id);
@@ -1171,31 +1150,32 @@ export class Orchestrator implements ToolSurface {
     });
     const mail = this.supervision.unread(seat);
     const staff = staffOf(seat, this.ledger.openSeats());
-    // Đóng trong sổ cái ngay, cùng khối đồng bộ với báo cáo ở trên (D68): từ đây thư gửi ghế này bị từ chối và lệnh đổi phiên
-    // không chen vào được, nên không gì lọt vào phiên host sắp dừng. Đóng trước cũng để bộ theo dõi không hiểu việc dừng thành mất lượt.
+    // Close in the ledger now, in the same synchronous block as the report above (D68): from here mail to this seat is refused and a
+    // renewal cannot slip in, so nothing reaches the host session about to stop. Closing first also keeps the watcher from reading the
+    // stop as a lost turn.
     const { told, events } = this.ledger.transaction(() => {
       this.ledger.closeSession(seat.id);
       this.asks.drop(seat.id);
       this.requests.drop(seat.id);
       onClose?.();
-      // Ghế đã gửi thư mà ghế này chưa đọc: nó được báo, để không chờ một câu trả lời sẽ không tới (D108). Sự kiện của trigger mà
-      // ghế này chưa đọc trở về hàng chờ của người (D116).
+      // Seats that sent mail this seat did not read are told, so they do not wait for an answer that will not come (D108). Trigger
+      // events this seat did not read go back to the user's queue (D116).
       return { told: this.supervision.tellSenders(seat, by), events: this.triggers.seatClosed(seat.id, idle && this.ledger.getSession(seat.id)?.turns === 0) };
     });
     this.forget(seat.id);
-    // Cổng đang chạy cho các nhóm ứng viên của ghế này không còn ai chờ.
+    // Gates running for this seat's candidate groups have nobody waiting.
     this.work.release([seat.id]);
-    // Mục của ghế này rời hàng chờ của người.
+    // This seat's items leave the user's queue.
     this.calls.sweep();
     const above = staff[0] ? supervisorOf(staff[0], this.ledger.openSeats()) : null;
     let stopError: string | null = null;
     try {
       await this.host.terminate(seat.hostSessionId);
     } catch (error) {
-      // Ghế đã nghỉ trong sổ cái; phiên host còn sống thì người dừng nó bằng tay.
+      // The seat is retired in the ledger; if the host session still lives, the user stops it by hand.
       if (!(isTroperoError(error) && error.category === "target_not_found")) stopError = error instanceof Error ? error.message : String(error);
     }
-    // Tin còn chờ của ghế hỏng ở vòng sau, và agent đã xong của nó được dọn.
+    // The seat's waiting messages fail next round, and its finished agents are cleaned up.
     this.schedule(0, true);
     return {
       handle,
@@ -1212,7 +1192,7 @@ export class Orchestrator implements ToolSurface {
     };
   }
 
-  /** Phiên host của một ghế đã nói hay đã gọi tool lần nào chưa. Host không trả lời thì không có dấu hiệu nào: `false`. */
+  /** If the host does not answer there is no sign: `false`. */
   private async hasActed(seat: Seat): Promise<boolean> {
     try {
       return (await this.host.readTranscript(seat.hostSessionId, { limit: 20 })).some((entry) => entry.role !== "user");
@@ -1221,7 +1201,7 @@ export class Orchestrator implements ToolSurface {
     }
   }
 
-  /** Hỏi phiên host sắp bị thay một ghi chú bàn giao. Không có ghi chú thì `text` là `null` kèm lý do, và việc đổi phiên vẫn đi tiếp. */
+  /** Without a note, `text` is `null` with the reason, and the renewal goes on. */
   private async askHandoffNote(root: Seat): Promise<{ text: string | null; why: string | null }> {
     const none = (why: string) => ({ text: null, why });
     const id = newRequestId();
@@ -1229,15 +1209,15 @@ export class Orchestrator implements ToolSurface {
     try {
       const live = await this.host.getSession(root.hostSessionId);
       if (!live || live.archived || live.status === "closed" || live.status === "error") return none("the earlier session was no longer running");
-      // `interrupt`: lượt đang chạy của phiên cũ đằng nào cũng mất, và `queue` thì phải chờ hết lượt đó.
+      // `interrupt`: the old session's running turn is lost anyway, and `queue` would have to wait for it to end.
       await this.host.deliver(root.hostSessionId, { messageId: id, text: handoffNoteRequest({ handle: root.handle ?? root.id, role: root.role, id }), behavior: "interrupt" });
-      // Tin này đi thẳng, không qua hộp thư đi, nên không gì giữ nó lại khi người dừng ghế giữa lúc nó được gửi (D102): lệnh
-      // dừng đã huỷ lượt đang chạy trước khi lượt này mở ra thì chính chỗ này huỷ nó.
+      // This message goes directly, not through the outbox, so nothing holds it if the user stops the seat while it is being sent
+      // (D102): when the stop cancelled the running turn before this one opened, this is where it is cancelled.
       if (this.ledger.getSession(root.id)?.haltedAt != null) {
         await this.host.cancelTurn(root.hostSessionId).catch(() => undefined);
         return none("the user halted the session");
       }
-      // Chờ theo đồng hồ thật: đây là thời gian một lượt của host, không phải thời gian của sổ cái.
+      // Wait by the real clock: this is the length of a host turn, not ledger time.
       const deadline = Date.now() + this.limits.renewNoteWaitMs;
       for (;;) {
         const left = deadline - Date.now();
@@ -1250,7 +1230,7 @@ export class Orchestrator implements ToolSurface {
           const text = finalMessage(turn);
           return text === "" ? none("the earlier session answered with nothing") : { text: truncateMiddle(text, HANDOFF_NOTE_CHARS), why: null };
         }
-        // Lượt trả lời chưa bắt đầu.
+        // The reply turn has not started yet.
         await sleep(100);
       }
     } catch (error) {
@@ -1258,20 +1238,19 @@ export class Orchestrator implements ToolSurface {
     }
   }
 
-  // --- Uỷ quyền ---
 
   /**
-   * Giao một nhiệm vụ cho một agent mới. Trả về ngay khi agent được chấp nhận; kết quả tới sau bằng tin nhắn.
-   * Lời giao gồm phần văn tự do (`task`) và phần tropero giữ nguyên rồi kiểm lại lúc báo cáo: tiêu chí nhận, ràng buộc, làn ghi.
+   * Returns as soon as the agent is accepted; the result arrives later as a message. A brief is free text (`task`) plus the part
+   * tropero keeps verbatim and checks again at report time: acceptance criteria, constraints, write lane.
    */
   async delegate(callerId: SessionId, input: DelegateInput): Promise<Delegation> {
     return (await this.startAgents(callerId, input, null)).started[0] as Delegation;
   }
 
   /**
-   * Giao cùng một nhiệm vụ cho `candidates` agent, mỗi agent một worktree từ cùng một commit (D79, D91). Chủ nhận một bảng so các
-   * bản qua được cổng của dự án, không nhận từng kết quả. Ứng viên nào không mở được thì nằm ở `failed`; không cái nào mở được
-   * thì lời gọi ném lỗi của cái đầu tiên.
+   * The same task for `candidates` agents, each in a worktree from the same commit (D79, D91). The owner gets one table comparing
+   * the versions that passed the project's gates, not each result. A candidate that cannot open goes in `failed`; if none opens, the
+   * call throws the first one's error.
    */
   delegateCandidates(callerId: SessionId, input: DelegateInput, candidates: number): Promise<CandidateDelegation> {
     return this.startAgents(callerId, input, candidates);
@@ -1284,17 +1263,19 @@ export class Orchestrator implements ToolSurface {
     const definition = this.resolveDefinition(caller, input.agentType, operation);
     const plan = await this.models.plan(caller, definition, input, operation);
     const terms = candidates === null ? null : await this.work.contests.terms(caller, candidates, operation);
-    // Từ đây tới lúc giữ chỗ không có lần `await` nào: sức chứa và làn được xét rồi giữ trong cùng một nhịp. Mốc dừng cũng thế
-    // (D102): lệnh dừng chờ mọi agent đã giữ chỗ rồi dừng chúng, nên agent giữ chỗ sau mốc là agent không ai dừng.
+    // No `await` from here until the places are held: capacity and lane are checked and held in one tick. Likewise the stop mark
+    // (D102): a stop waits for every agent already holding a place and then stops it, so an agent holding a place after the mark would
+    // be one nobody stops.
     this.requireStanding(caller, operation);
     this.requireSettledHost(caller, operation);
     const count = candidates ?? 1;
     this.requireCapacity(caller, own, operation, count);
     const isolated = terms !== null || input.isolation === "worktree";
-    // Agent có worktree riêng không chia thư mục với ai: làn của nó chỉ phải nằm trong làn của người giao (D78).
+    // An agent with its own worktree shares no folder: its lane only has to sit inside the delegator's lane (D78).
     const writes = this.claimLane(caller, own, definition.name, input.writes ?? null, null, operation, isolated ? null : caller.cwd);
     const identity: Identity = { role: "agent", cwd: caller.cwd, project: null, definition: definition.name, depth: this.depthOf(caller.id) + 1, managed: false };
-    // Giữ chỗ trước lần `await` đầu tiên: từ đây các agent này đã tính vào sức chứa của chủ và của cây, và đã giữ làn của chúng.
+    // Hold places before the first `await`: from here these agents count toward the owner's and the tree's capacity, and hold their
+    // lanes.
     const seats = Array.from({ length: count }, () => {
       const seat = { id: newSessionId(), requestId: newRequestId(), handle: `${definition.name}-${this.ledger.nextSequence(`handle:${definition.name}`)}` };
       this.starting.set(seat.id, { ...identity, ownerId: caller.id, rootId: this.rootOf(caller.id), handle: seat.handle, writes, apart: isolated });
@@ -1304,12 +1285,12 @@ export class Orchestrator implements ToolSurface {
     const started: Delegation[] = [];
     const failed: unknown[] = [];
     try {
-      // Từng agent một: hai lệnh `git worktree add` chạy cùng lúc trên một repo tranh khoá của nhau.
+      // One agent at a time: two `git worktree add` on one repo fight over each other's lock.
       for (const seat of seats) {
         try {
           started.push(await this.startAgent(caller, own, definition, plan, input, { ...seat, identity, writes, isolated, contest, base: terms?.base ?? null }, operation));
         } catch (error) {
-          // Một lời giao thường hỏng thì hỏng; một nhóm thì chạy với các ứng viên mở được.
+          // A single delegation that fails, fails; a group runs with the candidates that opened.
           if (!contest) throw error;
           failed.push(error);
         }
@@ -1322,7 +1303,7 @@ export class Orchestrator implements ToolSurface {
     return { title: input.title, asked: count, started, failed: failed.map((error) => (error instanceof Error ? error.message : String(error))), base: terms?.base ?? null, gates: terms?.gates ?? [] };
   }
 
-  /** Mở một agent đã được giữ chỗ, và ghi nhiệm vụ của nó trong cùng giao dịch ghi phiên. */
+  /** Records its task in the same transaction that records the session. */
   private async startAgent(
     caller: SessionRow,
     own: RequestRow | null,
@@ -1338,11 +1319,11 @@ export class Orchestrator implements ToolSurface {
     try {
       place = seat.isolated ? await this.work.isolation.create(caller, handle, operation, seat.base) : null;
       const cwd = place?.cwd ?? caller.cwd;
-      // Agent có tool của tropero thì phải kết thúc bằng `report_result` kèm ticket; không có thì tin cuối là kết quả.
+      // An agent with tropero's tools must end with `report_result` and the ticket; without tools, its last message is the result.
       const ticket = this.hasTools(plan.spec.provider) ? newTicket() : null;
       const attached = this.evidence.attach(caller, input.files ?? [], operation, ticket !== null);
       const intent = await this.intents.capture(caller, own);
-      // Loại chỉ đọc mà provider không giới hạn được tool: lời dặn là thứ duy nhất còn lại.
+      // A read-only kind on a provider that cannot limit tools: the instruction is all that is left.
       const unenforced = writes === null && plan.unsupported.some((field) => field.field === "capabilities") ? [READ_ONLY_LIMIT] : [];
       const terms: Brief = { acceptance: input.acceptance, constraints: this.limitsFor(caller, own, [...unenforced, ...(input.constraints ?? [])]), writes };
       const brief = childBrief({
@@ -1376,7 +1357,7 @@ export class Orchestrator implements ToolSurface {
           id,
           handle,
           definitionHash: configHash(plan.spec, this.toolsOf({ ...identity, cwd })),
-          // Chết giữa chừng thì dừng phiên con: chủ chưa từng được báo "đã nhận".
+          // A crash halfway stops the child session: its owner was never told "accepted".
           recovery: "discard",
           onCommit: (row) => {
             this.requireStillOwning(caller, own, operation);
@@ -1399,7 +1380,7 @@ export class Orchestrator implements ToolSurface {
         },
       );
     } finally {
-      // Agent không mở được thì worktree vừa tạo được gỡ ngay: chưa ai làm gì trong đó.
+      // The agent could not open, so the new worktree is removed at once: nobody did anything in it.
       if (place) this.work.isolation.opened(place, opened);
       this.starting.delete(id);
     }
@@ -1415,59 +1396,46 @@ export class Orchestrator implements ToolSurface {
     };
   }
 
-  // --- Khung nhìn và trần của cây: phần làm việc nằm ở `Views`, `Models`, `TreeBudgets` ---
 
-  /** Các agent đang mở của `callerId`. */
   listAgents(callerId: SessionId): AgentView[] {
     return this.views.listAgents(callerId);
   }
 
-  /** Mỗi cây một mục, cho người đứng ngoài. */
   trees(options: { root?: string; closed?: boolean } = {}): TreeView[] {
     return this.views.trees(options);
   }
 
-  /** Việc các Manager đã giao, theo dự án, cho người đứng ngoài. */
   workOverview(): ProjectWorkView[] {
     return this.work.overview();
   }
 
-  /** Thứ đang chờ người dùng: trần của cây, phiên gốc nên đổi, câu hỏi và cảnh báo đang mở. */
   inbox(): InboxItem[] {
     return this.views.inbox();
   }
 
-  /** Các model trong `modelChoices` mà host không chạy được, kèm lý do: để báo cho người lúc khởi động. */
   unusableModelChoices(): Promise<Array<{ model: string; reason: string }>> {
     return this.models.unusable();
   }
 
-  /** Dự án này đã được người tin chưa (D80). */
   private trusted(project: string): boolean {
     return this.options.trusted?.(project) === true;
   }
 
-  /**
-   * Bản đọc môi trường (G10): dự án, ghế, việc đang đứng, điều chờ người, mức dùng hôm nay. `text` là bảng mà Chief và người
-   * cùng đọc (D98). `filter`: chỉ dự án có tên hoặc đường dẫn chứa chuỗi này.
-   */
+  /** `text` is the table the Chief and the user both read (D98). */
   async readEnvironment(filter: string | null = null): Promise<{ view: EnvironmentView; text: string }> {
     const view = await this.environment.read(filter);
     return { view, text: describeEnvironment(view, this.clock.now()) };
   }
 
-  /** Mức dùng hôm nay của cả môi trường so với trần ngày (D107). */
   environmentBudget(): DayBudgetView {
     this.day.sync();
     return this.day.view();
   }
 
-  /** Người cho hôm nay thêm token vào trần ngày. */
   addEnvironmentBudget(tokens: number): DayBudgetView {
     return this.day.add(tokens);
   }
 
-  /** Phần các agent đang làm còn có thể dùng thêm theo trần nhiệm vụ và trần cây của chính chúng (D107); `null`: không trần nào chặn. */
   private exposure(): number | null {
     const { taskMaxTokens, treeMaxTokens } = this.limits;
     const open = this.ledger.openRequests();
@@ -1486,23 +1454,19 @@ export class Orchestrator implements ToolSurface {
     return total;
   }
 
-  // Trần token của cây (D35): xem `TreeBudgets`.
 
-  /** Mức dùng và trần của cây chứa `handle`. */
   budgetOfTree(handle: string): { root: string; budget: TreeBudget } {
     return this.budgets.ofTree(handle);
   }
 
-  /** Người cho cây chứa `session` thêm token. */
   addBudget(input: { session: string; tokens: number }): { root: string; budget: TreeBudget } {
     return this.budgets.add(input);
   }
 
-  // --- Agent hỏi chủ ---
 
   /**
-   * Ghi một câu hỏi của agent gửi chủ. Trả về ngay, không chờ câu trả lời: lời gọi tool chặn lâu
-   * sẽ đụng hạn chờ MCP của từng agent. Agent kết thúc lượt; câu trả lời tới bằng một tin mới.
+   * Returns at once without waiting for the answer: a tool call that blocks long would hit each agent's MCP timeout. The agent ends
+   * its turn; the answer arrives as a new message.
    */
   askOwner(callerId: SessionId, question: string): { owner: string } {
     const { owner, request } = this.requireWorkingAgent(callerId, "orchestrator.askOwner");
@@ -1517,7 +1481,7 @@ export class Orchestrator implements ToolSurface {
       });
     }
     this.ledger.transaction(() => {
-      // Hỏi sau khi đã báo cáo: lời gọi sau thắng, báo cáo bị bỏ.
+      // A question after a report: the later call wins, the report is dropped.
       this.ledger.clearReport(request.id);
       this.ledger.insertNotice({ kind: "question", sessionId: callerId, ownerId: owner.id, requestId: request.id, body: question });
     });
@@ -1526,10 +1490,10 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Ghi báo cáo cuối của một agent. Báo cáo chỉ thành kết quả khi lượt của agent kết thúc; gọi lại thì báo cáo sau thay báo cáo trước.
-   * Ticket phải là của lần giao hiện tại: báo cáo cho nhiệm vụ đã bị thay thì bị từ chối.
-   * tropero kiểm hình dạng của báo cáo, không kiểm sự thật: đủ từng tiêu chí, "đạt" phải có bằng chứng, và agent còn agent con
-   * đang làm thì chưa báo cáo được. Báo cáo sai hình dạng bị từ chối trọn vẹn: không có gì được ghi.
+   * A report becomes the result only when the agent's turn ends; calling again replaces the earlier report. The ticket must be the
+   * current delegation's: a report for a replaced task is refused. tropero checks the report's shape, not its truth: every criterion
+   * covered, "met" needs evidence, and an agent with child agents still working cannot report yet. A malformed report is refused
+   * whole: nothing is recorded.
    */
   reportResult(callerId: SessionId, input: { ticket: string; status: AgentOutcome; report: string } & Claims): { title: string } {
     const operation = "orchestrator.reportResult";
@@ -1540,7 +1504,8 @@ export class Orchestrator implements ToolSurface {
     }
     const title = request.title ?? "";
     if (request.ticket !== input.ticket) {
-      // Lời đổi việc chưa tới agent thì không đọc ticket mới ra: lượt cũ sẽ dùng nó để nộp báo cáo của việc cũ.
+      // While the retask has not reached the agent, do not hand out the new ticket: the old turn would use it to file the old task's
+      // report.
       const arriving = this.replacementInFlight(request);
       throw new TroperoError({
         category: "invalid_request",
@@ -1565,7 +1530,7 @@ export class Orchestrator implements ToolSurface {
       );
     }
     this.ledger.transaction(() => {
-      // Báo cáo sau khi đã hỏi: câu hỏi được rút lại, agent tự coi là xong.
+      // A report after a question: the question is withdrawn, the agent considers itself done.
       this.ledger.cancelQuestions(caller.id);
       this.ledger.setReport(request.id, { status: input.status, body: input.report, criteria: input.criteria, gaps: input.gaps });
     });
@@ -1574,13 +1539,13 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Agent có worktree riêng chỉ báo cáo được việc đã nằm trên nhánh của nó (D90): chủ của nó không nhận thứ gì khác. Thay đổi
-   * chưa commit và file chưa theo dõi còn trong worktree thì báo cáo bị từ chối, lúc agent còn trong lượt và sửa được ngay.
+   * An agent with its own worktree can only report work that is on its branch (D90): its owner receives nothing else. Uncommitted
+   * changes and untracked files left in the worktree refuse the report while the agent is still in its turn and can fix it.
    */
   private async requireOnBranch(caller: SessionRow): Promise<void> {
     const place = this.work.isolation.placeOf(caller.id);
     if (!place) return;
-    // Không đọc được worktree thì không chặn: số đo trên kết quả sẽ nói vì sao.
+    // An unreadable worktree does not block: the result's figures will say why.
     const left = await this.work.isolation.loose(caller.id).catch(() => []);
     if (left.length === 0) return;
     this.ledger.countTree(caller.treeId, "rejections");
@@ -1595,8 +1560,8 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Agent của `id` còn đang làm, hoặc tin của chúng còn trên đường tới `id`: khi đó `id` chưa biết hết kết quả của việc nó đã giao,
-   * nên chưa báo cáo được. `null`: không còn gì đang chờ.
+   * While these agents work or their messages are on the way, `id` does not know all the results of the work it gave, so it cannot
+   * report yet. `null`: nothing pending.
    */
   private pendingFromAgents(id: SessionId): { message: string; nextAction: string } | null {
     const open = [
@@ -1618,7 +1583,6 @@ export class Orchestrator implements ToolSurface {
     return null;
   }
 
-  /** Còn kết quả, câu hỏi hay cảnh báo của các agent con chưa tới được `id`. */
   private updatesInFlight(id: SessionId): boolean {
     return (
       this.ledger.undeliveredResults(id).length > 0 ||
@@ -1627,7 +1591,6 @@ export class Orchestrator implements ToolSurface {
     );
   }
 
-  /** Các chỗ một báo cáo không khớp với lời giao. Rỗng: báo cáo đủ hình dạng. */
   private reportProblems(callerId: SessionId, acceptance: string[], input: { status: AgentOutcome; criteria: CriterionClaim[] }): string[] {
     const problems: string[] = [];
     const ids = acceptance.map((_, index) => criterionId(index));
@@ -1638,7 +1601,7 @@ export class Orchestrator implements ToolSurface {
       seen.add(claim.id);
       if (claim.status !== "met") continue;
       if (claim.evidence === "") problems.push(`${claim.id} is marked "met" without evidence. Say what you observed, or mark it "not_checked".`);
-      // Việc của agent con chỉ chứng minh được một tiêu chí khi chính agent con đó báo là đã xong.
+      // A child agent's work only proves a criterion when that child itself reported it done.
       for (const ref of new Set(claim.evidence.match(RESULT_REFS) ?? [])) {
         let cited: ResultRow;
         try {
@@ -1656,7 +1619,7 @@ export class Orchestrator implements ToolSurface {
     return problems;
   }
 
-  /** Chọn các kết quả đi kèm báo cáo của agent. Mỗi lần gọi thay lựa chọn trước. */
+  /** Each call replaces the previous choice. */
   attachHandoff(callerId: SessionId, refs: string[]): { refs: string[] } {
     const operation = "orchestrator.attachHandoff";
     const caller = this.requireCaller(callerId, operation);
@@ -1687,13 +1650,11 @@ export class Orchestrator implements ToolSurface {
     return { refs: results.map((entry) => entry.ref) };
   }
 
-  /** Đọc một trang của thứ đứng sau một tham chiếu; xem `Evidence.read`. */
   readEvidence(callerId: SessionId, input: { ref: string; offset: number; limit: number }): string {
     this.requireCaller(callerId, "orchestrator.readEvidence");
     return this.evidence.read(callerId, input);
   }
 
-  /** Ghi một ghi chú một chiều của agent gửi chủ. */
   notifyOwner(callerId: SessionId, message: string): { owner: string } {
     const { owner, request } = this.requireWorkingAgent(callerId, "orchestrator.notifyOwner");
     this.requireShort(message, "note", "orchestrator.notifyOwner");
@@ -1711,9 +1672,7 @@ export class Orchestrator implements ToolSurface {
     return { owner: owner.handle ?? "your owner" };
   }
 
-  // --- Chủ điều khiển agent ---
 
-  /** Trả lời câu hỏi đang mở của một agent; agent tiếp tục đúng nhiệm vụ cũ. */
   async reply(callerId: SessionId, input: { agent: string; answer: string; writes?: string[] | null; by?: Actor }): Promise<{ handle: string; writes: string[] | null }> {
     const operation = "orchestrator.reply";
     const caller = this.requireCaller(callerId, operation);
@@ -1728,18 +1687,18 @@ export class Orchestrator implements ToolSurface {
         nextAction: working ? "To send it guidance while it works, use steer_agent." : "It has already finished; its result is about to be delivered.",
       });
     }
-    // Nới làn (D43): kiểm như lúc giao, và ghi cùng giao dịch với câu trả lời. Không có `await` nào ở giữa hai việc đó.
+    // Widening the lane (D43): checked as at delegation, and written in the same transaction as the answer. No `await` between the
+    // two.
     const lane = input.writes && input.writes.length > 0 ? this.claimLane(caller, this.ledger.openRequestOf(caller.id), target.definition, input.writes, target.id, operation, target.cwd) : null;
     await this.deliverAnswer(question, target, { ownerHandle: caller.handle ?? "your owner", answer: input.answer, by: input.by ?? "owner", lane }, operation);
     return { handle: input.agent, writes: lane };
   }
 
   /**
-   * Người dùng trả lời thẳng một câu hỏi đang mở, thay cho chủ của agent. Dùng được với mọi câu hỏi, ở mọi lúc:
-   * đây là lối ra khi chủ bỏ quên, bận, hoặc không còn ai trò chuyện với nó. Chủ được báo lại để không trả lời lần nữa.
-   * Tên là một ghế giám sát đang hỏi người bằng `ask_user` thì lời này trả lời nó; `closed` là số câu được đóng.
-   * `item`: khoá của mục hàng chờ mà người đang đọc lúc trả lời (ví dụ `notice:12`). Mục đó đã đóng thì lời này bị từ chối, thay vì
-   * rơi vào một câu hỏi khác của cùng phiên mà người chưa đọc.
+   * Works for any question at any time: the way out when the owner forgot, is busy, or nobody talks to it any more. The owner is
+   * told so it does not answer again. If the name is a supervising seat asking the user with `ask_user`, this answers it; `closed`
+   * is how many questions closed. `item`: the key of the queue item the user was reading when answering (e.g. `notice:12`). If that
+   * item is closed the answer is refused, instead of landing on another question of the same session the user has not read.
    */
   async answerAsUser(input: { agent: string; answer: string; item?: string }): Promise<{ handle: string; owner: string | null; closed?: number }> {
     const operation = "orchestrator.answerAsUser";
@@ -1755,7 +1714,7 @@ export class Orchestrator implements ToolSurface {
         });
       }
     }
-    // Một ghế giám sát đang hỏi người (D104): lời này là câu trả lời cho nó, và đóng mọi câu nó đang để mở.
+    // A supervising seat is asking the user (D104): these words answer it and close every question it has open.
     const closed = target && target.closedAt === null && this.asks.openOf(target.id).length > 0 ? await this.asks.answer(target, input.answer.trim()) : 0;
     if (target && closed > 0) return { handle: input.agent, owner: null, closed };
     const question = target && target.closedAt === null ? this.ledger.openQuestion(target.id) : null;
@@ -1775,14 +1734,14 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Người gọi một tool của chủ thay cho một phiên, từ dòng lệnh (D33): giao việc, trả lời, chỉ dẫn, đổi việc, tiếp tục, dừng, xem.
-   * Lời gọi qua đúng các bước kiểm của tool đó. Việc làm thay đổi cây thì phiên được báo trong tin `[tropero]` kế tiếp, mang nhãn
-   * là hành động của người, và lời người gõ đi vào bản ghi lời của cây.
+   * The user calls an owner tool on a session's behalf from the command line (D33): delegate, reply, steer, retask, resume, stop,
+   * inspect. The call goes through that tool's own checks. When the call changes the tree, the session is told in its next
+   * `[tropero]` message, labelled as the user's action, and the typed words go into the tree's record of the user's words.
    */
   async callAsUser(input: { session: string; tool: string; args: unknown }): Promise<ToolResult> {
     const operation = "orchestrator.callAsUser";
     const session = this.requireNamed(input.session, operation);
-    // Tool của agent (báo cáo, hỏi chủ, ghi chú), thư và lần nộp của một Lead là lời của chính phiên đó: không ai nói thay nó được.
+    // Agent tools (report, ask the owner, note), mail and a Lead's submission are that session's own words: nobody can speak for it.
     const offered = this.toolsOf(this.identityOf(session), this.views.openAgents(session.id).length > 0)
       .map((tool) => tool.name)
       .filter((name) => rowOf(name)?.asUser === true);
@@ -1794,9 +1753,10 @@ export class Orchestrator implements ToolSurface {
         nextAction: offered.length > 0 ? `Use one of: ${offered.join(", ")}.` : 'Name the session that owns the agents; "tropero status" shows it.',
       });
     }
-    // Chính người bị từ chối, không phải ghế: ghế không được ghi là đang chờ cửa mở, và không nhận tin "nhận việc lại được".
+    // The user is refused, not the seat: the seat is not recorded as waiting for the door, and gets no "work is accepted again"
+    // message.
     if (TAKES_WORK.has(input.tool)) this.day.requireOpen(null, `tool.${input.tool}`);
-    // Không gì chạy trong một ghế bị dừng (D102), kể cả việc người gõ thay nó: người cho nó chạy lại trước.
+    // Nothing runs in a stopped seat (D102), not even what the user types for it: the user lets it run first.
     const halted = this.halts.haltOf(session);
     if (halted) {
       const name = halted.handle ?? halted.id;
@@ -1810,7 +1770,7 @@ export class Orchestrator implements ToolSurface {
       return { isError: true, text: describeError(error) };
     }
     if (!result.isError && WORK_TOOLS.has(input.tool)) {
-      // Ghế giám sát không có agent nào để gắn một ghi chú vào: nó được báo bằng một tin riêng, ở lượt kế tiếp.
+      // A supervising seat has no agent to attach a note to: it is told in a message of its own, next turn.
       const given = Object.entries((typeof input.args === "object" && input.args !== null ? input.args : {}) as Record<string, unknown>).map(([name, value]) => `${name}: ${typeof value === "string" ? value : JSON.stringify(value)}`);
       this.ledger.enqueueMessage({ recipientId: session.id, kind: OPERATOR_KIND, body: operatorMessage({ tool: input.tool, given, answer: result.text }), behavior: "queue" });
       this.touch(session.id);
@@ -1823,7 +1783,7 @@ export class Orchestrator implements ToolSurface {
     const request = agent ? this.ledger.latestRequestFor(agent.id) : null;
     if (agent && request && input.tool !== "reply_agent") {
       const given = Object.entries(args).map(([name, value]) => `${name}: ${typeof value === "string" ? value : JSON.stringify(value)}`);
-      // Người dừng có chủ ý: câu trả lời của tool mời tiếp tục agent, nên tin báo nói rõ là không.
+      // The user stopped it on purpose: the tool's reply invites continuing the agent, so the notice says not to.
       const keep = input.tool === "stop_agent" ? ["", `Continue or replace ${handle} only if the user asks for that.`] : [];
       this.ledger.insertNotice({ kind: "operator", sessionId: agent.id, ownerId: session.id, requestId: request.id, body: [`Called ${input.tool} in your place.`, ...given, "", "What tropero answered:", result.text, ...keep].join("\n") });
       this.touch(session.id);
@@ -1835,8 +1795,8 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Người dừng một agent cùng mọi agent nó đã giao, từ dòng lệnh; tên một phiên gốc thì dừng mọi agent của phiên đó (D33).
-   * Chủ của từng agent bị dừng được báo: dừng những ai, và tham chiếu tới phần đã làm.
+   * Stops an agent and every agent it delegated to; a root session's name stops all of that session's agents (D33). Each stopped
+   * agent's owner is told who was stopped, with references to the work done.
    */
   async stopAsUser(input: { session: string; reason?: string }): Promise<Array<{ agent: string; owner: string | null; report: StopReport }>> {
     const operation = "orchestrator.stopAsUser";
@@ -1853,7 +1813,7 @@ export class Orchestrator implements ToolSurface {
       const request = this.ledger.latestRequestFor(target.id);
       if (owner && owner.id !== target.id && owner.closedAt === null && request) {
         const others = report.stopped.filter((handle) => handle !== agent);
-        // Người dừng có chủ ý: tin này không gợi ý chủ tiếp tục agent đó, chỉ nói phần đã làm nằm ở đâu.
+        // The user stopped it on purpose: this message does not suggest continuing that agent, it only says where the work done is.
         const body = report.stopped.includes(agent)
           ? [
               `The user stopped ${agent} from the command line${input.reason ? `, giving this reason: ${input.reason}` : "."}`,
@@ -1872,21 +1832,20 @@ export class Orchestrator implements ToolSurface {
     return done;
   }
 
-  /** Các agent đang có nhiệm vụ mở mà một phiên trực tiếp làm chủ. */
   private agentsOf(owner: SessionRow): SessionRow[] {
     return this.ledger.childrenOf(owner.id).flatMap((id) => this.ledger.getSession(id) ?? []).filter((child) => this.ledger.openRequestOf(child.id));
   }
 
-  /** Dừng mọi agent đang làm của một ghế, cùng cây con của chúng; trả về từng agent kèm kết cục. */
   private async stopAgentsOf(seat: SessionRow, detail: string, operation: string): Promise<Array<{ agent: string; report: StopReport }>> {
-    // Agent đang được mở dở dưới ghế này phải vào sổ cái trước đã: nếu không nó mọc ra sau lệnh dừng và không ai dừng nó.
+    // Agents still being opened under this seat must reach the ledger first: otherwise they appear after the stop and nobody stops
+    // them.
     while ([...this.starting.values()].some((entry) => entry.ownerId !== null && entry.rootId === seat.id)) await sleep(20);
     return (await this.stopEach(this.agentsOf(seat), detail, operation, true)).map(({ target, report }) => ({ agent: target.handle ?? target.id, report }));
   }
 
   /**
-   * Dừng lần lượt từng agent cùng cây con của nó. `tolerant`: đang dừng cả một nhóm, nên agent tự xong trong lúc các agent trước nó
-   * được dừng thì bỏ qua, vì không còn gì để dừng.
+   * `tolerant`: stopping a whole group, so an agent that finished on its own while earlier ones were stopped is skipped: nothing
+   * left to stop.
    */
   private async stopEach(targets: SessionRow[], detail: string, operation: string, tolerant: boolean): Promise<Array<{ target: SessionRow; report: StopReport }>> {
     const done: Array<{ target: SessionRow; report: StopReport }> = [];
@@ -1901,12 +1860,11 @@ export class Orchestrator implements ToolSurface {
     return done;
   }
 
-  /** Quyết định của người về một mục chờ duyệt (D73): `tropero approve` và `tropero deny`. Không tool nào của agent tới được đây. */
+  /** No agent tool reaches here. */
   decide(input: DecideInput): Promise<Decision> {
     return this.approvals.decide(input);
   }
 
-  /** Một phiên còn mở, theo tên người gõ ở dòng lệnh. */
   private requireNamed(handle: string, operation: string): SessionRow {
     const session = this.ledger.findSessionByHandle(handle);
     if (!session || session.closedAt !== null) {
@@ -1935,7 +1893,7 @@ export class Orchestrator implements ToolSurface {
       byUser: input.by === "human",
       lane: input.lane ?? null,
     });
-    // Đánh dấu đã trả lời và xếp tin trong một giao dịch: trả lời hai lần thì lần sau không tìm thấy câu hỏi mở.
+    // Mark answered and queue the message in one transaction: answering twice, the second finds no open question.
     const message = this.ledger.transaction(() => {
       if (!this.ledger.answerQuestion(question.id, input.answer, input.by)) {
         throw new TroperoError({
@@ -1954,7 +1912,7 @@ export class Orchestrator implements ToolSurface {
           sessionId: target.id,
           ownerId: owner.id,
           requestId: question.requestId,
-          // Câu trả lời đứng trước và câu hỏi được trích từng dòng: câu hỏi không giả được thành lời của người.
+          // The answer comes first and the question is quoted line by line: the question cannot pass for the user's words.
           body: `The user's answer:\n${input.answer.trim()}\n\nThe question it answers, as ${target.handle ?? "the agent"} wrote it:\n${question.body.trim().split("\n").map((line) => `> ${line}`).join("\n")}`,
         });
       }
@@ -1965,7 +1923,6 @@ export class Orchestrator implements ToolSurface {
     this.touch(question.ownerId);
   }
 
-  /** Gửi chỉ dẫn thêm cho agent đang làm việc mà không huỷ lượt của nó. */
   async steer(callerId: SessionId, input: { agent: string; message: string; by?: Actor }): Promise<{ handle: string }> {
     const operation = "orchestrator.steer";
     const caller = this.requireCaller(callerId, operation);
@@ -1981,7 +1938,7 @@ export class Orchestrator implements ToolSurface {
           nextAction: "Answer it with reply_agent; put the guidance in the answer.",
         });
       }
-      // Báo cáo gửi trước chỉ dẫn này không còn tính: agent phải báo cáo lại sau khi áp chỉ dẫn.
+      // A report sent before this guidance no longer counts: the agent must report again after applying it.
       this.ledger.clearReport(request.id);
       return this.ledger.enqueueMessage({ recipientId: target.id, kind: "steer", body, behavior: "steer", refId: request.id });
     });
@@ -1991,8 +1948,8 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Thay nhiệm vụ đang chạy của một agent. Yêu cầu vẫn là một, nên chỉ có một kết quả. Tiêu chí, ràng buộc và làn của
-   * nhiệm vụ cũ bị thay trọn; các agent mà nó đã giao cho nhiệm vụ cũ bị dừng.
+   * Still one request, so still one result. The old task's criteria, constraints and lane are replaced entirely; agents it delegated
+   * for the old task are stopped.
    */
   async interrupt(
     callerId: SessionId,
@@ -2001,7 +1958,7 @@ export class Orchestrator implements ToolSurface {
     const operation = "orchestrator.interrupt";
     const caller = this.requireCaller(callerId, operation);
     const target = this.resolveAgent(caller, input.agent, operation);
-    // Một ứng viên đổi việc thì nhóm của nó không còn so được gì (D91).
+    // A candidate that changes task leaves its group nothing to compare (D91).
     const contest = this.work.contests.openContestOf(target.id);
     if (contest) {
       throw new TroperoError({
@@ -2011,12 +1968,12 @@ export class Orchestrator implements ToolSurface {
         nextAction: "Use steer_agent to add guidance, or stop_agent to take it out of the comparison.",
       });
     }
-    // Một nhiệm vụ mới là việc mới, kể cả khi agent nhận nó đang chạy: nó mang một trần nhiệm vụ mới (D107).
+    // A new task is new work, even for an agent already running: it gets a new task cap (D107).
     this.day.requireOpen(caller, operation);
     const attached = this.evidence.attach(caller, input.files ?? [], operation, this.requireOpenTask(target, operation).reportMode === "tool");
     const own = this.ledger.openRequestOf(caller.id);
     const intent = await this.intents.capture(caller, own);
-    // Mọi thứ có thể từ chối lời gọi được kiểm trước khi đụng tới agent con của nó: một lời gọi sai không được làm mất việc đang chạy.
+    // Everything that can refuse the call is checked before touching the agent's children: a bad call must not lose running work.
     this.claimLane(caller, own, target.definition, input.writes ?? null, target.id, operation, target.cwd);
     const { stopped, left } = await this.exclusive(() => this.stopOrphans(target, "was given a different task"));
     if (left.length > 0) {
@@ -2027,12 +1984,12 @@ export class Orchestrator implements ToolSurface {
         nextAction: "Try interrupt_agent again in a moment.",
       });
     }
-    // Từ đây không còn `await`: việc giữ làn và việc ghi nhiệm vụ mới không bị lần giao nào khác chen vào giữa.
+    // No `await` from here on: holding the lane and recording the new task cannot be split by another delegation.
     const writes = this.claimLane(caller, own, target.definition, input.writes ?? null, target.id, operation, target.cwd);
     const { message, title } = this.ledger.transaction(() => {
       const request = this.requireOpenTask(target, operation);
       const title = input.title ?? request.title ?? "New task";
-      // Ticket mới cho nhiệm vụ mới: báo cáo của nhiệm vụ cũ tới muộn sẽ mang ticket cũ và bị từ chối.
+      // A new ticket for the new task: a late report for the old task carries the old ticket and is refused.
       const ticket = request.reportMode === "tool" ? newTicket() : null;
       const terms: Brief = { acceptance: input.acceptance, constraints: this.limitsFor(caller, own, [...(request.brief?.constraints.includes(READ_ONLY_LIMIT) ? [READ_ONLY_LIMIT] : []), ...(input.constraints ?? [])]), writes };
       const body = interruptBrief({
@@ -2042,13 +1999,13 @@ export class Orchestrator implements ToolSurface {
         ticket,
         attachments: attached.text,
         ...terms,
-        // Lời của người chỉ in lại khi nó đã đổi; không đổi thì agent vẫn giữ bản cũ.
+        // The user's words are printed again only when they changed; otherwise the agent keeps the old copy.
         intent: intent && intent.id !== request.intentId ? this.intents.view(intent) : null,
         delegates: ticket ? this.delegatesOf(this.identityOf(target)) : [],
         stopped,
         byUser: input.by === "human",
       });
-      // Câu hỏi và cảnh báo của nhiệm vụ cũ không còn nghĩa: huỷ, để câu trả lời tới muộn bị từ chối rõ ràng.
+      // The old task's questions and alerts mean nothing now: cancel them, so a late answer is refused clearly.
       this.ledger.cancelQuestions(target.id);
       this.ledger.closeAlerts(target.id);
       this.ledger.retaskRequest(request.id, { title, body: input.task, ticket, brief: terms, intentId: intent?.id ?? request.intentId });
@@ -2062,8 +2019,8 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Dừng hẳn một agent cùng mọi agent nó đã tạo, con trước cha sau. Agent nào không dừng được trên host
-   * thì giữ nguyên trong sổ cái, và các agent phía trên nó cũng được giữ lại: không tạo ra agent mồ côi.
+   * Children before parents. An agent the host cannot stop stays as it is in the ledger, and the agents above it are kept too: no
+   * orphan agents.
    */
   stopAgent(callerId: SessionId, input: { agent: string; reason?: string; by?: Actor }): Promise<StopReport> {
     const operation = "orchestrator.stopAgent";
@@ -2073,14 +2030,14 @@ export class Orchestrator implements ToolSurface {
     return this.stopOpenTask(target, `Stopped by ${who}${input.reason ? `: ${input.reason}` : "."}`, operation);
   }
 
-  /** Dừng một agent đang có nhiệm vụ mở, cùng cây con của nó. `detail` nói ai dừng và vì sao; nó đi vào kết quả `canceled` của agent. */
+  /** `detail` says who stopped it and why; it goes into the agent's `canceled` result. */
   private stopOpenTask(target: SessionRow, detail: string, operation: string): Promise<StopReport> {
     this.requireOpenTask(target, operation);
-    // Chạy nối đuôi với vòng xử lý nền, để việc ghi kết quả không chen vào giữa lúc đang dừng.
+    // Queued behind the background pump, so recording a result cannot slip into the middle of a stop.
     return this.exclusive(async () => {
-      // Trong lúc chờ tới lượt, vòng xử lý nền có thể đã ghi kết quả: khi đó agent đã xong, không còn gì để dừng.
+      // While waiting its turn, the background pump may have recorded the result: the agent is done, nothing left to stop.
       this.requireOpenTask(target, operation);
-      // Ghi ý định trước khi chạm vào host: tiến trình chết giữa chừng thì lần khởi động sau dừng nốt (`recoverStops`).
+      // Write the intent before touching the host: if the process dies halfway, the next start finishes the stop (`recoverStops`).
       const intent = this.ledger.beginOperation(STOP_AGENT, { rootId: target.id, generation: target.generation, detail });
       const report = await this.stopTree(target.id, { status: "canceled", reason: "stopped", detail, inline: true });
       this.ledger.settleOperation(intent.id, "committed", report.failed.length > 0 ? "partial" : "stopped");
@@ -2089,9 +2046,9 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Dừng `rootId` và mọi hậu duệ còn mở, con trước cha sau. Chạy lại nhiều lần là vô hại: phiên đã đóng thì bỏ qua.
-   * `end` là cách nhiệm vụ của `rootId` kết thúc. Hậu duệ luôn kết thúc là "bị dừng theo chủ", không gửi tin cho ai:
-   * chủ của chúng cũng vừa bị dừng. Những gì chúng đã làm được gắn vào kết quả của chủ dưới dạng tham chiếu.
+   * Children before parents. Safe to run many times: closed sessions are skipped. `end` is how `rootId`'s task ends. Descendants
+   * always end as "stopped with their owner", without telling anyone: their owner was just stopped too. What they did is attached to
+   * the owner's result as references.
    */
   private async stopTree(rootId: SessionId, end: SystemEnd): Promise<StopReport> {
     const report: StopReport = { stopped: [], failed: [], kept: [], lastMessage: "", ref: null };
@@ -2108,13 +2065,13 @@ export class Orchestrator implements ToolSurface {
       let lastMessage = "";
       let contextTokens: number | null = this.contextOf(id);
       try {
-        // Provider chỉ báo tổng phiên: đọc lần cuối trước khi phiên biến mất.
+        // The provider only reports session totals: read them one last time before the session disappears.
         const open = this.ledger.openRequestOf(id);
         const live = open ? await this.host.getSession(row.hostSessionId) : null;
         if (open && live) this.meter(row, live, open.id);
         contextTokens = this.contextOf(id, live);
         lastMessage = finalMessage(await this.host.readLastTurn(row.hostSessionId).catch(() => []));
-        // Đặt `idle` trước, để bộ theo dõi không hiểu việc dừng phiên thành mất lượt.
+        // Set `idle` first, so the watcher does not read stopping the session as a lost turn.
         this.ledger.setTurnState(id, "idle");
         await this.host.terminate(row.hostSessionId);
       } catch (error) {
@@ -2129,7 +2086,7 @@ export class Orchestrator implements ToolSurface {
         id === rootId ? end : end.whole ? { ...end, inline: true } : { status: "canceled", reason: "owner_ended", detail: `Stopped together with its owner ${owner?.handle ?? "(unknown)"}.`, inline: true };
       this.ledger.transaction(() => {
         const request = this.ledger.openRequestOf(id);
-        // Agent đã kịp báo cáo trước khi bị dừng thì giữ báo cáo đó, vẫn với trạng thái của lần dừng.
+        // An agent that reported before being stopped keeps that report, still with the stop's status.
         const result = request ? this.endBySystem(request, request.report?.body ?? lastMessage, how, request.report ? { criteria: request.report.criteria, gaps: request.report.gaps } : null, contextTokens) : null;
         if (id === rootId && result) report.ref = this.evidence.refOf(result);
         this.ledger.closeSession(id);
@@ -2143,8 +2100,8 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Ghi một kết quả do hệ thống tạo, và gắn vào nó mọi kết quả của các agent mà agent này đã giao trong nhiệm vụ đó:
-   * agent không tự báo cáo được nên không tự chuyển chúng lên, mà chủ của nó vẫn cần đọc được những gì đã làm.
+   * Attaches every result of the agents this one delegated in that task: the agent cannot report, so cannot pass them up itself, and
+   * its owner still needs to read what was done.
    */
   private endBySystem(request: RequestRow, body: string, end: SystemEnd, claims: Claims | null = null, contextTokens: number | null = null): ResultRow | null {
     return this.ledger.transaction(() => {
@@ -2157,9 +2114,8 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Dừng các agent mà `owner` đã giao và còn mở, vì `owner` không còn dùng tới kết quả của chúng nữa.
-   * `left`: các agent không dừng được trên host; người gọi không được coi việc của `owner` là đã khép khi còn agent như vậy.
-   * Ví dụ `why`: `ended without a report`.
+   * `owner` no longer uses their results. `left`: agents the host could not stop; the caller must not treat `owner`'s work as closed
+   * while any remain. Example `why`: `ended without a report`.
    */
   private async stopOrphans(owner: SessionRow, why: string): Promise<{ stopped: string[]; left: string[] }> {
     const stopped: string[] = [];
@@ -2175,16 +2131,16 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Làm nốt các lệnh dừng mà tiến trình trước chết giữa chừng. Chạy trước mọi bước khác của vòng xử lý,
-   * để một agent đã bị dừng trên host không bị hiểu thành "mất" và sinh ra một tin thất bại giả.
-   * Chủ chưa từng nhận câu trả lời của lời gọi dừng, nên kết quả `canceled` lần này đi bằng tin.
+   * Finishes stops the previous process died in the middle of. Runs before every other pump step, so an agent already stopped on the
+   * host is not read as "lost" and does not produce a false failure. The owner never got the stop call's reply, so this `canceled`
+   * result goes as a message.
    */
   private async recoverStops(): Promise<void> {
     for (const intent of this.ledger.openOperations()) {
       if (intent.kind !== STOP_AGENT) continue;
       await this.guarded(async () => {
         const { rootId, generation, detail } = intent.payload as { rootId: SessionId; generation?: number; detail: string };
-        // Agent đã được tiếp tục sau lệnh dừng này (thế hệ mới): lệnh cũ không còn nói về nó nữa.
+        // The agent was resumed after this stop (a new generation): the old stop no longer concerns it.
         if (generation !== undefined && this.ledger.getSession(rootId)?.generation !== generation) {
           return this.ledger.settleOperation(intent.id, "committed", "superseded");
         }
@@ -2197,9 +2153,8 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Tiếp tục một agent đã xong trong đúng phiên cũ của nó, với một nhiệm vụ mới. Chỉ chủ đã giao việc đó,
-   * và chỉ khi agent kết thúc sạch: tự báo cáo, hoặc bị chính chủ dừng. Mỗi lần tiếp tục là một lần giao mới:
-   * yêu cầu mới, ticket mới, tiêu chí mới, thế hệ của phiên tăng một.
+   * Only the owner that gave the work, and only when the agent ended cleanly: it reported, or its own owner stopped it. Each resume
+   * is a new delegation: new request, new ticket, new criteria, and the session's generation goes up by one.
    */
   async resume(
     callerId: SessionId,
@@ -2213,7 +2168,7 @@ export class Orchestrator implements ToolSurface {
     const handle = target.handle ?? target.id;
     const fresh = 'Delegate a new agent and pass the ref in "files" so it can read what was done.';
     if (previous.ownerId !== caller.id) {
-      // Đọc được một kết quả (ví dụ được đính kèm) chưa phải là sở hữu agent đã viết ra nó.
+      // Being able to read a result (attached, say) is not owning the agent that wrote it.
       throw new TroperoError({
         category: "not_authorized",
         operation,
@@ -2246,7 +2201,7 @@ export class Orchestrator implements ToolSurface {
         nextAction: working ? "Use steer_agent or interrupt_agent to change what it is doing." : "Try again in a moment.",
       });
     }
-    // Các cổng bên dưới xét đúng kết quả mới nhất: một ref cũ không được dùng để vòng qua lần dừng vì trần hay ngưỡng context.
+    // The checks below look at the latest result: an old ref must not get around a stop for the cap or the context threshold.
     const latest = this.ledger.latestRequestFor(target.id);
     const newest = latest && latest.id !== result.requestId ? this.ledger.resultForRequest(latest.id) : null;
     if (newest) {
@@ -2275,12 +2230,12 @@ export class Orchestrator implements ToolSurface {
     }
     const own = this.requireDelegator(caller, operation);
 
-    // Cấu hình MCP của phiên đã cố định từ lúc tạo: cách báo cáo đi theo lần giao trước.
+    // The session's MCP config was fixed at creation: the report mode follows the previous delegation.
     const ticket = previous.reportMode === "tool" ? newTicket() : null;
     const attached = this.evidence.attach(caller, input.files ?? [], operation, ticket !== null);
     const title = input.title ?? previous.title ?? "Follow-up";
     const intent = await this.intents.capture(caller, own);
-    // Từ đây không còn `await`: việc kiểm sức chứa, giữ làn và ghi nhiệm vụ mới không bị lần giao nào khác chen vào giữa.
+    // No `await` from here on: checking capacity, holding the lane and recording the new task cannot be split by another delegation.
     this.requireSettledHost(caller, operation);
     this.requireCapacity(caller, own, operation);
     const terms: Brief = {
@@ -2299,8 +2254,9 @@ export class Orchestrator implements ToolSurface {
       intent: intent && intent.id !== previous.intentId ? this.intents.view(intent) : null,
       delegates: ticket ? this.delegatesOf({ ...this.identityOf(target), depth: this.depthOf(caller.id) + 1 }) : [],
     });
-    // Agent có worktree riêng chỉ làm tiếp được khi thư mục đó còn: tropero gỡ nó khi nhánh đã được ghép hoặc chủ đã đóng (D78).
-    // Xét ở đây, sau mọi lần chờ: từ đây tới lúc phiên mở lại trong sổ cái không còn lần chờ nào, nên việc gỡ không chen vào được.
+    // An agent with its own worktree can only resume while that folder exists: tropero removes it once the branch is merged or the
+    // owner closed (D78). Checked here, after every wait: from here until the session reopens in the ledger there is no wait, so
+    // removal cannot slip in.
     const place = this.work.isolation.everOf(target.id);
     if (place && (place.state !== "ready" || this.work.isRetiring(place.id))) {
       throw new TroperoError({
@@ -2334,14 +2290,13 @@ export class Orchestrator implements ToolSurface {
     return { handle, title, generation: this.ledger.getSession(target.id)?.generation ?? target.generation + 1 };
   }
 
-  /** Trạng thái hiện tại của một agent, kể cả agent đã xong. */
   async inspect(callerId: SessionId, handle: string): Promise<string> {
     const operation = "orchestrator.inspect";
     const caller = this.requireCaller(callerId, operation);
     const target = this.resolveAgent(caller, handle, operation, { closed: true });
     const request = this.ledger.latestRequestFor(target.id);
     const lines = [`${handle} (${target.definition ?? "agent"} on ${target.provider})`, `Task: "${request?.title ?? ""}"`];
-    // Xét theo yêu cầu mới nhất: agent được tiếp tục vẫn còn kết quả của các lần trước.
+    // Judge by the latest request: a resumed agent still has the results of earlier ones.
     const result = request ? this.ledger.resultForRequest(request.id) : null;
     if (target.closedAt !== null || result) {
       lines.push(
@@ -2384,7 +2339,6 @@ export class Orchestrator implements ToolSurface {
     return lines.join("\n");
   }
 
-  /** Các bước gần nhất của một agent, cũ trước, trong khung chống tiêm lệnh của mọi transcript (D60). */
   async readAgentTranscript(callerId: SessionId, handle: string, limit: number): Promise<string> {
     const operation = "orchestrator.readTranscript";
     const caller = this.requireCaller(callerId, operation);
@@ -2406,14 +2360,11 @@ export class Orchestrator implements ToolSurface {
     return frameTranscript({ handle, seat: false, entries, limit, entryMaxChars: this.limits.entryMaxChars, maxChars: this.limits.transcriptMaxChars });
   }
 
-  // --- Phiên người tự mở trên host (D121, D122) ---
 
-  /** Một phiên vừa được mở trên host mà không qua tropero: có gắn tool cho nó không, và gắn bằng gì. */
   attachSession(input: AttachInput): AttachReply {
     return this.attachments.attach(input);
   }
 
-  // --- Bề mặt tool ---
 
   toolsFor(caller: SessionId): ToolDefinition[] {
     const who = this.identify(caller);
@@ -2424,11 +2375,11 @@ export class Orchestrator implements ToolSurface {
     let session: SessionRow | null = null;
     try {
       session = await this.awaitSession(caller);
-      // Cây của một ghế bị người dừng (D102): không tool nào chạy, kể cả tool chỉ đọc, tới khi người cho nó chạy lại.
+      // A seat the user stopped (D102): no tool runs, not even a read-only one, until the user lets it run again.
       const halted = this.halts.refusal(session, `tool.${name}`);
       if (halted) throw halted;
-      // Danh sách tool của một phiên đóng băng từ lúc nó nối vào (D59): ghế gọi `message_supervisor` khi cấp trên vừa nghỉ
-      // phải nghe đúng lý do, không phải "tool này không có". Chỉ cho vai có ô đó trong bảng: Chief không bao giờ có cấp trên.
+      // A session's tool list is frozen when it connects (D59): a seat calling `message_supervisor` just after its supervisor retired
+      // must hear the real reason, not "no such tool". Only for roles with that cell in the table: the Chief never has a supervisor.
       const late = name === MESSAGE_SUPERVISOR.name && rowOf(name)?.roles[session.role] !== undefined;
       if (!late && !this.toolsOf(this.identityOf(session), this.views.openAgents(session.id).length > 0).some((tool) => tool.name === name)) {
         throw new TroperoError({
@@ -2444,7 +2395,7 @@ export class Orchestrator implements ToolSurface {
     } catch (error) {
       if (!isTroperoError(error)) this.options.onError?.(error);
       const failure = { isError: true, text: describeError(error) };
-      // Một lời gọi bị từ chối y hệt nhiều lần liên tiếp là kiểu lặp hay gặp nhất.
+      // The same refused call over and over is the most common kind of loop.
       return session ? this.noteRepeat(session, name, args, failure) : failure;
     }
   }
@@ -2567,7 +2518,8 @@ export class Orchestrator implements ToolSurface {
         case "delegate_work": {
           const goal = text("goal");
           const { acceptance, constraints = [], writes = null } = terms();
-          // Người tự giao từ dòng lệnh: mục tiêu họ gõ là lời của người, và đi cùng phân công như mọi lời khác (D70).
+          // The user delegated from the command line: the goal they typed is the user's words and goes with the assignment like any other
+          // (D70).
           const done = await this.work.delegate(session, { title: cleanTitle(text("title")), goal, acceptance, constraints, writes }, by === "human" ? { text: goal, via: "a piece of work for a new Lead" } : null);
           return { text: describeDelegatedWork(done) };
         }
@@ -2594,17 +2546,18 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Cùng một lời gọi, cùng một kết quả, nhiều lần liên tiếp: agent đang hỏi dồn một thứ sẽ không đổi. Nhắc nó ngay trong
-   * kết quả của lời gọi, và nếu nó vẫn tiếp tục thì báo chủ. Kết quả có đổi (ví dụ agent con vừa xong) thì không tính là lặp.
+   * The same call with the same result many times in a row: the agent keeps asking for something that will not change. Remind it in
+   * the call's own result, and if it keeps going, tell its owner. A changed result (a child agent just finished, say) is not a
+   * repeat.
    */
   private noteRepeat(session: SessionRow, name: string, args: unknown, result: ToolResult): ToolResult {
-    // Tuổi (`45s`, `3m`) đổi theo từng lời gọi dù không có gì mới: bỏ khỏi phép so.
+    // Ages (`45s`, `3m`) change on every call with nothing new: leave them out of the comparison.
     const signature = `${name}\n${JSON.stringify(args ?? null)}\n${result.text.replaceAll(/\b\d+[smh]\b/g, "~")}`;
     const seen = this.repeats.get(session.id);
     const count = seen?.signature === signature ? seen.count + 1 : 1;
     this.repeats.set(session.id, { signature, count });
     if (count < this.limits.repeatNoteAt) {
-      // Chuỗi lặp đã đứt. Không biết gì về chuỗi trước (`seen` mất khi tiến trình khởi động lại) thì cũng đóng: phía an toàn.
+      // The run of repeats broke. Knowing nothing about the earlier run (`seen` is lost on restart) also closes it: the safe side.
       if (count === 1 && (!seen || seen.count >= this.limits.repeatAlertAt)) this.ledger.closeAlerts(session.id, "repeating");
       return result;
     }
@@ -2616,18 +2569,17 @@ export class Orchestrator implements ToolSurface {
     return { ...result, text: `${result.text}\n\n${note}` };
   }
 
-  // --- Xử lý nền ---
 
   /**
-   * Một vòng xử lý: ghi kết quả của các lượt đã kết thúc, xác nhận và gửi lại tin, giao tin đang chờ cho chủ, dọn phiên đã xong.
-   * `full: false` chỉ xét các phiên vừa có sự kiện. Các lần gọi không bao giờ chạy chồng nhau.
+   * One pump: record results of ended turns, confirm and resend messages, deliver waiting messages to owners, clean up finished
+   * sessions. `full: false` only looks at sessions that just had events. Calls never overlap.
    */
   pump(options: { full?: boolean } = {}): Promise<void> {
     if (options.full ?? true) this.fullPending = true;
     return this.exclusive(() => this.runPump());
   }
 
-  /** Xếp một việc vào sau mọi việc đang chạy; lỗi của nó chỉ tới người gọi. */
+  /** Its error reaches only the caller. */
   private exclusive<T>(run: () => Promise<T>): Promise<T> {
     const next = this.chain.then(run);
     this.chain = next.then(
@@ -2639,8 +2591,9 @@ export class Orchestrator implements ToolSurface {
 
   private async runPump(): Promise<void> {
     if (!this.host.isConnected()) {
-      // Mất kết nối thì không biết thêm gì về agent; lúc nối lại sẽ có một vòng đầy đủ.
-      // Riêng thang câu hỏi vẫn phải leo: người dùng cần được báo dù host đang chết. Hạn của mục chờ duyệt cũng không chờ host.
+      // Without a connection nothing more is known about the agents; reconnecting brings a full round.
+      // Only the question ladder must still climb: the user needs telling even when the host is down. Approval deadlines do not wait for
+      // the host either.
       if (this.fullPending) await this.guarded(async () => this.followUpQuestions(false));
       if (this.fullPending) await this.guarded(async () => this.requests.sweep());
       return;
@@ -2652,10 +2605,10 @@ export class Orchestrator implements ToolSurface {
     this.dirty.clear();
 
     if (full) await this.recoverStops();
-    // Lần dừng ghế mà tiến trình trước bỏ dở (D102). Chạy ở nền: việc dừng agent của nó tự xếp hàng sau vòng này.
+    // Seat stops the previous process left half done (D102). In the background: stopping their agents queues behind this pump itself.
     if (full) this.halts.recover();
     if (full) await this.guarded(() => this.budgets.hold());
-    // Ngày có thể vừa đổi: cửa nhận việc mở lại và các ghế từng bị từ chối được báo (D107).
+    // The day may have changed: the door reopens and refused seats are told (D107).
     if (full) await this.guarded(async () => this.day.sync());
     if (full) await this.guarded(() => this.nameWorkspaces());
     for (const request of this.ledger.openRequests()) {
@@ -2671,18 +2624,19 @@ export class Orchestrator implements ToolSurface {
       this.lastHealthAt = this.clock.now();
       await this.guarded(() => this.checkHealth());
     }
-    // Vòng theo sự kiện chỉ xét hộp thư của các phiên vừa có sự kiện; vòng quét định kỳ mới xét tất cả.
-    // Nếu không, mỗi sự kiện của một agent đang bận lại kéo theo một lượt đọc transcript của mọi người nhận.
+    // An event round only checks the outboxes of sessions with events; the periodic sweep checks all. Otherwise every event of a busy
+    // agent would trigger a transcript read for every recipient.
     if (full) await this.guarded(async () => this.afterFlush(await this.outbox.flush()));
     else for (const id of targets) await this.guarded(async () => this.afterFlush(await this.outbox.flush(id)));
     if (full) await this.guarded(async () => this.followUpQuestions(true));
     if (full) await this.guarded(() => this.work.advance());
-    // Báo cáo về việc đã giao thuộc về dự án (D76): nó tới Manager đang mở của dự án đó, và nằm chờ khi dự án không có Manager.
+    // Reports on assigned work belong to the project (D76): they go to the project's open Manager, and wait while the project has
+    // none.
     const reported = new Set(this.ledger.work.projectsWithUndeliveredReports());
     const managers = reported.size > 0 ? this.ledger.openSeats().filter((seat) => seat.role === "manager" && seat.project !== null && reported.has(seat.project)) : [];
     const owners = new Set([...this.ledger.ownersWithUndeliveredNotices(), ...this.ledger.ownersWithUndeliveredResults(), ...this.ledger.ownersWithUndeliveredMail(), ...managers.map((seat) => seat.id)]);
     for (const ownerId of owners) await this.guarded(() => this.dispatch(ownerId));
-    // Dọn sau cùng: tin gửi cho chủ đã đóng thất bại ngay trong bước giao ở trên.
+    // Clean up last: messages to closed owners already failed in the delivery step above.
     await this.guarded(() => this.cleanup());
     if (full) await this.guarded(() => this.housekeep());
 
@@ -2693,8 +2647,8 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * `settle` không kết luận gì khi còn tin đang trên đường tới agent. Tin đó vừa có biên nhận hoặc vừa hỏng thì xét lại agent ngay:
-   * một agent đã chết không còn sự kiện nào khác để gọi `settle`, và kết quả của nó sẽ nằm chờ tới vòng quét định kỳ.
+   * `settle` concludes nothing while a message is on its way to the agent. When that message was just confirmed or just failed,
+   * settle the agent now: a dead agent has no other event to call `settle`, and its result would wait for the periodic sweep.
    */
   private afterFlush(report: FlushReport): void {
     for (const id of [...report.confirmed, ...report.failed.map((failure) => failure.id)]) {
@@ -2702,8 +2656,8 @@ export class Orchestrator implements ToolSurface {
       if (recipient && this.ledger.openRequestOf(recipient)) this.touch(recipient);
     }
     for (const failure of report.failed) this.afterFailure(failure.id);
-    // Ghế không đọc tin sau đủ số lần gửi (D62, D67): tin nằm yên với nguyên id, người được khuyên đổi phiên, và mọi thứ
-    // gửi ghế đó chờ tới khi nó chạy xong một lượt hoặc được đổi phiên.
+    // A seat that does not read messages after enough sends (D62, D67): the message stays with the same id, the user is advised to
+    // renew, and everything for that seat waits until it finishes a turn or is renewed.
     for (const id of report.stalled) {
       const recipient = this.ledger.getMessage(id)?.recipientId;
       if (recipient) this.roots.advise(recipient, "undeliverable");
@@ -2711,15 +2665,16 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Vì sao tin của một người nhận phải nằm yên lúc này, hoặc `null` (D55, D62). Hộp thư đi hỏi trước mỗi lần gửi và mỗi lần xét biên nhận;
-   * `dispatch` hỏi trước khi gom một lô mới (`message` là `null`).
+   * Why a recipient's messages must stay put now, or `null` (D55, D62). The outbox asks before every send and every receipt check;
+   * `dispatch` asks before building a new batch (`message` is `null`).
    */
   private heldWhy(recipient: SessionRow, message: { kind: string } | null = null): string | null {
-    // Ghế bị người dừng, hoặc agent của một ghế như vậy (D102): mọi thứ gửi nó nằm yên tới khi người cho chạy lại.
+    // A seat the user stopped, or an agent of such a seat (D102): everything for it waits until the user lets it run again.
     if (this.halts.haltOf(recipient)) return "the user halted the recipient";
-    // Ghế vừa chạy lại đọc trước hết rằng nó đã bị dừng: tin đó đi trước mọi thứ đang chờ nó, kể cả thứ có từ trước lúc dừng.
+    // A seat that runs again first reads that it was stopped: that message goes before everything waiting for it, even what was there
+    // before the stop.
     if (message?.kind !== HALT_NOTICE_KIND && this.ledger.unconfirmedMessages(recipient.id).some((waiting) => waiting.kind === HALT_NOTICE_KIND)) return "the recipient reads first that it was halted";
-    // Tin gửi lúc này tới phiên host sắp bị dừng.
+    // A message sent now would reach the host session about to be stopped.
     if (this.renewing.has(recipient.id)) return "recipient is moving to a new host session";
     if (this.roots.awaitsMending(recipient)) return "the turn of the recipient was cut short and has not been looked at yet";
     if (recipient.renewReason === "undeliverable") return "recipient is not taking tropero's updates";
@@ -2727,10 +2682,10 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Một tin xếp hàng hỏng khi ghế nhận nó còn mở: host đã từ chối hẳn tin đó (tin chỉ chạm trần thì nằm yên, xem `afterFlush`).
-   * Thứ tin mang đã trở lại "chưa giao"; người được khuyên đổi phiên, và mọi thứ gửi ghế nằm yên tới khi nó chạy xong một lượt
-   * hoặc được đổi phiên, để cùng một lô không bị dựng lại rồi bị từ chối lại ở mỗi vòng.
-   * Agent thì khác: `settle` kết thúc nhiệm vụ của nó với lý do `undeliverable`.
+   * A queued message failed while its seat is open: the host refused it for good (a message only at the cap stays put, see
+   * `afterFlush`). What it carried is back to "not delivered"; the user is advised to renew, and everything for the seat waits until
+   * it finishes a turn or is renewed, so the same batch is not rebuilt and refused again every round. Agents differ: `settle` ends
+   * their task with reason `undeliverable`.
    */
   private afterFailure(id: MessageId): void {
     const message = this.ledger.getMessage(id);
@@ -2738,19 +2693,16 @@ export class Orchestrator implements ToolSurface {
     if (recipient && recipient.closedAt === null && isSeat(recipient.role)) this.roots.advise(recipient.id, "undeliverable");
   }
 
-  /** Đường sang tropero ở các máy khác (D111), cho `tropero status`. */
   remoteLinks(): RemoteLinks {
     return this.remote.links();
   }
 
-  /** Một vòng chở thư liên máy ngay bây giờ, thay vì chờ nhịp kế tiếp. */
   carryRemote(): Promise<void> {
     return this.remote.scan();
   }
 
-  /** Số đo nội bộ, để thấy sớm khi một bảng trong bộ nhớ phình ra hoặc một vòng xử lý chậm dần. */
   stats(): Record<string, number> {
-    // Bộ đếm hành vi nằm trong sổ cái, theo cây: chúng không về 0 khi tropero khởi động lại.
+    // Behaviour counters live in the ledger, per tree: they do not reset when tropero restarts.
     const behaviour = this.ledger.treeTotals();
     return {
       ...this.counters,
@@ -2779,7 +2731,6 @@ export class Orchestrator implements ToolSurface {
     };
   }
 
-  /** Bỏ mọi thứ trong bộ nhớ về một phiên đã đóng. */
   private forget(id: SessionId): void {
     this.hints.delete(id);
     this.lastStatus.delete(id);
@@ -2791,11 +2742,11 @@ export class Orchestrator implements ToolSurface {
     this.attachments.closed(id);
   }
 
-  /** Giữ các bảng trong bộ nhớ và sổ cái ở kích thước của việc đang chạy, không phải của mọi việc đã từng chạy. */
   private async housekeep(): Promise<void> {
     for (const id of this.hints.keys()) if (!this.ledger.openRequestOf(id)) this.hints.delete(id);
     for (const id of this.lastStatus.keys()) if (this.ledger.getSession(id)?.closedAt !== null) this.lastStatus.delete(id);
-    // Hai bảng này chỉ có nghĩa với agent đang làm việc; bảng lặp còn dùng cho phiên gốc nên giữ tới khi phiên đóng.
+    // These two maps only mean something for working agents; the repeat map is also used by root sessions, so it stays until the
+    // session closes.
     for (const id of [...this.watch.keys(), ...this.compacted]) if (!this.ledger.openRequestOf(id)) this.forgetHealth(id);
     for (const id of this.repeats.keys()) if (this.ledger.getSession(id)?.closedAt !== null) this.repeats.delete(id);
     this.roots.prune();
@@ -2808,11 +2759,12 @@ export class Orchestrator implements ToolSurface {
     if (expireAfterMs > 0) {
       const expired = this.ledger.expire(expireAfterMs);
       this.counters.expired += expired.tasks + expired.mail + expired.intents + expired.assignments + expired.approvals;
-      // Còn tồn đọng (lần đầu bật trên một sổ cái cũ): làm tiếp sau một phút, không chờ hết giờ.
+      // A backlog remains (first run on an old ledger): continue in a minute instead of waiting the full hour.
       if (expired.more) this.lastPrunedAt = now - 59 * 60_000;
       await this.work.pruneLogs(expireAfterMs);
     }
-    // Dòng giữ chỗ của một phiên mở tay không phải thứ người bảo giữ: nó được dọn cả khi thân việc được giữ mãi (`expireAfterMs` là 0).
+    // The placeholder row of a hand-opened session is not something the user asked to keep: it is pruned even when work bodies are
+    // kept forever (`expireAfterMs` is 0).
     this.counters.pruned += this.attachments.prune(now - (expireAfterMs > 0 ? expireAfterMs : DEFAULT_EXPIRE_AFTER_MS));
     this.ledger.maintain();
   }
@@ -2822,7 +2774,7 @@ export class Orchestrator implements ToolSurface {
     this.compacted.delete(id);
   }
 
-  /** Lỗi mất kết nối là chuyện thường: bước đó sẽ chạy lại ở vòng sau. */
+  /** Losing the connection is normal: the step runs again next round. */
   private async guarded(step: () => Promise<void>): Promise<void> {
     try {
       await step();
@@ -2846,17 +2798,17 @@ export class Orchestrator implements ToolSurface {
       const context = event.session.usage?.contextWindowUsedTokens;
       if (context !== undefined) this.observeContext(row.id, context);
       if (context !== undefined && isSeat(row.role)) this.roots.adviseRenew(row, context);
-      // Phiên gốc không có nhiệm vụ nào để vòng xử lý đo giúp: provider chỉ báo tổng phiên thì đo ngay ở đây.
+      // A root session has no task for the pump to meter: if the provider only reports session totals, meter right here.
       if (row.role !== "agent") this.meter(row, event.session, null);
-      // Host báo cập nhật phiên liên tục trong lúc agent chạy; chỉ lần đổi trạng thái mới có điều đáng xét.
+      // The host reports session updates constantly while an agent runs; only a status change is worth a look.
       if (this.lastStatus.get(row.id) === event.session.status) return;
       this.lastStatus.set(row.id, event.session.status);
     } else {
       const request = this.ledger.openRequestOf(row.id);
       const usage = event.usage;
       if (request) this.hints.set(row.id, { outcome: event.outcome, turnId: event.turnId, contextTokens: usage?.contextWindowUsedTokens ?? null });
-      // Ghi ngay: host không giữ lại số này, và không phát lại sự kiện đã lỡ.
-      // Mọi lượt đều vào phiên và vào cây, kể cả lượt của phiên gốc; có nhiệm vụ đang mở thì vào cả nhiệm vụ đó.
+      // Record it now: the host does not keep this figure and does not replay missed events.
+      // Every turn counts toward the session and the tree, root turns included; with an open task, toward that task too.
       const perTurn = usage !== null && this.host.capabilities(row.provider).usage === "turn";
       this.ledger.addUsage(row.id, request?.id ?? null, {
         turns: 1,
@@ -2869,9 +2821,10 @@ export class Orchestrator implements ToolSurface {
       if (request && usage?.contextWindowUsedTokens !== undefined) this.observeContext(row.id, usage.contextWindowUsedTokens);
       if (isSeat(row.role)) {
         if (event.outcome.kind === "failed" && event.turnId !== null) this.roots.noteCut(row.id, event.turnId);
-        // Phiên gốc từng bị báo là hỏng hoặc mất, nay chạy xong một lượt: nó sống lại.
+        // A root session once reported failing or gone has finished a turn: it is alive again.
         const revived = event.outcome.kind === "completed" && row.renewReason !== null && row.renewReason !== "large" && this.ledger.adviseRenew(row.id, null);
-        // Tin đang nằm yên vì chạm trần được xét lại (D67): lượt vừa xong đã đọc nó thì có biên nhận, chưa thì gửi tiếp.
+        // Messages held at the cap are looked at again (D67): if the turn just finished read them they get a receipt, otherwise they are
+        // sent on.
         if (revived) this.ledger.regrantDeliveries(row.id);
         if (usage?.contextWindowUsedTokens !== undefined) this.roots.adviseRenew(revived ? { ...row, renewReason: null } : row, usage.contextWindowUsedTokens);
       }
@@ -2879,7 +2832,10 @@ export class Orchestrator implements ToolSurface {
     this.touch(row.id);
   }
 
-  /** Context của một agent đang làm việc tụt quá nửa giữa hai lần đo: nó vừa bị nén, và lời giao có thể đã mất theo. */
+  /**
+   * A working agent's context dropped by more than half between two readings: it was just compacted, and the brief may have gone
+   * with it.
+   */
   private observeContext(id: SessionId, contextTokens: number): void {
     const seen = this.watch.get(id);
     if (!seen && !this.ledger.openRequestOf(id)) return;
@@ -2891,7 +2847,6 @@ export class Orchestrator implements ToolSurface {
     }
   }
 
-  /** Đánh dấu một phiên cần xét lại ở vòng xử lý kế tiếp. */
   private touch(id: SessionId): void {
     this.dirty.add(id);
     this.schedule(this.debounceMs);
@@ -2910,8 +2865,7 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Chỉ dẫn và các cặp hỏi–đáp agent đã nhận cho nhiệm vụ hiện tại, cũ trước: thứ phải nhắc lại cùng lời giao sau khi context bị nén.
-   * Tin của nhiệm vụ trước lần đổi việc hay lần tiếp tục gần nhất thì không tính.
+   * What must be repeated with the brief after compaction. Messages of the task before the latest retask or resume do not count.
    */
   private inputsSince(request: RequestRow): string[] {
     const inputs = this.inputsOf(request).filter((message) => message.state !== "failed");
@@ -2919,31 +2873,30 @@ export class Orchestrator implements ToolSurface {
     return inputs.slice(from).flatMap((message) => (message.kind === "steer" || message.kind === "answer" ? [inputCore(message.body) ?? ""] : [])).filter((core) => core !== "");
   }
 
-  /** Các tin tropero đã gửi cho agent để đẩy một nhiệm vụ đi tiếp: câu trả lời, chỉ dẫn, lời đổi việc. */
   private inputsOf(request: RequestRow): OutboxRow[] {
     return this.ledger.messagesByRef(request.id).filter((message) => INPUT_KINDS.includes(message.kind));
   }
 
   /**
-   * Ghi kết quả cho một yêu cầu nếu nhiệm vụ đã thật sự kết thúc. Bằng chứng là transcript của phiên con:
-   * tìm lượt gần nhất có một tin của tropero cho yêu cầu này, và lượt đó phải đã chạy rồi kết thúc.
-   * Agent còn agent con đang làm, hoặc còn tin của chúng trên đường tới nó, thì đang chờ: lượt kết thúc lúc đó không nói gì.
+   * The evidence is the child session's transcript: find the latest turn with a tropero message for this request; that turn must
+   * have run and ended. While the agent has children working, or their messages on the way, it is waiting: a turn ending then says
+   * nothing.
    */
   private async settle(stale: RequestRow): Promise<void> {
-    // Đọc lại: bản trong tay người gọi có thể cũ hơn một báo cáo hay một lần nhắc vừa ghi.
+    // Read again: the caller's copy may predate a report or a nudge just recorded.
     const request = this.ledger.getRequest(stale.id);
     if (!request || request.state !== "accepted") return;
     const target = this.ledger.getSession(request.targetId);
     if (!target) return;
-    // Cây đang bị người dừng (D102): lượt của agent vừa bị huỷ không phải là một kết cục; lệnh dừng tự khép nhiệm vụ của nó.
+    // The tree is stopped by the user (D102): the agent's just-cancelled turn is not an outcome; the stop closes its task itself.
     if (this.halts.haltOf(target)) return;
     const stored = this.hints.get(target.id);
     const inputs = this.inputsOf(request);
-    // Tin mang kết quả của các agent con mở một lượt mới của agent này: chúng cũng là mốc của nhiệm vụ.
+    // Messages carrying children's results open a new turn of this agent: they mark the task too.
     const updatesOf = () => this.ledger.messagesTo(target.id, UPDATES_KIND, request.taskAt);
     const question = this.ledger.openQuestion(target.id);
     const report = request.reportMode === "tool" ? request.report : null;
-    // Dấu vân tay của những gì chủ, agent và các agent con có thể đổi trong lúc hàm này chờ host.
+    // A fingerprint of what the owner, the agent and its children can change while this function waits on the host.
     const stampOf = () =>
       [
         this.inputsOf(request).map((message) => `${message.id}:${message.state}`).join(","),
@@ -2953,48 +2906,49 @@ export class Orchestrator implements ToolSurface {
         this.views.openAgents(target.id).length,
       ].join("|");
     const stamp = stampOf();
-    /** Nhiệm vụ kết thúc theo lời của chính agent. */
     const accept = (status: AgentOutcome, body: string, claims: Claims | null) => {
-      // Có tin mới cho agent, agent vừa hỏi, hoặc vừa báo cáo: kết luận vừa rút ra đã cũ, xét lại ở vòng sau.
+      // A new message for the agent, or it just asked or reported: the conclusion just drawn is stale, look again next round.
       if (stampOf() !== stamp) return this.touch(target.id);
       this.ledger.recordResult({ requestId: request.id, status, body, claims, contextTokens: this.contextOf(target.id, live) });
       this.hints.delete(target.id);
     };
-    /** Nhiệm vụ kết thúc mà agent không tự báo cáo được: hệ thống ghi kết quả, và các agent nó đã giao bị dừng theo. */
+    /**
+     * The task ended without the agent reporting: the system records the result, and the agents it delegated are stopped with it.
+     */
     const fail = async (reason: EndReason, body: string, detail: string, status: "failed" | "canceled" = "failed") => {
       if (stampOf() !== stamp) return this.touch(target.id);
-      // Còn agent con chưa dừng được thì chưa khép nhiệm vụ: vòng quét sau thử lại, không để lại agent mồ côi.
+      // With children not yet stopped the task stays open: the next sweep tries again, so no orphan agents are left.
       if ((await this.stopOrphans(target, "ended without a report")).left.length > 0) return;
       this.endBySystem(request, body, { status, reason, detail, inline: false }, null, this.contextOf(target.id, live));
       this.hints.delete(target.id);
     };
     /**
-     * Lượt đã chắc chắn không còn chạy. Agent phải báo cáo thì kết quả là báo cáo của nó, dù lượt kết thúc kiểu gì;
-     * chưa báo cáo mà lượt kết thúc bình thường thì nhắc, không bao giờ coi tin cuối là kết quả.
+     * The turn is surely no longer running. An agent that must report gets its report as the result, however the turn ended; with no
+     * report and a normal end it is nudged; the last message is never taken as the result.
      */
     const conclude = (how: "completed" | { reason: EndReason; detail: string; status?: "canceled" }, body: string) => {
       if (report) return accept(report.status, report.body, { criteria: report.criteria, gaps: report.gaps });
       if (how !== "completed") return fail(how.reason, body, how.detail, how.status ?? "failed");
       if (request.reportMode !== "tool") return accept("completed", body, null);
       if (stampOf() !== stamp) return this.touch(target.id);
-      // Hết trần thì không nhắc để agent chạy thêm lượt nữa.
+      // Over a cap, do not nudge the agent into another turn.
       return over ? stopOver(over) : this.nudge(request, target, body, fail);
     };
     const failedTurn = (error: string) => ({ reason: classifyFailure(error), detail: error });
     let live: HostSession | null = null;
-    /** Agent vừa báo cáo hoặc vừa hỏi trong lúc hàm này chờ host thì không dừng nó vì trần: xét lại ở vòng sau. */
+    /** If the agent reported or asked while this waited on the host, do not stop it for the cap: look again next round. */
     const stopOver = (use: BudgetUse) => (stampOf() !== stamp ? this.touch(target.id) : this.stopForBudget(target, use));
     let over: BudgetUse | null = null;
 
     live = await this.host.getSession(target.hostSessionId);
     if (!live) return conclude({ reason: "session_missing", detail: "The agent's session no longer exists on the host." }, "");
     this.meter(target, live, request.id);
-    // Lúc agent chờ chủ trả lời không tính vào thời gian của nhiệm vụ.
+    // Time waiting for the owner's answer does not count toward the task's time.
     this.ledger.addActive(request.id, this.limits.activeStepMaxMs, question === null);
-    // Agent đã báo cáo thì đang kết thúc: không còn gì để cảnh báo hay chặn.
+    // An agent that reported is ending: nothing left to warn about or block.
     const budget = report ? [] : this.budgetOf(this.ledger.getRequest(request.id) ?? request);
 
-    // B5: chỉ dẫn là lời khuyên nên nhiệm vụ không hỏng theo nó, nhưng chủ phải biết là nó không tới.
+    // B5: guidance is advice, so the task does not fail with it, but the owner must know it did not arrive.
     for (const lost of inputs.filter((message) => message.kind === "steer" && message.state === "failed")) {
       this.alert(target, request, "guidance_lost", `Your guidance to ${target.handle ?? target.id} did not reach it (${lost.lastError ?? "unknown error"}). It is still working on its task without that guidance. If it still applies, send it again with steer_agent.`, {
         ref: `steer:${lost.id}`,
@@ -3002,7 +2956,7 @@ export class Orchestrator implements ToolSurface {
     }
 
     if (inputs.some((message) => message.state === "pending" || message.state === "sent")) {
-      // Một tin đang trên đường tới agent: lượt vừa kết thúc (nếu có) chưa phải lượt quyết định kết quả.
+      // A message is on its way to the agent: the turn that just ended (if any) is not the one that decides the result.
       this.hints.delete(target.id);
       return;
     }
@@ -3011,7 +2965,7 @@ export class Orchestrator implements ToolSurface {
       const what = { answer: "its owner's answer", interrupt: "its replacement task", resume: "its follow-up task", nudge: "the reminder to report" }[lastInput.kind] ?? "a message";
       return conclude({ reason: "undeliverable", detail: `tropero could not deliver ${what} to the agent: ${lastInput.lastError ?? "unknown error"}.` }, "");
     }
-    // Tin mang kết quả của các agent con không tới được agent này: nó không thể làm tiếp việc của mình (D62).
+    // Messages carrying children's results cannot reach this agent: it cannot continue its own work (D62).
     const lostUpdates = updatesOf().findLast((message) => message.state === "failed");
     if (lostUpdates) {
       return conclude({ reason: "undeliverable", detail: `tropero could not deliver the results of its agents to the agent: ${lostUpdates.lastError ?? "unknown error"}.` }, "");
@@ -3023,17 +2977,17 @@ export class Orchestrator implements ToolSurface {
       if (live.status === "error") return fail("session_error", "", live.lastError ?? "The agent's session ended in an error while it waited for an answer.");
       return;
     }
-    // Trần cứng (D28) chỉ chặn việc còn đang tiêu thêm: agent đang chạy, đang chờ agent con, hoặc sắp bị nhắc để chạy tiếp.
-    // Một lượt đã kết thúc bằng báo cáo hay bằng câu trả lời cuối thì giữ kết quả, dù nó vừa vượt trần.
+    // Hard caps (D28) only stop work still spending: an agent running, waiting for children, or about to be nudged into running. A
+    // turn that ended with a report or a final answer keeps its result, even if it just went over.
     over = budget.find((use) => use.ratio >= 1) ?? null;
     if (!over) this.warnBudget(target, request, budget);
     if (this.views.openAgents(target.id).length > 0 || this.updatesInFlight(target.id)) {
-      // Đang chờ agent con (D26). Ngoài trần ra, chỉ một phiên đã hỏng hẳn mới kết thúc nhiệm vụ ở đây.
+      // Waiting for children (D26). Apart from caps, only a session that failed for good ends the task here.
       this.hints.delete(target.id);
       if (live.status === "error") return conclude(failedTurn(live.lastError ?? "The agent's session ended in an error while its own agents were working."), "");
       return over ? stopOver(over) : undefined;
     }
-    // Sự kiện kết thúc lượt đáng tin hơn trạng thái, vốn có thể chưa kịp đổi.
+    // The turn-end event is more reliable than the status, which may not have changed yet.
     if (isRunning(live.status) && !stored) return over ? stopOver(over) : undefined;
 
     const delivered = [...inputs, ...updatesOf()].filter((message) => message.state === "confirmed").sort((a, b) => a.createdAt - b.createdAt);
@@ -3041,7 +2995,7 @@ export class Orchestrator implements ToolSurface {
     const carriesTask = (entry: TranscriptEntry) => entry.role === "user" && markers.some((marker) => entry.text.includes(marker));
     let turn = await this.host.readLastTurn(target.hostSessionId);
     if (!turn.some(carriesTask)) {
-      // Lượt cuối không phải lượt của yêu cầu này (ví dụ có người nhắn thêm cho agent): tìm rộng hơn.
+      // The last turn is not this request's (someone messaged the agent more, say): search wider.
       const all = await this.host.readTranscript(target.hostSessionId, { limit: this.transcriptLimit });
       const last = all.findLastIndex(carriesTask);
       const turnId = all[last]?.turnId ?? null;
@@ -3049,11 +3003,11 @@ export class Orchestrator implements ToolSurface {
     }
     const at = turn.findLastIndex(carriesTask);
     const origin = turn[at];
-    // Tin của tropero chen giữa lượt (chỉ dẫn) không phải là ranh giới của câu trả lời cuối.
+    // A tropero message in the middle of a turn (guidance) is not the boundary of the final answer.
     const output = finalMessage(turn.slice(turn.findIndex(carriesTask) + 1).filter((entry) => !carriesTask(entry)));
     const dead = live.status === "error" || live.status === "closed";
 
-    // Sự kiện của một lượt khác (ví dụ lượt vừa bị interrupt huỷ) không nói gì về lượt này.
+    // An event of another turn (one just cancelled by an interrupt, say) says nothing about this turn.
     let hint = stored?.outcome;
     if (stored && origin && stored.turnId !== null && origin.turnId !== null && stored.turnId !== origin.turnId) {
       hint = undefined;
@@ -3062,7 +3016,7 @@ export class Orchestrator implements ToolSurface {
     if (isRunning(live.status) && !hint) return over ? stopOver(over) : undefined;
 
     if (!origin || !wasProcessed(turn, at)) {
-      // Nhiệm vụ chưa từng vào một lượt, hoặc lượt bị giết trước khi agent kịp làm gì.
+      // The task never got into a turn, or the turn was killed before the agent did anything.
       if (hint?.kind === "failed") return conclude(failedTurn(hint.error), "");
       const since = delivered.at(-1)?.lastAttemptAt ?? request.taskAt;
       const overdue = this.clock.now() - since >= this.neverStartedGraceMs;
@@ -3079,8 +3033,8 @@ export class Orchestrator implements ToolSurface {
     if (hint?.kind === "canceled") return conclude({ reason: "turn_canceled", detail: "The agent's turn was canceled on the host before it reported.", status: "canceled" }, output);
     if (hint) return conclude("completed", output);
     if (origin.turnId === null && dead) {
-      // Host đã khởi động lại và không còn dấu vết nào cho biết lượt này kết thúc hay bị giết: không đoán.
-      // (Agent đã kịp gọi `report_result` thì `conclude` dùng báo cáo đó: nó nằm trong sổ cái, không mất theo host.)
+      // The host restarted and nothing shows whether this turn ended or was killed: do not guess. (If the agent already called
+      // `report_result`, `conclude` uses that report: it is in the ledger and survives the host.)
       const detail = "The host restarted before tropero saw this agent finish, so its work may be incomplete. Its last message, if any, is included.";
       return conclude(live.lastError ? failedTurn(live.lastError) : { reason: "turn_lost", detail }, output);
     }
@@ -3089,8 +3043,8 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Agent kết thúc lượt mà không báo cáo cũng không hỏi: nhắc nó, tối đa `maxReportNudges` lần.
-   * Hết lượt nhắc thì ghi thất bại kèm tin cuối của agent; một lượt kết thúc không bao giờ tự nó là "xong".
+   * At most `maxReportNudges` nudges; after that the task fails with the agent's last message. A turn ending is never "done" on its
+   * own.
    */
   private async nudge(request: RequestRow, target: SessionRow, output: string, fail: (reason: EndReason, body: string, detail: string) => Promise<void> | void): Promise<void> {
     if (request.nudges >= this.limits.maxReportNudges) {
@@ -3107,11 +3061,10 @@ export class Orchestrator implements ToolSurface {
     await this.outbox.deliverPending(message.id);
   }
 
-  // --- Ngân sách và sức khoẻ ---
 
   /**
-   * Cộng token của một provider chỉ báo tổng phiên (Pi): lấy hiệu giữa tổng host vừa báo và mốc đã ghi.
-   * Tổng nhỏ hơn mốc nghĩa là host đã mở lại phiên và đếm lại từ đầu.
+   * Adds tokens for a provider that only reports session totals (Pi): the difference between the host's new total and the recorded
+   * mark. A total below the mark means the host reopened the session and counted from zero.
    */
   private meter(stale: SessionRow, live: HostSession, requestId: RequestRow["id"] | null): void {
     if (!live.usage || this.host.capabilities(stale.provider).usage !== "session") return;
@@ -3129,7 +3082,7 @@ export class Orchestrator implements ToolSurface {
     this.day.sync();
   }
 
-  /** Mức dùng của một nhiệm vụ so với từng trần đang bật. Thời gian là thời gian hoạt động đã cộng dồn (`addActive`). */
+  /** Time is the accumulated active time (`addActive`). */
   private budgetOf(request: RequestRow): BudgetUse[] {
     const { taskMaxTurns, taskMaxTokens, taskMaxWallMs } = this.limits;
     const uses: BudgetUse[] = [];
@@ -3153,14 +3106,14 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Kích thước context gần nhất biết được của một phiên: từ sự kiện của lượt vừa xong, không có thì từ trạng thái host vừa đọc,
-   * không có nữa thì từ lần xét sức khoẻ gần nhất. Ngưỡng tiếp tục phiên (D29) dựa vào số này.
+   * From the event of the turn just ended, else from the host status just read, else from the last health check. The resume
+   * threshold (D29) rests on this figure.
    */
   private contextOf(id: SessionId, live?: HostSession | null): number | null {
     return this.hints.get(id)?.contextTokens ?? live?.usage?.contextWindowUsedTokens ?? this.watch.get(id)?.contextTokens ?? null;
   }
 
-  /** Chạm trần cứng: dừng agent cùng cây con của nó. Chủ nhận một kết quả `failed` nêu rõ trần nào. */
+  /** The owner gets a `failed` result naming which cap. */
   private async stopForBudget(target: SessionRow, over: BudgetUse): Promise<void> {
     this.ledger.countTree(target.treeId, "budgetStops");
     await this.stopTree(target.id, {
@@ -3172,8 +3125,8 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Ghi một cảnh báo của tropero về một agent, gửi cho chủ của nó. `open`: cảnh báo còn đúng thì còn mở, và đi theo thang
-   * nhắc, leo như một câu hỏi. `ref`: khoá khử trùng cho cảnh báo chỉ báo một lần.
+   * `open`: an alert stays open while it is still true, and climbs the reminder ladder like a question. `ref`: a dedup key for
+   * alerts reported only once.
    */
   private alert(target: SessionRow, request: RequestRow, subject: string, body: string, options: { open?: boolean; ref?: string }): void {
     const owner = this.ledger.getSession(request.ownerId);
@@ -3186,8 +3139,8 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Xét sức khoẻ của mọi agent đang làm việc, theo chu kỳ `healthEveryMs`: agent đang chạy mà không có bước mới nào
-   * quá `stalledAfterMs` thì chủ được cảnh báo. tropero không tự dừng và không tự khởi động lại agent nào ở đây.
+   * Every `healthEveryMs`: the owner of an agent running with no new step for longer than `stalledAfterMs` is alerted. tropero never
+   * stops or restarts an agent here.
    */
   private async checkHealth(): Promise<void> {
     const now = this.clock.now();
@@ -3200,11 +3153,11 @@ export class Orchestrator implements ToolSurface {
         this.meter(target, live, request.id);
         const seen = this.watch.get(target.id);
         const contextTokens = seen?.contextTokens ?? live.usage?.contextWindowUsedTokens ?? null;
-        // Chỉ agent đang chạy một lượt mới có thể "đứng": agent rảnh thì `settle` đã lo (nhắc, hoặc chờ con, chờ chủ).
+        // Only an agent running a turn can "stall": `settle` takes care of idle ones (nudge, or wait for children or the owner).
         if (!isRunning(live.status)) {
           this.watch.set(target.id, { mark: null, since: now, contextTokens });
           this.ledger.closeAlerts(target.id, "stalled");
-          // Agent đã kết thúc lượt thì không còn gọi dồn gì nữa.
+          // An agent whose turn ended is not calling anything any more.
           this.repeats.delete(target.id);
           this.ledger.closeAlerts(target.id, "repeating");
           return;
@@ -3229,9 +3182,9 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Đối soát với host: một agent có trên host, mang nhãn cha là một agent của tropero, mà tropero không tạo ra,
-   * là agent đó đã tự mở agent bằng lệnh của host. tropero không theo dõi và không dừng nó; chủ của agent cha được báo.
-   * Agent cha đã xong thì không báo: host dừng agent lạ cùng lúc dừng phiên của agent cha.
+   * An agent on the host whose parent label is a tropero agent, but which tropero did not create, was opened by that agent with a
+   * host command. tropero neither tracks nor stops it; the parent agent's owner is told. Not when the parent is done: the host stops
+   * the stray agent along with the parent's session.
    */
   private async findStrangers(): Promise<void> {
     const host = this.host.info().host;
@@ -3252,12 +3205,12 @@ export class Orchestrator implements ToolSurface {
     }
   }
 
-  /** Gửi lại lời giao cho một agent vừa bị nén context, nguyên văn từ sổ cái. Agent đang rảnh thì chờ tới lượt kế của nó. */
+  /** Verbatim from the ledger. An idle agent gets it on its next turn. */
   private async reanchor(id: SessionId): Promise<void> {
     const request = this.ledger.openRequestOf(id);
     const target = this.ledger.getSession(id);
     if (!request || !target || request.reportMode !== "tool" || !request.ticket) return void this.compacted.delete(id);
-    // Đã báo cáo thì nó đang kết thúc; còn một lời nhắc lại trên đường thì không gửi thêm.
+    // An agent that reported is ending; a repeat already on its way is enough.
     if (request.report || this.inputsOf(request).some((message) => message.kind === "reanchor" && (message.state === "pending" || message.state === "sent"))) return;
     const live = await this.host.getSession(target.hostSessionId);
     if (!live || !isRunning(live.status)) return;
@@ -3286,24 +3239,24 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Thang xử lý những gì còn mở mà chưa ai xử lý: câu hỏi của agent, và cảnh báo còn đúng. Bộ hẹn giờ nằm ở đây, không nằm ở agent:
-   * 1. Nhắc chủ: mục đó được giao lại, tức là mở một lượt mới của chủ, theo các quãng `questionRemindAfterMs`.
-   * 2. Leo thang: cứ mỗi `questionEscalateAfterMs`, báo cho cấp trên kế tiếp của chủ. Cấp trên thúc chủ, không làm thay.
-   * 3. Hết cấp trên thì mục đó vào hàng chờ người; từ đó nhịp gọi người chung lo việc nhắc (`HumanCalls`).
-   * `questionEscalateAfterMs = 0` bỏ bước 2, không bỏ bước 3: không cài đặt nào làm một câu hỏi nằm im mãi.
-   * Không bước nào tự huỷ câu hỏi hay tự dừng agent.
+   * The ladder for what is still open with nobody handling it: agents' questions and alerts still true. The timers live here, not in
+   * agents. 1. Remind the owner: the item is delivered again, opening a new owner turn, every `questionRemindAfterMs`. 2. Escalate:
+   * every `questionEscalateAfterMs`, tell the owner's next superior. The superior pushes the owner, it does not do the work. 3. Past
+   * the last superior the item goes to the user's queue; from then the shared calling rhythm reminds (`HumanCalls`).
+   * `questionEscalateAfterMs = 0` skips step 2, not step 3: no setting leaves a question silent forever. No step cancels a question
+   * or stops an agent.
    */
   private followUpQuestions(connected: boolean): void {
     const now = this.clock.now();
     for (const item of this.ledger.openLadder()) {
       const owner = this.ledger.getSession(item.ownerId);
-      // Chủ đã đóng: `settle` huỷ nhiệm vụ này ở vòng kế tiếp.
+      // The owner is closed: `settle` cancels this task next round.
       if (!owner || owner.closedAt !== null) continue;
 
       const gap = this.limits.questionRemindAfterMs[item.reminders];
       const delivered = item.messageId !== null && this.ledger.getMessage(item.messageId)?.state === "confirmed";
-      // Chỉ nhắc mục chủ đã thật sự nhận; mục còn trên đường thì chưa có gì để nhắc.
-      // Mất host thì lời nhắc không tới được chủ: giữ lại, không tiêu lượt nhắc vào chỗ trống.
+      // Only remind about items the owner really received; one still on its way has nothing to remind about.
+      // Without the host the reminder cannot reach the owner: hold it, do not spend a reminder on nothing.
       if (connected && gap !== undefined && delivered && now - (item.remindedAt ?? item.createdAt) >= gap && this.ledger.remindQuestion(item.id)) {
         this.counters.reminders++;
       }
@@ -3311,17 +3264,18 @@ export class Orchestrator implements ToolSurface {
       const step = this.limits.questionEscalateAfterMs;
       if (item.humanAt !== null) continue;
       if (step <= 0) {
-        // Không hỏi cấp trên nào: mục này là của người khi các lượt nhắc đã hết, sau thêm một quãng bằng quãng nhắc cuối.
-        // Tính theo giờ, không theo số lượt đã nhắc: lời nhắc không tới được chủ cũng không giữ mục này lại mãi.
+        // Asks no superior: the item belongs to the user once reminders run out, after one more gap as long as the last reminder's.
+        // Counted by time, not by reminders sent: reminders that never reached the owner do not hold the item back forever.
         const waits = this.limits.questionRemindAfterMs;
         if (now - item.createdAt < waits.reduce((sum, wait) => sum + wait, 0) + (waits.at(-1) ?? 0)) continue;
         this.counters.escalations++;
         this.ledger.escalateQuestion(item.id, true);
         continue;
       }
-      // Tính từ lần leo trước, không từ lúc mở: sau một quãng tropero tắt, mỗi cấp vẫn có đủ một quãng để xử lý.
+      // Counted from the previous escalation, not from opening: after a stretch with tropero off, each level still gets a full span to
+      // act.
       if (now - (item.escalatedAt ?? item.createdAt) < step) continue;
-      // Bậc thứ n đi tới tổ tiên thứ n phía trên chủ của agent.
+      // Step n goes to the n-th ancestor above the agent's owner.
       let superior: SessionId | null = owner.id;
       for (let level = 0; level <= item.escalations && superior; level++) superior = this.ledger.ownerOf(superior);
       const recipient = superior ? this.ledger.getSession(superior) : null;
@@ -3335,23 +3289,20 @@ export class Orchestrator implements ToolSurface {
       }
       this.ledger.escalateQuestion(item.id, true);
     }
-    // Mục vừa tới người được gọi ngay; mục đã chờ từ trước được nhắc khi tới hạn.
+    // Items just reaching the user are called now; older ones are reminded when due.
     this.calls.sweep();
   }
 
-  /**
-   * Giao các câu hỏi, ghi chú, kết quả và thư đang chờ của một người nhận trong một tin. Người nhận đang chạy thì chờ hết lượt;
-   * mỗi chủ chỉ có một tin như vậy chưa xác nhận tại một thời điểm.
-   */
+  /** If the recipient is running, wait for its turn to end; each owner has at most one such message unconfirmed at a time. */
   private async dispatch(ownerId: SessionId): Promise<void> {
     const notices = this.ledger.undeliveredNotices(ownerId).slice(0, this.limits.batchMaxResults);
-    // Kết quả của một nhóm ứng viên không đi lẻ (D91): nhóm chưa có kết luận thì chúng được giữ lại, có rồi thì đi thành một bảng.
+    // A candidate group's results do not go one by one (D91): held while the group has no verdict, sent as one table once it has.
     const pending = this.ledger.undeliveredResults(ownerId);
     const sorted = this.work.contests.sort(pending);
     const results = sorted.plain.slice(0, this.limits.batchMaxResults);
     const contests = sorted.judged;
     const compared = contests.flatMap((group) => group.results);
-    // Còn kết quả bị giữ: nhóm của chúng có thể vừa đủ, và được xét ngay thay vì chờ vòng quét.
+    // Results still held: their group may have just completed, so judge it now instead of waiting for the sweep.
     if (pending.length > sorted.plain.length + compared.length) this.work.contests.advance(this.clock.now());
     const mail = this.ledger.undeliveredMail(ownerId).slice(0, this.limits.batchMaxResults);
     const owner = this.ledger.getSession(ownerId);
@@ -3361,7 +3312,8 @@ export class Orchestrator implements ToolSurface {
 
     if (owner && owner.closedAt === null) {
       const live = await this.host.getSession(owner.hostSessionId);
-      // Phiên của một ghế mất khỏi host: ghi chú, kết quả và thư nằm lại trong sổ cái cho phiên thay nó, và người dùng được báo ngay.
+      // A seat's session is gone from the host: notes, results and mail stay in the ledger for the session that replaces it, and the
+      // user is told at once.
       if (!live && isSeat(owner.role)) return this.roots.advise(owner.id, "gone");
       if (live && isRunning(live.status)) return;
       const newest = Math.max(...[...notices, ...results, ...compared, ...mail, ...reports].map((item) => item.createdAt));
@@ -3369,8 +3321,8 @@ export class Orchestrator implements ToolSurface {
       if (wait > 0) return this.schedule(wait);
     }
 
-    // Đọc Git và transcript trước khi dựng tin: từ dòng kế tới lúc ghi tin không còn lần chờ nào. Kết quả của agent có worktree
-    // riêng được đo trên nhánh của nó ở đây (D90), rồi đọc lại từ sổ cái kèm số đo.
+    // Read Git and transcripts before building the message: from the next line until the message is written there is no wait. Results
+    // of agents with their own worktree are measured on their branch here (D90), then read back from the ledger with the figures.
     if (results.length > 0) await this.work.isolation.measure();
     const contestViews = contests.map((group) => this.work.contests.view(group.contest));
     const measured = results.map((result) => this.ledger.getResult(result.id) ?? result);
@@ -3384,7 +3336,7 @@ export class Orchestrator implements ToolSurface {
       reportViews,
       contestViews,
       {
-        // Ghế giám sát không có agent của riêng nó: không có gì để kể ở dòng trạng thái.
+        // A supervising seat has no agents of its own: nothing to tell in the status line.
         working: owner && owner.role !== "lead" && owner.role !== "agent" ? null : open.filter((agent) => !agent.blocked),
         waiting: open.filter((agent) => agent.blocked && !asked.has(agent.id)).map((agent) => agent.handle),
         maxChars: this.limits.resultMaxChars,
@@ -3395,7 +3347,7 @@ export class Orchestrator implements ToolSurface {
         managed: owner ? this.work.assignmentOf(owner) !== null : false,
       },
     );
-    // Tin và việc gắn các mục vào tin nằm trong một giao dịch: không mục nào đi hai tin.
+    // The message and attaching items to it are one transaction: no item goes in two messages.
     const message = this.ledger.transaction(() => {
       const row = this.ledger.enqueueMessage({ recipientId: ownerId, kind: UPDATES_KIND, body, behavior: "queue", refId: results[0]?.id ?? compared[0]?.id ?? notices[0]?.id ?? null });
       this.ledger.assignNotices(notices.map((notice) => notice.id), row.id);
@@ -3407,16 +3359,16 @@ export class Orchestrator implements ToolSurface {
     if ((await this.outbox.deliverPending(message.id)) === "failed") this.afterFailure(message.id);
   }
 
-  /** Dừng các phiên con đã giao xong kết quả. */
   private async cleanup(): Promise<void> {
     for (const row of this.ledger.sessionsReadyForCleanup()) {
-      // Từng phiên một: một phiên host không chịu dừng không được chặn việc dọn các phiên còn lại.
+      // One session at a time: a host session that refuses to stop must not block cleaning up the rest.
       await this.guarded(async () => {
-        // Provider chỉ báo tổng phiên thì báo trễ, sau khi lượt cuối đã xong: đọc lần cuối trước khi phiên biến mất.
+        // A provider that only reports session totals reports late, after the last turn: read it one last time before the session
+        // disappears.
         const last = this.ledger.latestRequestFor(row.id);
         const live = last && this.host.capabilities(row.provider).usage === "session" ? await this.host.getSession(row.hostSessionId) : null;
         if (last && live) this.meter(row, live, last.id);
-        // Đặt `idle` trước, để bộ theo dõi không hiểu việc dừng phiên thành mất lượt.
+        // Set `idle` first, so the watcher does not read stopping the session as a lost turn.
         this.ledger.setTurnState(row.id, "idle");
         try {
           await this.host.terminate(row.hostSessionId);
@@ -3432,10 +3384,10 @@ export class Orchestrator implements ToolSurface {
     }
   }
 
-  // --- Nội bộ ---
 
   private async launch(id: SessionId, spec: Parameters<typeof createTrackedSession>[1], meta: Parameters<typeof createTrackedSession>[2]): Promise<SessionRow> {
-    // Giữ chỗ trước lần `await` đầu tiên. Agent được giao việc đã giữ chỗ (kèm làn của nó) trong `delegate`; phiên gốc giữ chỗ ở đây.
+    // Hold the place before the first `await`. A delegated agent already holds its place (with its lane) in `delegate`; a root session
+    // holds it here.
     const reserved = this.starting.has(id);
     if (!reserved) {
       this.starting.set(id, { role: meta.role, cwd: spec.cwd, project: meta.project ?? null, definition: meta.definition ?? null, depth: 0, managed: meta.kind === "managed", ownerId: null, rootId: id, handle: meta.handle ?? id, writes: null });
@@ -3448,15 +3400,14 @@ export class Orchestrator implements ToolSurface {
     }
   }
 
-  /** Phiên trên provider này có tool của tropero không. Mọi vai đều có: agent và Lead có tool làm việc, mọi ghế có tool thư. */
+  /** Every role has them: agents and Leads have work tools, every seat has mail tools. */
   private hasTools(provider: string): boolean {
     return Boolean(this.options.mcpUrl) && this.host.capabilities(provider).mcpServers;
   }
 
-  /** Thêm vào một cấu hình phiên phần chung của mọi phiên tropero tạo: mặc định của room, và tool của tropero khi phiên có `token`. */
   private async withDefaults<Spec extends Parameters<typeof createTrackedSession>[1]>(spec: Spec, token: string | null): Promise<Spec> {
     const defaults = (await this.options.sessionDefaults?.(spec.provider)) ?? null;
-    // Có token nghĩa là phiên có tool (`hasTools`): room nào đọc token từ môi trường thì nhận nó ở đây (D109).
+    // A token means the session has tools (`hasTools`): a room that reads the token from the environment gets it here (D109).
     const env = { ...defaults?.env, ...spec.env, ...(token && defaults?.mcpTokenEnv ? { [defaults.mcpTokenEnv]: token } : {}) };
     return {
       ...spec,
@@ -3471,7 +3422,7 @@ export class Orchestrator implements ToolSurface {
     if (row) return row.closedAt === null ? this.identityOf(row) : null;
     const starting = this.starting.get(caller);
     if (starting) return starting;
-    // Phiên người mở tay chưa gọi tool nào (D122): nó thấy bộ tool của Lead mà nó sẽ thành.
+    // A hand-opened session that has not called a tool yet (D122): it sees the tool set of the Lead it will become.
     const pending = this.attachments.pending(caller);
     return pending ? { role: "lead", cwd: pending.cwd, project: projectOf(pending.cwd), definition: null, depth: 0, managed: false } : null;
   }
@@ -3480,27 +3431,26 @@ export class Orchestrator implements ToolSurface {
     return { role: row.role, cwd: row.cwd, project: row.project, definition: row.definition, depth: this.depthOf(row.id), managed: row.kind === "managed" };
   }
 
-  /** Chuỗi chủ của một phiên, gần trước: chủ, chủ của chủ, … tới phiên gốc. Quan hệ đã đóng vẫn tính: chủ của một phiên không bao giờ đổi. */
+  /** Closed relations still count: a session's owner never changes. */
   private ancestors(id: SessionId): SessionId[] {
     const chain: SessionId[] = [];
     for (let at = this.starting.get(id)?.ownerId ?? this.ledger.everOwnerOf(id); at; at = this.ledger.everOwnerOf(at)) chain.push(at);
     return chain;
   }
 
-  /** Phiên gốc của cây chứa `id`: phiên mà người nói chuyện trực tiếp. */
   private rootOf(id: SessionId): SessionId {
     return this.ancestors(id).at(-1) ?? id;
   }
 
-  /** Độ sâu tính theo chuỗi chủ: phiên gốc là 0. Không lưu ở đâu, nên đổi `maxAgentDepth` có hiệu lực ngay với lần giao kế tiếp. */
+  /** Not stored anywhere, so changing `maxAgentDepth` takes effect on the next delegation. */
   private depthOf(id: SessionId): number {
     return this.ancestors(id).length;
   }
 
-  /** Agent có thể gọi tool trước khi bản ghi phiên của nó kịp vào sổ cái: chờ một chút. */
+  /** An agent may call a tool before its session row reaches the ledger: wait a moment. */
   private async awaitSession(caller: SessionId): Promise<SessionRow> {
     for (let attempt = 0; attempt < 200 && this.starting.has(caller) && !this.ledger.getSession(caller); attempt++) await sleep(50);
-    // Lời gọi tool đầu tiên của một phiên người mở tay: nó thành một Lead ở đây (D122).
+    // The first tool call of a hand-opened session: it becomes a Lead here (D122).
     const pending = this.ledger.getSession(caller) === null ? this.attachments.pending(caller) : null;
     if (pending) return this.attachments.adopt(pending);
     return this.requireCaller(caller, "tool.call");
@@ -3519,7 +3469,6 @@ export class Orchestrator implements ToolSurface {
     return row;
   }
 
-  /** Một agent của `caller`, tìm theo handle. Mặc định chỉ nhận agent còn mở. */
   private resolveAgent(caller: SessionRow, handle: string, operation: string, options: { closed?: boolean } = {}): SessionRow {
     const row = this.ledger.findSessionByHandle(handle);
     if (!row || this.ledger.everOwnerOf(row.id) !== caller.id) {
@@ -3555,7 +3504,6 @@ export class Orchestrator implements ToolSurface {
     return request;
   }
 
-  /** Agent gọi tool phải đang làm một nhiệm vụ, có chủ, và không có câu hỏi nào đang mở. */
   private requireWorkingAgent(callerId: SessionId, operation: string): { owner: SessionRow; request: RequestRow } {
     const caller = this.requireCaller(callerId, operation);
     const ownerId = this.ledger.ownerOf(caller.id);
@@ -3578,7 +3526,7 @@ export class Orchestrator implements ToolSurface {
       });
     }
     if (this.replacementInFlight(request)) {
-      // Câu hỏi hay ghi chú của lượt cũ không được gắn vào nhiệm vụ mới.
+      // A question or note from an old turn must not attach to the new task.
       throw new TroperoError({
         category: "invalid_request",
         operation,
@@ -3590,8 +3538,8 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Trước một lời gọi của agent về nhiệm vụ của nó: nếu lời đổi việc, hoặc tin mang kết quả của các agent con, còn chưa có biên nhận
-   * thì xét lại ngay, vì agent có thể vừa nhận nó trong chính lượt này và vòng xử lý nền chưa kịp ghi nhận.
+   * If a retask, or a message carrying children's results, has no receipt yet, settle now: the agent may have received it in this
+   * very turn before the background pump recorded it.
    */
   private async confirmArrivals(id: SessionId): Promise<void> {
     const request = this.ledger.openRequestOf(id);
@@ -3600,13 +3548,12 @@ export class Orchestrator implements ToolSurface {
     if (arriving) await this.guarded(async () => void (await this.outbox.flush(id)));
   }
 
-  /** Lời đổi việc hoặc lời tiếp tục gần nhất của nhiệm vụ này còn trên đường tới agent: agent chưa biết việc mới. */
   private replacementInFlight(request: RequestRow): boolean {
     const latest = this.inputsOf(request).findLast((message) => message.kind === "interrupt" || message.kind === "resume");
     return latest !== undefined && (latest.state === "pending" || latest.state === "sent");
   }
 
-  /** Câu hỏi và ghi chú mở một lượt của chủ: phải ngắn. Phần dài thuộc về báo cáo cuối. */
+  /** Questions and notes open an owner turn: they must be short. The long part belongs in the final report. */
   private requireShort(text: string, what: "question" | "note", operation: string): void {
     if (text.length <= this.limits.noticeMaxChars) return;
     throw new TroperoError({
@@ -3618,8 +3565,8 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Phiên này có được giao việc lúc này không. Trả về nhiệm vụ nó đang làm; `null` với phiên gốc, vốn không làm theo lời giao của ai.
-   * Agent chỉ giao việc trong lúc đang làm nhiệm vụ của chính nó: agent con luôn thuộc về một nhiệm vụ còn mở.
+   * Returns the task the session is working on; `null` for a root session, which works on nobody's brief. An agent only delegates
+   * while working on its own task: a child agent always belongs to an open task.
    */
   private requireDelegator(caller: SessionRow, operation: string): RequestRow | null {
     this.budgets.requireOpen(caller, operation);
@@ -3638,8 +3585,8 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Phiên gọi còn mở và cây của nó không bị người dừng (D102), đọc lại từ sổ cái. Cửa nhận lời gọi tool đã hỏi một lần; hỏi lại
-   * sau mỗi quãng chờ đứng trước một thứ sắp được mở, và trong chính giao dịch ghi một ghế mới: lệnh dừng chỉ thấy thứ đã ghi.
+   * Read again from the ledger. The tool-call door asked once; ask again after every wait that precedes opening something, and
+   * inside the transaction that records a new seat: a stop only sees what is recorded.
    */
   private requireStanding(caller: SessionRow, operation: string): void {
     const halted = this.halts.refusal(this.requireCaller(caller.id, operation), operation);
@@ -3647,8 +3594,8 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Gọi lúc ghi một agent vừa tạo xong trên host. Trong lúc nó được tạo, người giao có thể đã bị dừng hoặc bị đổi việc:
-   * khi đó không ai còn chờ agent này, nên nó không được ghi nhận (và bị dừng trên host) thay vì thành agent mồ côi.
+   * While the agent was being created, its delegator may have been stopped or retasked: then nobody waits for it, so it is not
+   * recorded (and is stopped on the host) rather than left an orphan.
    */
   private requireStillOwning(caller: SessionRow, own: RequestRow | null, operation: string): void {
     const owner = this.ledger.getSession(caller.id);
@@ -3663,8 +3610,8 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Agent mới được gắn dưới phiên host của người giao. Phiên host đó đang bị thay (D54) thì chưa giao được:
-   * agent tạo ra lúc này có thể bị host dừng cùng phiên cũ.
+   * New agents attach under the delegator's host session. While that session is being replaced (D54), delegating must wait: an agent
+   * created now could be stopped by the host along with the old session.
    */
   private requireSettledHost(caller: SessionRow, operation: string): void {
     if (!this.renewing.has(caller.id) && this.ledger.getSession(caller.id)?.hostSessionId === caller.hostSessionId) return;
@@ -3677,8 +3624,8 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Ba trần của việc giao (D25): số agent cùng lúc của một chủ, số agent cùng mở trong cả cây, và số lần giao trong một nhiệm vụ.
-   * Phiên đang được tạo chưa có trong sổ cái nhưng đã chiếm chỗ: nhiều lời gọi song song không vượt được trần.
+   * The three delegation caps (D25): an owner's concurrent agents, open agents in the whole tree, and delegations per task. Sessions
+   * being created are not in the ledger but hold places: parallel calls cannot get past the caps.
    */
   private requireCapacity(caller: SessionRow, own: RequestRow | null, operation: string, count = 1): void {
     const refuse = (message: string, nextAction: string) => new TroperoError({ category: "agent_busy", operation, message, nextAction });
@@ -3689,7 +3636,7 @@ export class Orchestrator implements ToolSurface {
     const inTree = this.subtree(rootId).filter((id) => this.ledger.openRequestOf(id) !== null).length + reserved.filter((entry) => entry.rootId === rootId && entry.ownerId !== null).length;
     const given = own ? this.ledger.countRequestsBy(caller.id, own.taskAt) + starting : 0;
     if (count > 1) {
-      // Một nhóm ứng viên vào cả nhóm hoặc không vào: thiếu chỗ cho một ứng viên là thiếu chỗ cho lời gọi.
+      // A candidate group goes in whole or not at all: no room for one candidate is no room for the call.
       const room = Math.min(this.limits.maxActiveAgents - active.length - starting, this.limits.maxTreeAgents - inTree, own ? this.limits.maxDelegationsPerTask - given : count);
       if (room < count) {
         throw refuse(
@@ -3718,13 +3665,13 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Xét và trả về làn ghi của một agent sắp nhận việc (D27). Loại agent không sửa file thì không có làn (`null`).
-   * Loại sửa file mà không được cho `writes` thì giữ cả làn của người giao (D92). Làn phải nằm trong làn của chính người giao,
-   * và không chồng lên làn của agent nào khác còn làm việc trong cùng cây. `exceptId`: agent đang được giao lại, làn cũ của nó không tính.
+   * (D27) A kind that does not edit files has no lane (`null`). A kind that edits files without `writes` holds the delegator's whole
+   * lane (D92). The lane must sit inside the delegator's own lane and not overlap the lane of any other agent still working in the
+   * same tree. `exceptId`: an agent being delegated again; its old lane does not count.
    */
   private claimLane(caller: SessionRow, own: RequestRow | null, definitionName: string | null, writes: string[] | null, exceptId: SessionId | null, operation: string, place: string | null): string[] | null {
     const definition = definitionName === null ? undefined : this.options.rosterFor(caller.cwd).definitions.get(definitionName);
-    // Định nghĩa đã bị xoá từ lúc agent được tạo: coi như có sửa file, phía an toàn.
+    // A definition deleted since the agent was created: assume it edits files, the safe side.
     const writer = !definition || definition.capabilities === null || definition.capabilities.includes("edit");
     const asked = writes && writes.length > 0 ? writes : null;
     if (!writer) {
@@ -3758,10 +3705,11 @@ export class Orchestrator implements ToolSurface {
           : `Give it paths inside your lane in "writes". If the work cannot be done inside it, tell ${supervisor ?? "your supervisor"} with message_supervisor.`,
       });
     }
-    // Hai phiên chỉ giẫm lên file của nhau khi chung một thư mục làm việc (`place`); agent sắp có worktree riêng (`null`) không chung với ai.
-    // Người giao và các cấp trên của nó không tính: làn của agent mới là phần họ nhường ra.
+    // Two sessions only step on each other's files when they share a working folder (`place`); an agent about to get its own worktree
+    // (`null`) shares with nobody.
+    // The delegator and its superiors do not count: the new agent's lane is what they give up.
     const above = new Set<SessionId>([caller.id, ...this.ancestors(caller.id)]);
-    // Agent đang được đổi làn và cây con của nó cũng không tính: làn của chúng nằm trong làn đang được thay.
+    // The agent being re-laned and its subtree do not count: their lanes sit inside the lane being replaced.
     const below = new Set<SessionId>(exceptId ? this.subtree(exceptId) : []);
     const rootId = this.rootOf(caller.id);
     const holders: Array<{ handle: string; writes: string[] }> = [];
@@ -3789,16 +3737,16 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Giới hạn của một lời giao (D42): mọi giới hạn của nhiệm vụ người giao đang làm, nguyên văn, rồi tới phần người giao tự viết.
-   * Một lệnh cấm ràng buộc cả cây con: giao việc không phải là đường vòng qua nó.
+   * Constraints of a brief (D42): every constraint of the delegator's own task, verbatim, then what the delegator writes. A
+   * prohibition binds the whole subtree: delegating is not a way around it.
    */
   private limitsFor(caller: SessionRow, own: RequestRow | null, written: string[]): string[] {
     return [...new Set([...this.boundsOf(caller, own).constraints, ...written])];
   }
 
   /**
-   * Giới hạn và làn mà một người giao đang mang: của nhiệm vụ nó đang làm, hoặc của phân công nếu nó là Lead nhận việc từ một
-   * Manager (D92). `writes` là `null` khi nó không được sửa file. Phiên gốc khác, và nhiệm vụ ghi từ trước khi có làn, giữ cả thư mục.
+   * From its current task, or from its assignment if it is a Lead given work by a Manager (D92). `writes` is `null` when it may not
+   * edit files. Other root sessions, and tasks recorded before lanes existed, hold the whole folder.
    */
   private boundsOf(caller: SessionRow, own: RequestRow | null): { constraints: string[]; writes: string[] | null } {
     if (own) return own.brief ? { constraints: own.brief.constraints, writes: own.brief.writes } : { constraints: [], writes: [WHOLE_DIRECTORY] };
@@ -3806,26 +3754,24 @@ export class Orchestrator implements ToolSurface {
     return { constraints: assignment?.brief.constraints ?? [], writes: assignment?.brief.writes ?? [WHOLE_DIRECTORY] };
   }
 
-  /** Chuỗi truy vết của một kết quả, một agent hoặc một ghế, dựng từ sổ cái (D65); xem `Audit.of`. */
   auditOf(subject: string): AuditReport {
     return this.audit.of(subject);
   }
 
-  /** Lời của người như các agent trong cây chứa `handle` nhận nó; xem `Intents.ofTree`. */
   intentOf(handle: string): Promise<IntentView | null> {
     return this.intents.ofTree(handle);
   }
 
   /**
-   * Lời người gõ ở dòng lệnh đi vào bản ghi lời của cây (B16): agent được giao sau đó thấy nó cùng với lời người nhắn cho phiên gốc.
-   * `via` nói lời đó được gõ để làm gì, ví dụ `an answer to a question from scout-1`.
+   * Words typed at the command line go into the tree's record (B16): agents delegated afterwards see them along with the user's
+   * messages to the root session. `via` says what they were typed for, e.g. `an answer to a question from scout-1`.
    */
   private async noteTyped(sessionId: SessionId, text: string, via: string): Promise<void> {
     const root = this.ledger.getSession(this.rootOf(sessionId));
     if (root && root.closedAt === null && text.trim() !== "") await this.intents.capture(root, null, { text: text.trim(), via });
   }
 
-  /** Ví dụ `Used so far: 12 of 50 turns; 340k of 2.0M tokens; 14m of 8h. Another 1.2M tokens were read from cache.` */
+  /** Example: `Used so far: 12 of 50 turns; 340k of 2.0M tokens; 14m of 8h. Another 1.2M tokens were read from cache.` */
   private describeUsage(request: RequestRow, target: SessionRow): string {
     const metered = this.host.capabilities(target.provider).usage !== "none";
     const uses = this.budgetOf(request).filter((use) => metered || use.what !== "tokens");
@@ -3833,14 +3779,13 @@ export class Orchestrator implements ToolSurface {
     return `Used so far: ${uses.length > 0 ? uses.map((use) => use.text).join("; ") : `${request.turns} turns`}.${metered ? cache : " Tokens are not metered for this provider."}`;
   }
 
-  /** `rootId` và mọi hậu duệ còn mở, con trước cha sau. */
   private subtree(rootId: SessionId): SessionId[] {
     return [...this.ledger.childrenOf(rootId).flatMap((child) => this.subtree(child)), rootId];
   }
 
   /**
-   * Các định nghĩa mà một phiên được giao việc (D25). Lead: mọi định nghĩa đang bật. Agent: các tên trong `agents` của định nghĩa
-   * của chính nó. Phiên đã ở độ sâu tối đa thì không được giao cho ai.
+   * (D25) Lead: every enabled definition. Agent: the names in its own definition's `agents`. A session at maximum depth delegates to
+   * nobody.
    */
   private delegableFor(identity: Identity): AgentDefinition[] {
     if (identity.depth >= this.limits.maxAgentDepth) return [];
@@ -3851,7 +3796,7 @@ export class Orchestrator implements ToolSurface {
     return (definitions.get(identity.definition)?.agents ?? []).map((name) => definitions.get(name)).filter(enabled);
   }
 
-  /** Tên các loại agent in vào lời giao. File định nghĩa hỏng thì coi như không có: tool cũng không được liệt kê cho agent khi đó. */
+  /** A broken definition file counts as none: the tool is not listed for the agent either. */
   private delegatesOf(identity: Identity): string[] {
     try {
       return this.delegableFor(identity).map((definition) => definition.name);
@@ -3888,11 +3833,11 @@ export class Orchestrator implements ToolSurface {
   }
 
   /**
-   * Tool của một phiên, theo bảng tool × vai (D106). `owns`: phiên còn agent của chính nó; một agent như thế mà không còn được
-   * giao tiếp (định nghĩa hay trần độ sâu vừa đổi) vẫn phải trả lời, xem và dừng được chúng.
+   * (D106) `owns`: the session still has agents of its own; such an agent that may no longer delegate (definition or depth cap just
+   * changed) must still be able to reply to, inspect and stop them.
    */
   private toolsOf(identity: Identity, owns = false): ToolDefinition[] {
-    // Chỉ đọc một lần cho cả danh sách: bảng hỏi `delegates`, mô tả của `delegate_agent` cần đúng các loại agent đó.
+    // Read once for the whole list: the table asks `delegates`, and `delegate_agent`'s description needs exactly those agent kinds.
     let roster: AgentDefinition[] | Error | null = null;
     const delegable = (): AgentDefinition[] => {
       if (roster === null) {
@@ -3929,7 +3874,7 @@ export class Orchestrator implements ToolSurface {
       try {
         listed = delegable().map((definition) => `- ${definition.name}: ${definition.description ?? "(no description)"}`).join("\n");
       } catch (error) {
-        // File định nghĩa hỏng: Lead vẫn thấy tool, để lời gọi trả về đúng lỗi của file đó.
+        // A broken definition file: the Lead still sees the tool, so a call returns that file's own error.
         listed = `(agent definitions failed to load: ${error instanceof Error ? error.message : String(error)})`;
       }
       return delegateTool(listed, this.limits.maxActiveAgents, this.modelChoices, this.work.isolation.offered(identity.cwd), identity.role === "lead" ? this.work.contests.max : 1);

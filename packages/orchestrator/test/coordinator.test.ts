@@ -21,8 +21,8 @@ const SPOKEN_HERE = "- The user may also speak to you here. What the user says t
 const untouched = (name: string) => `Nothing was opened, and nothing was sent to ${name}. What the user wants there, the user says to ${name} in the Paseo app: tell them its name.`;
 
 /**
- * Một Chief (trên `fake/chief`) đã nghe người nói `said`, và một repo Git mà người đã tin. `world()` mở sẵn lead-1 ở `/tmp`,
- * nên Lead đầu tiên Chief mở là lead-2.
+ * A Chief (on `fake/chief`) that heard the user say `said`, and a Git repo the user trusts. `world()` already opened lead-1 in
+ * `/tmp`, so the first Lead the Chief opens is lead-2.
  */
 async function desk(options: { tuning?: Tuning; said?: string | null; trusted?: (project: string) => boolean } = {}) {
   const dir = repo();
@@ -37,7 +37,6 @@ async function desk(options: { tuning?: Tuning; said?: string | null; trusted?: 
     return result.text;
   };
   const seat = (handle: string) => w.ledger.findSessionByHandle(handle) as SessionRow;
-  /** Lời mở của phiên host hiện tại của một ghế. */
   const promptOf = (handle: string) => w.host.specOf(seat(handle).hostSessionId)?.prompt ?? "";
   const seats = () => w.ledger.openSeats().map((open) => open.handle);
   return { w, chief, dir, start, refused, seat, promptOf, seats };
@@ -69,7 +68,6 @@ describe("a Chief opening a Manager or a Lead for something the user asked it fo
     );
     assert.equal(d.seat("manager-1").provider, "fake/chief");
     assert.match(await d.w.ok(d.chief, "list_staff"), new RegExp(`\n- manager-1 \\(Manager\\) in ${d.dir}: `));
-    // Chief nhìn ghế nó vừa mở: lời người ở đó là lời đã nói với chính Chief, và bản đọc nói rõ tên đó là nó.
     assert.match(await d.w.ok(d.chief, "inspect_staff", { staff: "manager-1" }), /those marked "said to" another session were said to that session \(chief-1, which is you\), through which manager-1 got its work/);
     await quiesce(d.w);
     assert.deepEqual(d.w.errors, []);
@@ -227,17 +225,14 @@ describe("a Chief opening a Manager or a Lead for something the user asked it fo
       `Already open: manager-1 is the Manager of this project, and work in a project that has a Manager goes through it. ${untouched("manager-1")}`,
     );
     assert.deepEqual(await d.w.inboxOf(d.seat("manager-1")), heard);
-    // Ghế giữ chỗ đang bị người dừng: Chief chỉ người tới nó, kèm lệnh cho nó chạy lại.
     await d.w.orchestrator.haltSeats({ session: "manager-1" });
     assert.equal(await d.start({ part: "Also the logout." }), `Already open: manager-1 is the Manager of this project. ${untouched("manager-1")} The user halted manager-1: it runs again only after "tropero resume manager-1".`);
     d.w.orchestrator.resumeSeats({ session: "manager-1" });
 
-    // Một thư mục thường đã có Lead: Lead thứ hai không được mở ở đó.
     const notes = project();
     await d.start({ role: "lead", directory: notes });
     assert.equal(await d.start({ role: "lead", directory: notes }), `Already open: lead-2 is a Lead in this project. ${untouched("lead-2")}`);
 
-    // Một repo đã có Lead do người mở: việc nhiều phần thì Chief mở Manager ở đó, và Manager được mở.
     const other = repo();
     await d.w.orchestrator.openSeat({ role: "lead", provider: "fake/model", cwd: other });
     assert.equal(
@@ -252,7 +247,7 @@ describe("a Chief opening a Manager or a Lead for something the user asked it fo
   it("counts a session that is still being opened: a second call for the same project is told so, and a call for another project meets the limit on seats", async () => {
     const d = await desk({ tuning: { limits: { maxOpenSeats: 3 } } });
     const notes = project();
-    // Host chưa trả lời lần mở đầu: ghế chưa có trong sổ cái khi các lời gọi sau tới.
+    // The host has not answered the first open: the seat is not in the ledger when the later calls arrive.
     const create = d.w.host.createSession.bind(d.w.host);
     let asked = 0;
     let answer = () => {};
@@ -263,7 +258,7 @@ describe("a Chief opening a Manager or a Lead for something the user asked it fo
       return create(spec);
     };
     const call = (directory: string) => d.w.tool(d.chief, "start_coordinator", { role: "lead", directory, part: PART });
-    /** Gọi trong lúc host còn giữ lần mở đầu. Lời gọi nào cũng tới được host thì ca này đỏ, không treo. */
+    /** Called while the host still holds the first open. If any call reaches the host, this case turns red instead of hanging. */
     const during = async (directory: string) => {
       const before = asked;
       const got: Array<Awaited<ReturnType<typeof call>>> = [];
@@ -305,7 +300,7 @@ describe("a Chief opening a Manager or a Lead for something the user asked it fo
         [result.isError, result.text.split("\n")[0]?.replace(/\b\d+s\b/, "0s")],
         [true, stop === "close" ? "This session is not registered with tropero, or has been closed." : "The user halted this session 0s ago: no tool of tropero runs here until the user resumes it."],
       );
-      // Không phiên host nào được tạo rồi dừng: lượt đầu của nó sẽ đã đọc lời người.
+      // No host session is created and then stopped: its first turn would already have read the user's words.
       assert.deepEqual([d.seats().includes("manager-1"), created], [false, 0]);
     }
   });
@@ -322,7 +317,6 @@ describe("a Chief opening a Manager or a Lead for something the user asked it fo
       (await d.start()).split("\n")[1],
       "It opened with the user's messages to you, unchanged, and with your part. It also took over the unfinished work that the Manager before it gave in this project.",
     );
-    // Tin đầu là lời mở của nó; tin thứ hai trao việc đang đứng.
     await until(async () => (await d.w.inboxOf(d.seat("manager-2"))).length === 2, "manager-2 to be handed the work");
     assert.match((await d.w.inboxOf(d.seat("manager-2")))[1] as string, /^\[tropero\] Automated system notice\. You are `manager-2`, the new Manager of this project\. The Manager before you gave work that is not finished\.[^\n]+\n- lead-2: work "Retry the login" on branch /);
     await quiesce(d.w);

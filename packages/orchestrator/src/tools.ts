@@ -15,7 +15,6 @@ const EVIDENCE_PARAMS = {
   offset: { type: "integer", minimum: 0, description: "Line to start from. Default 0." },
   limit: { type: "integer", minimum: 1, maximum: 200, description: "How many lines to return. Default 200." },
 } as const;
-/** Phần có cấu trúc của mọi lời giao: tiêu chí nhận, ràng buộc, làn ghi. Dùng chung cho giao mới, đổi việc và tiếp tục. */
 const TERMS_PARAMS = {
   acceptance: {
     type: "array",
@@ -40,7 +39,6 @@ const TERMS_PARAMS = {
       'The lane of an agent that changes files: the files or directories it may change, relative to the working directory, for example ["src/auth", "test/auth"]. No two running agents in the same directory may hold overlapping lanes. Leave it out for an agent that only reads; a writing agent without a lane holds all that you may change yourself.',
   },
 } as const;
-/** Cùng hình dạng, không lặp lại lời mô tả: tool đổi việc và tool tiếp tục luôn đi cùng `delegate_agent`. */
 const SAME = "As in delegate_agent.";
 const RETASK_PARAMS = {
   acceptance: { ...TERMS_PARAMS.acceptance, description: SAME },
@@ -58,8 +56,8 @@ const READ_EVIDENCE = {
 } as const;
 
 /**
- * `models`: các model được chọn cho từng lần giao (D52); rỗng thì lược đồ không có `model` và `thinking`.
- * `isolation`: thư mục của người gọi nằm trong một repo Git, nên agent có thể được cho worktree riêng (D78).
+ * `models`: models choosable per delegation (D52); empty means no `model` and `thinking` in the schema. `isolation`: the caller's
+ * folder is inside a Git repo, so the agent can get its own worktree (D78).
  */
 export function delegateTool(roster: string, maxActive: number, models: readonly string[], isolation = false, candidates = 1): ToolDefinition {
   return {
@@ -119,7 +117,6 @@ export function delegateTool(roster: string, maxActive: number, models: readonly
   };
 }
 
-/** Tool của một phiên có agent con. */
 export const OWNER_TOOLS: ToolDefinition[] = [
   {
     name: "list_agents",
@@ -224,7 +221,6 @@ export const OWNER_TOOLS: ToolDefinition[] = [
   READ_EVIDENCE,
 ];
 
-/** Tool của một agent có chủ. */
 export const AGENT_TOOLS: ToolDefinition[] = [
   {
     name: "report_result",
@@ -313,7 +309,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
 
 const STAFF_PARAM = { type: "string", description: "Name of a session you supervise, for example lead-2." } as const;
 
-/** Tool giám sát của Manager và Chief (D60): đọc sổ cái trước, transcript sau. */
+/** Supervision tools of the Manager and the Chief (D60): the ledger first, the transcript after. */
 export const LIST_STAFF: ToolDefinition = {
   name: "list_staff",
   description:
@@ -353,7 +349,7 @@ export const READ_STAFF_TRANSCRIPT: ToolDefinition = {
   },
 };
 
-/** `read_evidence` như ghế giám sát thấy nó: tham chiếu của nó tới từ `inspect_staff`, không từ kết quả nó nhận. */
+/** As a supervising seat sees it: its references come from `inspect_staff`, not from results it received. */
 export const STAFF_EVIDENCE: ToolDefinition = {
   ...READ_EVIDENCE,
   description:
@@ -367,7 +363,7 @@ export const STAFF_EVIDENCE: ToolDefinition = {
   },
 };
 
-/** Tool giao việc của Manager (D77). `maxOpen`: số phân công một dự án được mở cùng lúc (D82). */
+/** `maxOpen`: assignments a project may have open at once (D82). */
 export function delegateWorkTool(maxOpen: number): ToolDefinition {
   return {
     name: "delegate_work",
@@ -429,7 +425,7 @@ export const END_WORK: ToolDefinition = {
   inputSchema: { type: "object", additionalProperties: false, required: ["staff"], properties: { staff: STAFF_PARAM } },
 };
 
-/** Quyết định tích hợp của Manager (D75). `head` buộc quyết định vào đúng commit mà báo cáo đã nói tới. */
+/** `head` ties the decision to the exact commit the report talked about (D75). */
 export const INTEGRATE_BRANCH: ToolDefinition = {
   name: "integrate_branch",
   description:
@@ -446,7 +442,6 @@ export const INTEGRATE_BRANCH: ToolDefinition = {
   },
 };
 
-/** Tool nộp việc của một Lead mang phân công (D75). Lời khai theo đúng khuôn của `report_result`. */
 export const SUBMIT_WORK: ToolDefinition = {
   name: "submit_work",
   description:
@@ -485,7 +480,7 @@ export const SUBMIT_WORK: ToolDefinition = {
 const MAIL_TIMING =
   "a reply, if any, arrives later in a [tropero] message and starts a turn of yours. If you cannot go on without it, end your turn and say what you are waiting for; do not check for it in a loop, and do not send a message only to acknowledge one.";
 
-/** Thư hướng lên (D59): tới cấp trên hiện tại của ghế, nên không có tham số người nhận. */
+/** Mail up (D59): to the seat's current supervisor, so there is no recipient parameter. */
 export const MESSAGE_SUPERVISOR: ToolDefinition = {
   name: "message_supervisor",
   description:
@@ -501,7 +496,6 @@ export const MESSAGE_SUPERVISOR: ToolDefinition = {
   },
 };
 
-/** Thư hướng xuống (D59): chỉ tới cấp dưới trực tiếp. */
 export const MESSAGE_STAFF: ToolDefinition = {
   name: "message_staff",
   description:
@@ -516,7 +510,6 @@ export const MESSAGE_STAFF: ToolDefinition = {
   },
 };
 
-/** Kênh từ một ghế giám sát tới người (D104). */
 export const ASK_USER: ToolDefinition = {
   name: "ask_user",
   description:
@@ -532,7 +525,6 @@ export const ASK_USER: ToolDefinition = {
   },
 };
 
-/** Bản đọc môi trường của Chief (D98): cùng bảng với `tropero status --environment`. */
 export const LIST_ENVIRONMENT: ToolDefinition = {
   name: "list_environment",
   description:
@@ -546,7 +538,7 @@ export const LIST_ENVIRONMENT: ToolDefinition = {
   },
 };
 
-/** Chief mở một ghế cho một dự án (D100): lời người đi cùng nguyên văn; Chief chỉ viết phần của ghế đó. */
+/** The Chief opens a seat for a project (D100): the user's words go along verbatim; the Chief writes only the seat's part. */
 export const START_COORDINATOR: ToolDefinition = {
   name: "start_coordinator",
   description:
@@ -583,7 +575,7 @@ export const PREPARE_REPOSITORY: ToolDefinition = {
   },
 };
 
-/** `stop_hierarchy` (D102): Chief xin, người duyệt một phạm vi, tropero dừng mọi thứ trong phạm vi đó. Chỉ người cho chạy lại. */
+/** (D102) The Chief asks, the user approves a scope, tropero stops everything in it. Only the user lets it run again. */
 export const STOP_HIERARCHY: ToolDefinition = {
   name: "stop_hierarchy",
   description:
@@ -601,7 +593,7 @@ export const STOP_HIERARCHY: ToolDefinition = {
   },
 };
 
-/** Tool peer (D61): chỉ có khi `peers.enabled` bật, giữa các ghế cùng vai. */
+/** Peer tools (D61): only with `peers.enabled`, between seats of the same role. */
 export const LIST_PEERS: ToolDefinition = {
   name: "list_peers",
   description:
@@ -627,8 +619,8 @@ export const MESSAGE_PEER: ToolDefinition = {
 };
 
 /**
- * Tool peer khi kênh liên máy bật (D113): cùng tên, cùng tham số, thêm đúng điều một ghế cần biết về peer ở máy khác.
- * Ví dụ tên: `lead-1@devbox`.
+ * Peer tools when the cross-machine channel is on (D113): same names and parameters, plus what a seat must know about a peer on
+ * another machine. Example name: `lead-1@devbox`.
  */
 export const FAR_PEER_TOOLS: ReadonlyMap<string, ToolDefinition> = new Map(
   [
@@ -646,7 +638,6 @@ export const FAR_PEER_TOOLS: ReadonlyMap<string, ToolDefinition> = new Map(
   ].map((tool) => [tool.name, tool]),
 );
 
-/** Đọc một tham số chuỗi bắt buộc; lỗi nêu đúng tên trường để agent tự sửa. */
 export function requireText(input: Record<string, unknown>, tool: string, field: string): string {
   const value = input[field];
   if (typeof value !== "string" || value.trim() === "") {
@@ -660,7 +651,7 @@ export function optionalText(input: Record<string, unknown>, field: string): str
   return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
 }
 
-/** Ví dụ `"  Map   the auth module "` → `"Map the auth module"`, tối đa 80 ký tự. */
+/** Example: `" Map the auth module "` → `"Map the auth module"`, at most 80 characters. */
 export function cleanTitle(title: string): string {
   return title.replaceAll(/\s+/g, " ").trim().slice(0, TITLE_MAX);
 }
@@ -674,7 +665,6 @@ export function parseLimit(input: Record<string, unknown>, tool: string, fallbac
   return Math.min(value, max);
 }
 
-/** Đọc một danh sách chuỗi tuỳ chọn, ví dụ `files`. Sai kiểu thì báo đúng tên trường. */
 export function optionalList(input: Record<string, unknown>, tool: string, field: string, max: number): string[] {
   const value = input[field];
   if (value === undefined || value === null) return [];
@@ -687,7 +677,6 @@ export function optionalList(input: Record<string, unknown>, tool: string, field
   return (value as string[]).map((item) => item.trim());
 }
 
-/** Đọc một danh sách chuỗi bắt buộc, ví dụ `acceptance`. Thiếu hoặc rỗng thì báo đúng tên trường kèm một ví dụ. */
 export function requireList(input: Record<string, unknown>, tool: string, field: string, max: number): string[] {
   const list = optionalList(input, tool, field, max);
   if (list.length > 0) return list;
@@ -699,7 +688,6 @@ export function requireList(input: Record<string, unknown>, tool: string, field:
   });
 }
 
-/** Đọc một số nguyên không âm tuỳ chọn, ví dụ `offset`. */
 export function optionalCount(input: Record<string, unknown>, tool: string, field: string, fallback: number, max: number): number {
   const value = input[field];
   if (value === undefined || value === null) return fallback;
@@ -709,8 +697,7 @@ export function optionalCount(input: Record<string, unknown>, tool: string, fiel
   return Math.min(value, max);
 }
 
-/** Đọc `status` của `report_result`. */
-/** Đọc `candidates` của `delegate_agent`: số agent cho cùng một việc (D79), hoặc `null` khi lời giao là một agent. Trần do người đặt được kiểm ở nơi mở nhóm. */
+/** `null` when the brief is for one agent (D79). The user's cap is checked where the group opens. */
 export function parseCandidates(input: Record<string, unknown>, tool: string): number | null {
   const value = input.candidates;
   if (value === undefined || value === null || value === 1) return null;
@@ -718,7 +705,6 @@ export function parseCandidates(input: Record<string, unknown>, tool: string): n
   throw new TroperoError({ category: "invalid_request", operation: `tool.${tool}`, message: '"candidates" must be a whole number, 2 or more.', nextAction: "Leave it out to start one agent." });
 }
 
-/** Đọc `isolation` của `delegate_agent`: `true` khi agent được cho worktree riêng (D78). */
 export function parseIsolation(input: Record<string, unknown>, tool: string): boolean {
   const value = input.isolation;
   if (value === undefined || value === null) return false;
@@ -742,7 +728,7 @@ export function parseOutcome(input: Record<string, unknown>, tool: string): Agen
   });
 }
 
-/** Đọc `criteria` của `report_result`. Chỉ kiểm kiểu ở đây; đối chiếu với lời giao là việc của `reportResult`. */
+/** Types only here; matching against the brief is `reportResult`'s job. */
 export function parseCriteria(input: Record<string, unknown>, tool: string): CriterionClaim[] {
   const value = input.criteria;
   const invalid = (message: string) =>
@@ -765,8 +751,8 @@ export function parseCriteria(input: Record<string, unknown>, tool: string): Cri
 }
 
 /**
- * Định nghĩa của các tool không đổi theo phiên, tra theo tên (D106). Ba tool dựng theo phiên không nằm ở đây: `delegate_agent`,
- * `delegate_work`, và `read_evidence` (ghế giám sát thấy một lời mô tả khác).
+ * Tool definitions that do not vary by session, by name (D106). Three are built per session and are not here: `delegate_agent`,
+ * `delegate_work`, and `read_evidence` (a supervising seat sees another description).
  */
 export const FIXED_TOOLS: ReadonlyMap<string, ToolDefinition> = new Map(
   [...AGENT_TOOLS, ...OWNER_TOOLS, LIST_STAFF, INSPECT_STAFF, READ_STAFF_TRANSCRIPT, MESSAGE_STAFF, INTEGRATE_BRANCH, STOP_LEAD, END_WORK, SUBMIT_WORK, MESSAGE_SUPERVISOR, ASK_USER, LIST_ENVIRONMENT, START_COORDINATOR, PREPARE_REPOSITORY, STOP_HIERARCHY, LIST_PEERS, MESSAGE_PEER]

@@ -5,7 +5,6 @@ import { renderAudit } from "@tropero/orchestrator";
 import { DONE, TOOLS, busy, definition, nest, quiesce, reply, rosterOf, until, world } from "./world.ts";
 
 const TREE = rosterOf(definition("builder", { agents: ["scout"] }), definition("scout", { capabilities: ["read", "search"] }));
-/** Giờ, quãng và số lượt đổi theo từng lần chạy: bỏ khỏi phép so. */
 const steady = (text: string) =>
   text
     .replaceAll(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}Z/g, "<time>")
@@ -13,8 +12,9 @@ const steady = (text: string) =>
     .replaceAll(/\b\d+ turns?\b/g, "<turns>");
 
 /**
- * Người nói với lead-1; lead-1 giao builder-1; builder-1 giao scout-1. scout-1 hỏi và được builder-1 trả lời, được chỉ dẫn thêm,
- * rồi báo cáo; người chỉ dẫn builder-1 từ dòng lệnh; builder-1 gửi kèm kết quả của scout-1 trong báo cáo của nó.
+ * The user speaks to lead-1; lead-1 delegates to builder-1; builder-1 delegates to scout-1. scout-1 asks and builder-1 answers,
+ * gets more guidance, then reports; the user guides builder-1 from the command line; builder-1 attaches scout-1's result to its
+ * own report.
  */
 async function threeLevels() {
   const w = await world({}, { ...TOOLS, rosterFor: () => TREE });
@@ -83,7 +83,6 @@ describe("tropero audit", () => {
         "The task, as builder-1 wrote it:",
         "  [[sleep:600]] Reply with exactly Y and nothing else.",
         "Acceptance:\n- A1: The task is done.",
-        // Ràng buộc của lời giao phía trên đi xuống theo từng tầng.
         "Constraints:\n- Do not touch billing.",
         "It was given no files to change.",
         "The user's words tropero passed down with it: intent:1. They go with every task; they do not show who asked for this one.",
@@ -103,7 +102,6 @@ describe("tropero audit", () => {
       ].join("\n"),
     );
     assert.equal(sections.length, 5);
-    // Bản cho máy mang đúng các mốc mà bản cho người in ra.
     const [first, second] = report.chain;
     assert.ok(first && second && first.result && second.result);
     assert.ok(first.givenAt <= second.givenAt && second.result.at <= first.result.at, "the inner task lies within the outer one");
@@ -153,7 +151,7 @@ describe("tropero audit", () => {
     assert.equal(seat[4], "Messages with other sessions\n- <time> manager-1 to lead-1 (read):\n  Hold the release until Friday.");
     assert.equal(seen(), untouched);
 
-    // Kết quả có chủ đã đóng trước khi nhận: chuỗi nói rõ là nó không bao giờ tới, không nói "chưa gửi".
+    // A result whose owner closed before receiving it: the chain says it never arrived, not "not sent yet".
     const builder = w.ledger.findSessionByHandle("builder-1");
     assert.ok(builder);
     const leaf = await nest(w, builder, "leaf-1", reply("LEAF"));
@@ -176,7 +174,6 @@ describe("tropero audit", () => {
     const manager = await w.orchestrator.openSeat({ role: "manager", provider: "fake/model", cwd: "/tmp" });
     await w.say("Rename the endpoints.");
     await w.delegate("scout", "First", busy("A", 3_000));
-    // Người nói thêm, rồi Manager viết cho Lead; hai việc sau đó đều mang cùng một bản lời của người.
     await w.say("Also update the docs.");
     await w.ok(manager, "message_staff", { staff: "lead-1", message: "lead-2 is changing the same API: freeze the route names." });
     await until(() => w.ledger.unreceivedMail(w.lead.id).length === 0, "the lead to read the message");

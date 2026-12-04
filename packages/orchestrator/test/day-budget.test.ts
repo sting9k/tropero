@@ -14,14 +14,19 @@ const TO_USER = `Wait until then, or allow more for today with "${MORE}".`;
 const NEW_DAY = "[tropero] Automated system notice. New work is taken again: a new day began, and the daily token limit of this environment counts from zero. What was refused at the limit was not kept: give it again if it is still needed.";
 const RAISED = "[tropero] Automated system notice. New work is taken again: the user raised today's token limit of this environment. What was refused at the limit was not kept: give it again if it is still needed.";
 
-/** Một môi trường có trần 30k token mỗi ngày, cảnh báo ở 24k. Trần của nhiệm vụ và của cây tắt, trừ khi ca đặt chúng. */
+/**
+ * An environment with a daily cap of 30k tokens and a warning at 24k. Task and tree caps are off unless the case sets them.
+ */
 async function capped(limits: Partial<OrchestratorLimits> = {}, extra: Tuning = {}, host: Parameters<typeof world>[0] = {}) {
-  // Lời của người không được chép xuống, để chỉ thị `[[tokens:…]]` không lọt vào lời giao.
+  // The user's words are not copied, so the `[[tokens:…]]` directive does not leak into briefs.
   const w = await world(host, { ...TOOLS, rosterFor: () => TREE, ...extra, limits: { intentMaxChars: 0, taskMaxTokens: 0, treeMaxTokens: 0, environmentTokensPerDay: 30_000, ...limits } });
   return { w, ...toNoon(w) };
 }
 
-/** Lead dùng chừng này token trong một lượt. Chờ tới khi sổ cái đã cộng, mà không hỏi trần ngày: hỏi là làm nó tự xét lại. */
+/**
+ * The Lead spends this many tokens in one turn. Waits until the ledger has added them, without asking the day cap: asking makes it
+ * re-check itself.
+ */
 const spend = async (w: World, tokens: number) => {
   const used = () => w.ledger.getTree(w.lead.id).tokens;
   const before = used();
@@ -36,7 +41,6 @@ const refused = async (w: World, caller: SessionRow, tool: string, args: Record<
   assert.equal(result.isError, true, result.text);
   return result.text;
 };
-/** Lời từ chối mà chính người nhận được: lỗi của lệnh, không phải câu trả lời của một tool. */
 const refusedUser = async (attempt: Promise<unknown>) => {
   let caught: unknown;
   await attempt.catch((error: unknown) => (caught = error));
@@ -94,7 +98,6 @@ describe("the daily token limit of the whole environment", () => {
     assert.deepEqual(shown(), []);
     await spend(w, 2_000);
     assert.deepEqual(called(), ["environment_warned"], "the user is called when the day comes close, not at the next sweep");
-    // Cây của lead-1: hai nhiệm vụ còn 40k theo trần nhiệm vụ, cây còn 25k. Cây của lead-2: một nhiệm vụ còn 20k, cây còn 50k.
     assert.deepEqual(shown(), [
       [
         "budget",
@@ -112,7 +115,6 @@ describe("the daily token limit of the whole environment", () => {
 
     await spend(w, 6_000);
     assert.deepEqual(called(), ["environment_warned", "environment_closed"]);
-    // Cây của lead-1 còn 19k. Cây của lead-2 nay có hai nhiệm vụ: 40k.
     assert.deepEqual(shown(), [
       [
         "budget",
@@ -148,16 +150,15 @@ describe("the daily token limit of the whole environment", () => {
     const [typedFor, viaAgent, gone, quiet] = [await seat(), await seat(), await seat(), await seat()];
     const helper = await w.delegate("builder", "Help", busy("H", 5_000), { writes: ["docs"] }, viaAgent);
     await spend(w, 31_000);
-    // lead-1 bị từ chối hai lần, và agent của nó một lần: một ghế, một tin. Với lead-2 thì chính người bị từ chối, không phải ghế.
+    // lead-1 is refused twice and its agent once: one seat, one message. For lead-2 it is the user who is refused, not the seat.
     await refused(w, w.lead, "delegate_agent", TASK);
     await refused(w, w.lead, "delegate_agent", TASK);
     await refused(w, builder, "delegate_agent", TASK);
     await refusedUser(w.orchestrator.callAsUser({ session: "lead-2", tool: "delegate_agent", args: TASK }));
-    // Ở cây của lead-3 chỉ agent bị từ chối: ghế của cây đó được báo.
     await refused(w, helper, "delegate_agent", TASK);
     await refused(w, gone, "delegate_agent", TASK);
     await w.orchestrator.closeSeat({ session: "lead-4" });
-    // Phần người cho thêm chỉ tính cho ngày đó. 500 chưa đủ để mở cửa.
+    // What the user adds counts for that day only. 500 is not enough to reopen.
     assert.equal(w.orchestrator.addEnvironmentBudget(500).state, "closed");
     assert.deepEqual(await reopened(w, w.lead), []);
 
@@ -173,7 +174,7 @@ describe("the daily token limit of the whole environment", () => {
     await quiesce(w);
     assert.deepEqual(await reopened(w, w.lead), [NEW_DAY], "told once");
     assert.deepEqual(await reopened(w, viaAgent), [NEW_DAY], "the seat is told when only an agent of its tree was refused");
-    // Agent đang giữa một lượt dài, nên tin gửi nó chưa vào transcript: đọc thẳng những gì tropero đã viết cho từng phiên.
+    // The agent is in a long turn, so messages to it are not in the transcript yet: read what tropero wrote for each session directly.
     const written = (session: SessionRow) => w.ledger.messagesTo(session.id, "day_budget", 0).length;
     assert.deepEqual([written(builder), written(helper)], [0, 0], "an agent is not told: its seat is");
     assert.deepEqual([written(typedFor), written(quiet)], [0, 0], "a seat that was not refused is told nothing");

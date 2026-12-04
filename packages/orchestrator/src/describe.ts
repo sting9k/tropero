@@ -4,9 +4,8 @@ import { describeAge, plural, quoteAgentText, truncateMiddle } from "./messages.
 import type { AgentState, AgentView, CandidateDelegation, Decision, Delegation, Integration, Landing, StopReport, Submitted, WorkEnd } from "./types.ts";
 import type { Delegated } from "./work.ts";
 
-// Câu trả lời của tool, viết cho agent đọc: chuyện gì vừa xảy ra và nên làm gì tiếp.
+// Tool replies written for an agent to read: what just happened and what to do next.
 
-/** Biên nhận của một lần giao việc. */
 export function describeDelegation(delegation: Delegation, title: string): string {
   const lines = [
     `Accepted: ${delegation.handle} (${delegation.definition} on ${delegation.provider}${delegation.thinking ? `, reasoning ${delegation.thinking}` : ""}) is now working on "${title}".`,
@@ -30,7 +29,6 @@ export function describeDelegation(delegation: Delegation, title: string): strin
   return lines.join("\n");
 }
 
-/** Câu trả lời của `delegate_agent` có `candidates` (D79, D91). */
 export function describeCandidates(group: CandidateDelegation): string {
   const first = group.started[0] as Delegation;
   const names = group.started.map((agent) => agent.handle).join(", ");
@@ -57,10 +55,8 @@ const STATE_NOTES: Record<AgentState, string> = {
   unknown: "unknown; the agent host is unreachable",
 };
 
-/** Ứng viên đã xong trong lúc nhóm của nó chưa có bảng. */
 const COMPARED_NOTE = "finished; it will be in the comparison of the candidates, not in a result of its own";
 
-/** Ví dụ một dòng: `- scout-3 (scout) "Map the auth module": working, 2m`. */
 export function describeAgents(agents: AgentView[]): string {
   if (agents.length === 0) return "No agents are working for you.";
   const lines = agents.map((agent) => {
@@ -74,7 +70,6 @@ export function describeAgents(agents: AgentView[]): string {
   return `${agents.length === 1 ? "1 agent" : `${agents.length} agents`}:\n${lines.join("\n")}\n${footer}`;
 }
 
-/** Biên nhận dừng: nói rõ agent nào đã dừng, agent nào chưa, và agent bị dừng đã nói gì sau cùng. */
 export function describeStop(agent: string, report: StopReport, maxChars: number): ToolResult {
   const lines: string[] = [];
   if (report.stopped.includes(agent)) {
@@ -88,7 +83,6 @@ export function describeStop(agent: string, report: StopReport, maxChars: number
   return { isError: true, text: lines.join("\n") };
 }
 
-/** Một lần dừng không trọn: ai chưa dừng được và vì sao, ai đã dừng. */
 export function stopFailures(report: StopReport): string[] {
   return [
     ...report.failed.map((failure) => `Could not stop ${failure.handle}: ${failure.reason}`),
@@ -97,7 +91,6 @@ export function stopFailures(report: StopReport): string[] {
   ];
 }
 
-/** Lỗi viết cho agent đọc: chuyện gì xảy ra và nên làm gì tiếp. */
 export function describeError(error: unknown): string {
   if (isTroperoError(error)) {
     if (error.category === "internal_failure") return `tropero failed internally: ${error.message}`;
@@ -106,7 +99,6 @@ export function describeError(error: unknown): string {
   return `tropero failed internally: ${error instanceof Error ? error.message : String(error)}`;
 }
 
-/** Câu trả lời của `delegate_work`: việc đã được ghi, và điều gì xảy ra tiếp mà không cần Manager làm gì. */
 export function describeDelegatedWork(done: Delegated): string {
   return [
     `Accepted: ${done.handle} will carry out "${done.title}" on branch ${done.branch}, which starts from ${done.target} at ${done.base.slice(0, 10)}.`,
@@ -117,7 +109,6 @@ export function describeDelegatedWork(done: Delegated): string {
 
 const sha = (commit: string) => commit.slice(0, 10);
 
-/** Câu trả lời của `submit_work`: tropero sẽ kiểm gì, và Lead làm gì trong lúc chờ. */
 export function describeSubmitted(done: Submitted): string {
   const lane = done.lane && !(done.lane.length === 1 && done.lane[0] === ".") ? `that it changed only files under ${done.lane.join(", ")}; ` : "";
   const gates =
@@ -133,7 +124,6 @@ export function describeSubmitted(done: Submitted): string {
   ].join("\n");
 }
 
-/** Một lần nộp đã có quyết định đang ở đâu, nói với người đã quyết. `you`: người đọc là người dùng, không phải Manager. */
 export function describeLanding(landing: Landing, work: { handle: string; branch: string }, you: boolean): string {
   switch (landing.state) {
     case "integrated":
@@ -159,12 +149,10 @@ export function describeLanding(landing: Landing, work: { handle: string; branch
   }
 }
 
-/** Câu trả lời của `integrate_branch`. */
 export function describeIntegration(done: Integration): string {
   return describeLanding(done.landing, done, false);
 }
 
-/** Câu trả lời của `stop_lead`. */
 export function describeWorkStop(done: { handle: string; stopped: string[]; failed: string[] }): ToolResult {
   const lines = [
     `Stopped the work of ${done.handle}: the turn it was in is cancelled${done.stopped.length > 0 ? `, and ${plural(done.stopped.length, "agent", "agents")} in its tree ${done.stopped.length === 1 ? "was" : "were"} stopped (${done.stopped.join(", ")})` : "; it had no agents at work"}.`,
@@ -174,7 +162,6 @@ export function describeWorkStop(done: { handle: string; stopped: string[]; fail
   return done.failed.length > 0 ? { isError: true, text: lines.join("\n") } : { text: lines.join("\n") };
 }
 
-/** Câu trả lời của `end_work`: ghế đã đóng, và worktree của nó ra sao. */
 export function describeWorkEnd(end: WorkEnd): string {
   const closed = `Ended the work "${end.title}": ${end.handle} is closed.`;
   const outcome = end.outcome;
@@ -194,13 +181,13 @@ export function describeWorkEnd(end: WorkEnd): string {
   }
 }
 
-// Câu trả lời cho người sau một việc họ vừa làm trên hàng chờ. Dòng lệnh và mọi giao diện khác in đúng các câu này (D123).
+// Replies to the user after an action on the queue. The command line and every other interface print exactly these sentences
+// (D123).
 
-/** Kết cục của `tropero approve` hay `tropero deny`. `reason`: người có kèm lý do khi từ chối không. */
 export function describeDecision(done: Decision, said: { reason: boolean }): string {
   if (done.kind === "request") {
     const told = said.reason ? "your reason, in your words" : "that you refused, with no reason given";
-    // Mục tropero tự đặt cho một sự kiện từ ngoài (D115) không có phiên nào chờ kết cục.
+    // An item tropero put for an outside event (D115) has no session waiting for the outcome.
     if (done.state === "denied") return `Denied item ${done.id}: ${done.what} does not happen.${done.askedBy === null ? "" : ` ${done.askedBy} is told ${told}.`}`;
     if (done.state === "running") {
       return `Approved item ${done.id}: tropero is ${done.what}, and it is taking a while. ${done.askedBy === null ? "" : `${done.askedBy} is told when it ends; `}"tropero approve ${done.id}" prints the outcome once there is one.`;
@@ -217,7 +204,6 @@ export function describeDecision(done: Decision, said: { reason: boolean }): str
   return `Approved item ${done.id}: ${done.what} is removed, with the files that existed only there.${kept}`;
 }
 
-/** Kết cục của `tropero answer`: trả lời thay chủ của một agent, hoặc trả lời một ghế đã hỏi người. */
 export function describeAnswer(done: { handle: string; owner: string | null; closed?: number }): string {
   if (done.closed) return `Answer sent to ${done.handle}: it reads it at the start of its next turn. ${done.closed === 1 ? "Its question is" : `Its ${done.closed} questions are`} closed.`;
   return `Answer sent. ${done.handle} continues its task${done.owner ? `; ${done.owner} is told that you answered` : ""}.`;

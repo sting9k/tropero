@@ -5,9 +5,9 @@ import type { InboxItem } from "./types.ts";
 const DAY_MS = 24 * 60 * 60_000;
 
 /**
- * Lời gọi người (D103). Mọi thứ đang chờ người là một mục của hàng chờ (`tropero inbox`), bất kể loại: câu hỏi hết bậc, cảnh báo,
- * trần token, lời khuyên đổi phiên, mục duyệt. Mỗi mục được gọi ngay lúc nó xuất hiện, rồi nhắc lại với quãng chờ gấp đôi sau mỗi
- * lần, nhiều nhất một ngày một lần, cho tới khi nó rời hàng chờ. Số lần đã gọi nằm trong sổ cái: khởi động lại không gọi dồn.
+ * Calls the user (D103) about every item in the queue (`tropero inbox`), whatever its kind. An item is called the moment it
+ * appears, then again with the wait doubled each time, at most once a day, until it leaves the queue. The call count lives in the
+ * ledger, so a restart does not call everything again.
  */
 export class HumanCalls {
   private readonly deps: { ledger: Ledger; clock: Clock; repeatMs(): number; waiting(): InboxItem[]; notify(item: InboxItem): void };
@@ -16,7 +16,6 @@ export class HumanCalls {
     this.deps = deps;
   }
 
-  /** Gọi người về mọi mục tới hạn, và quên các mục đã rời hàng chờ. Chạy khi có thứ mới chờ người, và theo nhịp quét. */
   sweep(): void {
     const { ledger } = this.deps;
     const waiting = this.deps.waiting().filter((item) => item.needsYou);

@@ -37,7 +37,6 @@ describe("the user acting from the command line", () => {
     assert.match(told, /\nThe user took those actions from the command line, in your place\. Do not repeat or undo them: plan from the state each one reports\./);
     assert.equal(await w.deliveries("builder-1"), 0, "a stopped agent delivers no result message");
 
-    // Dừng bởi người là một lần dừng sạch: chủ tiếp tục được agent đó nếu người bảo vậy.
     await w.ok(w.lead, "resume_agent", { ref: "result:builder-1#2", task: busy("Z", 5_000), acceptance: [DONE] });
     await quiesce(w);
   });
@@ -84,7 +83,7 @@ describe("the user acting from the command line", () => {
     await w.report(scout as never, "MAPPED");
     await until(async () => (await w.deliveries("scout-1")) === 1, "the result reaches the lead");
 
-    // Tool của agent là lời của chính agent; người không nói thay nó được.
+    // An agent's tools are the agent's own words; the user cannot speak for it.
     const builder = await w.delegate("builder", "Build", busy("Y", 5_000));
     await assert.rejects(
       w.orchestrator.callAsUser({ session: builder.handle as string, tool: "report_result", args: {} }),
@@ -124,7 +123,7 @@ describe("the mode a lead is opened in", () => {
     const w = await world();
     const lead = await w.orchestrator.openSeat({ role: "lead", provider: "fake/model", cwd: "/tmp", mode: "orchestrate" });
 
-    // Thứ thực thi là bộ tool của phiên, không phải lời dặn.
+    // What enforces it is the session's tool set, not the instruction.
     const spec = w.host.specOf(lead.hostSessionId);
     assert.deepEqual(spec?.capabilities, ["read", "search", "skills"]);
     assert.match(spec?.systemPrompt ?? "", /\n- You coordinate and do not carry out the work: this session can read and search, but has no tools to change files or run commands\. Every edit, every command and every test run goes to an agent; put small related steps into one task rather than one agent each\./);
@@ -166,7 +165,7 @@ describe("the user acting from the command line while other things happen", () =
     const w = await world({}, TOOLS);
     await w.say("Please build the importer.");
     const scout = await w.delegate("scout", "Map A", busy("A", 5_000));
-    // Một lần đọc lời của người đang chờ transcript của Lead đúng lúc người gõ lệnh.
+    // A read of the user's words is waiting on the Lead's transcript right when the user types the command.
     const read = w.host.readTranscript.bind(w.host);
     let slowed = false;
     w.host.readTranscript = async (id, options) => {
@@ -191,7 +190,8 @@ describe("the user acting from the command line while other things happen", () =
     const w = await world({}, TOOLS);
     const slow = await w.delegate("scout", "Map A", busy("A", 5_000));
     const quick = await w.delegate("scout", "Map B", busy("B", 150));
-    // scout-2 báo cáo xong đúng lúc scout-1 đang được dừng trên host: kết quả của nó được ghi ngay sau lượt dừng đó, trước lượt dừng chính nó.
+    // scout-2 finishes its report right while scout-1 is being stopped on the host: its result is recorded right after that stop,
+    // before its own.
     const terminate = w.host.terminate.bind(w.host);
     let once = false;
     w.host.terminate = async (id) => {

@@ -5,12 +5,12 @@ import { describe, it } from "node:test";
 import type { AssignmentRow, SessionRow, SubmissionRow } from "@tropero/ledger";
 import { DONE, MINUTE, TOOLS, busy, commit, project, quiesce, repo, seeded, sh, until, world } from "./world.ts";
 
-/** Cổng của cả hai dự án: không file nào dưới `parts/` được mang chữ BROKEN. */
+/** The gate of both projects: no file under `parts/` may contain BROKEN. */
 const GATE = { name: "parts", run: "! grep -rqs BROKEN parts" };
 const CLAIMS = { criteria: [{ id: "A1", status: "met", evidence: "Read the file after writing it." }], gaps: "none" };
 const TURN_MS = 400;
 
-/** Các file dưới `parts/` mang chữ BROKEN ở một commit. `git grep` thoát với mã 1 khi không file nào khớp. */
+/** Files under `parts/` that contain BROKEN at a commit. `git grep` exits 1 when no file matches. */
 function broken(dir: string, at: string): string[] {
   try {
     return sh(dir, "grep", "-l", "BROKEN", at, "--", "parts").split("\n");
@@ -26,7 +26,8 @@ describe("a long run of Managers giving work in several projects", () => {
     const random = seeded(20261209);
     const chance = (of: number) => random() * of < 1;
     const home = project();
-    // Dự án thứ nhất chỉ fast-forward: nhánh đích đổi thì Lead phải rebase. Dự án thứ hai để tropero dựng commit merge.
+    // The first project is fast-forward only: when the target branch moves, the Lead must rebase. The second lets tropero build a
+    // merge commit.
     const dirs = [repo({ gates: [GATE] }), repo({ gates: [GATE], integration: { mode: "merge" } })];
     const w = await world({}, { ...TOOLS, candidates: 2, trusted: () => true, work: { dir: home }, limits: { maxOpenAssignments: 3 } });
     const managers: SessionRow[] = [];
@@ -43,11 +44,8 @@ describe("a long run of Managers giving work in several projects", () => {
     interface Piece {
       at: number;
       handle: string;
-      /** Lần commit kế tiếp của Lead có làm hỏng cổng không. */
       breaks: boolean;
-      /** Người không còn muốn việc này: Manager kết thúc nó thay vì tích hợp. */
       unwanted: boolean;
-      /** Lần nộp cuối cùng mà ca kiểm đã xử lý, để mỗi lần trả về chỉ được sửa một lần. */
       handled: number;
       end: "integrated" | "unwanted" | "never_started" | null;
     }
@@ -56,14 +54,13 @@ describe("a long run of Managers giving work in several projects", () => {
     const kill = async () => {
       const dying = w.orchestrator;
       w.crash();
-      // `crash` dừng các lệnh Git và cổng đang chạy, nhưng không cắt được vòng xử lý đang dở trong cùng tiến trình này. Một tiến trình
-      // chết thật thì không còn vòng nào chạy: chờ vòng đó dừng rồi mới dựng lại, để hai bộ điều phối không cùng ghi một sổ cái.
+      // `crash` stops running Git commands and gates, but cannot cut a pump round in progress in this same process. A process that
+      // really died runs no more rounds: wait for that round to stop before rebuilding, so two orchestrators never write one ledger.
       await dying.settled();
       await w.boot();
       seen.kills++;
     };
 
-    /** Lead giao một phần việc cho một agent có worktree riêng, rồi ghép nhánh của agent đó vào nhánh của mình. */
     const viaAgent = async (lead: SessionRow, file: string) => {
       const agent = await w.delegate("implementer", `Write ${file}`, busy("OK", TURN_MS), { isolation: "worktree" }, lead);
       commit(agent.cwd, file, "OK\n");
@@ -72,7 +69,6 @@ describe("a long run of Managers giving work in several projects", () => {
       sh(lead.cwd, "merge", "-q", "--no-edit", `tropero/${agent.handle}`);
       seen.isolated++;
     };
-    /** Lead cho hai ứng viên làm cùng một phần, chờ bảng, rồi ghép một bản. */
     const viaCandidates = async (lead: SessionRow, file: string) => {
       const before = w.ledger.childrenOf(lead.id).length;
       await w.ok(lead, "delegate_agent", { agent_type: "implementer", title: `Write ${file}`, task: busy("OK", TURN_MS), acceptance: [DONE], candidates: 2 });
@@ -85,7 +81,6 @@ describe("a long run of Managers giving work in several projects", () => {
       seen.contests++;
     };
 
-    /** Một bước của một phần việc: Lead hoặc Manager làm điều kế tiếp mà trạng thái trong sổ cái đòi. */
     const step = async (piece: Piece) => {
       const assignment = store.assignmentNamed(piece.handle) as AssignmentRow;
       if (assignment.state === "failed") return void (piece.end = "never_started");
@@ -113,7 +108,6 @@ describe("a long run of Managers giving work in several projects", () => {
         await w.ok(lead, "submit_work", CLAIMS);
       } else if (submission.state === "waiting") {
         if (piece.unwanted) {
-          // Lead để lại một file Git không giữ: việc gỡ worktree phải chờ người, và người duyệt.
           writeFileSync(path.join(lead.cwd, "notes.txt"), "scratch\n");
           await w.ok(manager, "end_work", { staff: piece.handle });
           piece.end = "unwanted";
@@ -123,7 +117,6 @@ describe("a long run of Managers giving work in several projects", () => {
         piece.end = "integrated";
       }
     };
-    /** Người duyệt mọi mục đang chờ: ở ca này chỉ có việc gỡ worktree còn file chưa commit. */
     const approve = async () => {
       for (const item of w.orchestrator.inbox().filter((entry) => entry.kind === "approval")) {
         const [, id, branch] = /tropero approve (\d+) (\S+)/.exec(item.next.join("\n")) as RegExpExecArray;
@@ -139,12 +132,10 @@ describe("a long run of Managers giving work in several projects", () => {
         const answer = await w.ok(manager, "delegate_work", { title: `Part ${pieces.length + 1}`, goal: "Write one file under parts/.", acceptance: ["The file exists."] });
         pieces.push({ at, handle: /^Accepted: (lead-\d+) /.exec(answer)?.[1] as string, breaks: chance(3), unwanted: chance(7), handled: 0, end: null });
       }
-      // Có khi tiến trình chết lúc worktree còn đang dựng.
       if (chance(6)) await kill();
       await w.orchestrator.settled();
       for (const piece of pieces.filter((entry) => entry.end === null)) {
         await step(piece);
-        // Và có khi chết giữa lúc một lần nộp đang được xét hay đang được ghi vào nhánh đích.
         if (chance(9)) await kill();
       }
       await approve();
@@ -152,7 +143,6 @@ describe("a long run of Managers giving work in several projects", () => {
       await w.orchestrator.pump({ full: true });
       await w.orchestrator.settled();
     }
-    // Vài vòng quét nữa cho các worktree còn chờ lượt gỡ.
     await until(
       async () => {
         await approve();
@@ -173,7 +163,8 @@ describe("a long run of Managers giving work in several projects", () => {
     );
 
     for (const [at, dir] of dirs.entries()) {
-      // Mọi giá trị nhánh đích từng có, theo reflog của Git: ngoài commit đầu, mỗi cái là một lần tích hợp có cổng đạt trên đúng commit đó.
+      // Every value the target branch ever had, from Git's reflog: besides the first commit, each one is an integration whose gate
+      // passed on exactly that commit.
       const tips = sh(dir, "reflog", "show", "--format=%H", "refs/heads/main").split("\n").filter((tip) => tip !== first[at]);
       const integrated = pieces
         .filter((piece) => piece.at === at)
@@ -189,7 +180,6 @@ describe("a long run of Managers giving work in several projects", () => {
         );
         assert.deepEqual(broken(dir, submission.candidate as string), [], `nothing under parts/ is broken at ${submission.candidate}`);
       }
-      // Việc đã tích hợp có file của nó trên nhánh đích; việc người không còn muốn thì không, và commit của nó còn ở ref lưu.
       for (const piece of pieces.filter((entry) => entry.at === at)) {
         const onMain = sh(dir, "ls-tree", "-r", "--name-only", "main", "--", `parts/${piece.handle}.txt`) !== "";
         assert.equal(onMain, piece.end === "integrated", `${piece.handle} (${piece.end})`);

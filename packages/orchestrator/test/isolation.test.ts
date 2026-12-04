@@ -10,7 +10,7 @@ import { DONE, KEPT, MINUTE, TOOLS, WORK, busy, commit, project, quiesce, reply,
 const ISOLATED = { isolation: "worktree" };
 const TURN_MS = 2_000;
 
-/** Một Lead thường trong một repo Git thật, trên một máy có thư mục của tropero. Repo có `src/app.ts` và `docs/guide.md`. */
+/** A plain Lead in a real Git repo, on a machine with a tropero folder. The repo has `src/app.ts` and `docs/guide.md`. */
 async function bench(options: { declare?: unknown; tuning?: Tuning } = {}) {
   const dir = repo(options.declare);
   commit(dir, "src/app.ts", "export const app = 1;\n");
@@ -19,17 +19,15 @@ async function bench(options: { declare?: unknown; tuning?: Tuning } = {}) {
   const w = await world({}, { ...TOOLS, ...options.tuning, trusted: () => true, work: { dir: home } });
   const lead = await w.orchestrator.openSeat({ role: "lead", provider: "fake/model", cwd: dir });
   /**
-   * Giao một việc cho một implementer có worktree riêng. Lượt của nó kéo dài `TURN_MS`: ca kiểm đóng vai agent (commit, báo cáo)
-   * trong quãng đó, và kết quả tới Lead khi lượt hết.
+   * Gives a task to an implementer with its own worktree. Its turn lasts `TURN_MS`: the case plays the agent (commit, report) during
+   * that span, and the result reaches the Lead when the turn ends.
    */
   const isolated = (title: string, extra: Record<string, unknown> = {}) => w.delegate("implementer", title, busy("OK", TURN_MS), { ...ISOLATED, ...extra }, lead);
-  /** Kết quả mới nhất của một agent như Lead đọc nó: phần giữa thẻ mở và thẻ đóng. */
   const resultOf = async (handle: string) => {
     const find = async () => (await w.inboxOf(lead)).join("\n").split(`<agent-result agent="${handle}" `).at(-1);
     await until(async () => (await w.inboxOf(lead)).join("\n").includes(`<agent-result agent="${handle}" `), `the result of ${handle} to reach the Lead`, 3 * TURN_MS);
     return ((await find()) as string).split("</agent-result>")[0] as string;
   };
-  /** Một vòng quét đầy đủ sau khi đồng hồ đã qua quãng thử lại của việc gỡ. */
   const sweep = async () => {
     w.advance(2 * MINUTE);
     await w.orchestrator.pump();
@@ -69,7 +67,7 @@ describe("an agent given a worktree of its own", () => {
     );
     assert.match(await s.w.ok(s.lead, "inspect_agent", { agent: "implementer-1" }), new RegExp(`\\nIt works in a worktree of its own: ${agent.cwd}, on branch tropero/implementer-1, which started from ${base.slice(0, 10)}\\.\\n`));
 
-    // Hai agent ở hai worktree khai cùng một làn; trong thư mục của Lead thì làn đó vẫn chỉ cho một agent.
+    // Two agents in two worktrees declare the same lane; in the Lead's own folder that lane still admits only one agent.
     const lane = { writes: ["src"] };
     await s.w.delegate("implementer", "Retry, second try", reply("OK"), { ...lane, ...ISOLATED }, s.lead);
     await s.w.delegate("implementer", "Retry, in place", reply("OK"), lane, s.lead);
@@ -96,11 +94,11 @@ describe("an agent given a worktree of its own", () => {
     };
     const failed = await s.w.tool(s.lead, "delegate_agent", { agent_type: "implementer", title: "Retry", task: reply("OK"), acceptance: [DONE], ...ISOLATED });
     assert.equal(failed.isError, true);
-    // Worktree vừa tạo được gỡ ở nền: lời gọi đã hỏng không chờ nó.
+    // The just-created worktree is removed in the background: the failed call does not wait for it.
     await s.w.orchestrator.settled();
     assert.deepEqual([s.branches(), sh(s.dir, "worktree", "list").split("\n").length, s.w.ledger.work.standingWorktrees()], [[], 1, []]);
 
-    // Lần này host không bao giờ trả lời, và tropero bị dừng giữa chừng: lần chạy sau dọn worktree không có phiên nào.
+    // This time the host never answers, and tropero is stopped halfway: the next run removes the worktree that has no session.
     s.w.host.createSession = () => new Promise<HostSession>(() => {});
     void s.w.tool(s.lead, "delegate_agent", { agent_type: "implementer", title: "Retry", task: reply("OK"), acceptance: [DONE], ...ISOLATED });
     await until(() => s.branches().length === 1, "the worktree to be created");
@@ -122,7 +120,7 @@ describe("the result of an agent that worked in a worktree of its own", () => {
     await s.w.report(earlier, "Done.");
     await until(() => s.w.ledger.getSession(earlier.id)?.closedAt !== null, "the earlier agent to be closed", 3 * TURN_MS);
     sh(s.dir, "merge", "-q", "--ff-only", "tropero/implementer-1");
-    // Lệnh gỡ worktree của agent trước kéo dài một giây.
+    // Removing the previous agent's worktree takes a second.
     const shim = gitShim(`case "$*" in *"worktree remove"*) mkdir "$SHIM/removing"; sleep 1; "$REAL" "$@"; code=$?; rmdir "$SHIM/removing"; exit $code;; esac`);
     try {
       s.w.advance(2 * MINUTE);
@@ -158,7 +156,6 @@ describe("the result of an agent that worked in a worktree of its own", () => {
         "None of it is in your directory. To take it, check it, then merge it there: git merge tropero/implementer-1",
       ].join("\n"),
     );
-    // Số đo đi cùng kết quả ở mọi nơi nó được đọc lại; lời mời ghép nhánh chỉ dành cho chủ của agent.
     const ref = /ref="(result:implementer-1#\d+)"/.exec(result)?.[1] as string;
     assert.match(await s.w.ok(s.lead, "read_evidence", { ref }), new RegExp(`\\nRead by tropero on the agent's branch tropero/implementer-1, not the agent's account: it is at ${head.slice(0, 10)}, with 1 commit of its own`));
     const reviewer = await s.w.delegate("scout", "Review the retry", reply("OK"), { files: [ref] }, s.lead);
@@ -197,7 +194,6 @@ describe("the result of an agent that worked in a worktree of its own", () => {
       ].join("\n"),
     );
 
-    // Đã commit hết thì báo cáo được ghi.
     const other = await s.isolated("Retry again");
     commit(other.cwd, "src/retry.ts", "export const retries = 3;\n");
     await s.w.report(other, "Done.");
@@ -219,12 +215,11 @@ describe("the worktree of an agent that has finished", () => {
     await until(() => s.w.ledger.getSession(kept.id)?.closedAt !== null && s.w.ledger.getSession(merged.id)?.closedAt !== null, "both agents to be closed");
     await quiesce(s.w);
 
-    // Chưa ghép: cả hai thư mục ở lại qua các vòng quét.
     await s.sweep();
     assert.deepEqual([existsSync(merged.cwd), existsSync(kept.cwd)], [true, true]);
 
     sh(s.dir, "merge", "-q", "--ff-only", "tropero/implementer-1");
-    // Nhánh chưa ghép được soi lại mười phút một lần, không phải ở mỗi vòng quét.
+    // An unmerged branch is looked at again every ten minutes, not on every sweep.
     s.w.advance(10 * MINUTE);
     await s.sweep();
     assert.deepEqual([existsSync(merged.cwd), existsSync(kept.cwd), s.branches(), sh(s.dir, "rev-parse", "HEAD")], [false, true, ["refs/heads/tropero/implementer-2"], first]);
@@ -234,7 +229,7 @@ describe("the worktree of an agent that has finished", () => {
       'implementer-1 worked in a worktree of its own, which tropero has removed. Its session cannot be continued without that directory.\nDelegate a new agent and pass the ref in "files" so it can read what was done.',
     );
 
-    // Agent chưa được ghép làm tiếp trong đúng thư mục cũ, và thư mục không bị gỡ dưới chân nó.
+    // The unmerged agent continues in the very same folder, and the folder is not removed under it.
     await s.w.ok(s.lead, "resume_agent", { ref, task: reply("OK"), acceptance: [DONE] });
     await s.sweep();
     assert.deepEqual([existsSync(kept.cwd), s.w.ledger.getSession(kept.id)?.closedAt], [true, null]);
@@ -302,7 +297,6 @@ describe("the worktree of an agent that has finished", () => {
     await s.sweep();
     assert.deepEqual(s.w.orchestrator.inbox().map((item) => item.next), [["tropero approve 1 tropero/implementer-1", "tropero deny 1"]]);
 
-    // Lead thứ hai của cùng repo có một agent đã xong và đã gộp: vòng quét gỡ worktree của nó, mỗi lệnh gỡ kéo dài một giây.
     const merged = await s.w.delegate("implementer", "Retry", busy("OK", TURN_MS), ISOLATED, other);
     commit(merged.cwd, "src/retry.ts", "export const retries = 3;\n");
     await s.w.report(merged, "Done.");
@@ -332,7 +326,6 @@ describe("the worktree of an agent that has finished", () => {
     await s.sweep();
     assert.deepEqual(s.w.orchestrator.inbox().map((item) => item.next[0]), ["tropero approve 1 tropero/implementer-1"]);
 
-    // Chủ cho agent làm tiếp trong đúng thư mục đó, và agent viết thêm.
     await s.w.ok(s.lead, "resume_agent", { ref, task: busy("OK", 3 * TURN_MS), acceptance: [DONE] });
     writeFileSync(path.join(agent.cwd, "new-work.ts"), "export const fresh = 1;\n");
     assert.deepEqual(s.w.orchestrator.inbox(), []);
@@ -348,10 +341,10 @@ describe("the worktree of an agent that has finished", () => {
     await s.w.report(agent, "Done.");
     await until(() => s.w.ledger.getSession(agent.id)?.closedAt !== null, "the agent to be closed", 3 * TURN_MS);
     sh(lead.cwd, "merge", "-q", "--ff-only", "tropero/implementer-1");
-    // Mỗi lệnh gỡ kéo dài thêm 0,3 giây, và ghi lại nếu nó bắt đầu khi một lệnh gỡ khác còn chạy.
+    // Each removal takes 0.3 s longer, and records whether it started while another removal was still running.
     const shim = gitShim(`case "$*" in *"worktree remove"*) mkdir "$SHIM/removing" 2>/dev/null || touch "$SHIM/overlap"; touch "$SHIM/ran"; sleep 0.3; "$REAL" "$@"; code=$?; rmdir "$SHIM/removing" 2>/dev/null; exit $code;; esac`);
     try {
-      // Đóng ghế của Lead mở một vòng quét, và vòng quét gỡ worktree của agent trong lúc `end_work` gỡ worktree của Lead.
+      // Closing the Lead's seat starts a sweep, which removes the agent's worktree while `end_work` removes the Lead's.
       await s.w.ok(s.manager, "end_work", { staff: "lead-2" });
       await s.w.orchestrator.pump();
       await s.w.orchestrator.settled();
@@ -366,7 +359,7 @@ describe("the worktree of an agent that has finished", () => {
   it("of a Lead that carries work is judged by what the user declared and by where its commits went, also once that Lead's own branch is gone", async () => {
     const s = await shop({ declare: { worktree: { rebuildable: ["node_modules/"] } } });
     const lead = await s.give();
-    // Lead sửa khai báo trên nhánh của nó: danh sách "dựng lại được" của người không đọc ở đó.
+    // The Lead edits the declaration on its own branch: the user's "rebuildable" list is not read there.
     commit(lead.cwd, ".tropero/project.json", JSON.stringify({ worktree: { rebuildable: ["node_modules/", "secrets/"] } }));
     const agent = await s.w.delegate("implementer", "Retry", busy("OK", TURN_MS), ISOLATED, lead);
     const made = commit(agent.cwd, "src/retry.ts", "export const retries = 3;\n");
@@ -376,8 +369,8 @@ describe("the worktree of an agent that has finished", () => {
     await until(() => s.w.ledger.getSession(agent.id)?.closedAt !== null, "the agent to be closed", 3 * TURN_MS);
     sh(lead.cwd, "merge", "-q", "--ff-only", "tropero/implementer-1");
 
-    // Việc kết thúc khi worktree của agent chưa được gỡ: hai lần gỡ chạy lần lượt, và lần nào đi trước thì commit của agent cũng
-    // nằm ở ref lưu của Lead, không ở một ref riêng.
+    // The work ends before the agent's worktree is removed: the two removals run one after another, and whichever goes first, the
+    // agent's commits end up under the Lead's saved ref, not a ref of their own.
     await s.w.ok(s.manager, "end_work", { staff: "lead-2" });
     await s.w.orchestrator.pump();
     await s.w.orchestrator.settled();
@@ -385,7 +378,8 @@ describe("the worktree of an agent that has finished", () => {
     assert.equal(sh(s.dir, "merge-base", "--is-ancestor", made, KEPT), "");
     await quiesce(s.w);
 
-    // Còn thứ người không khai là dựng lại được thì vẫn hỏi, dù Lead đã tự thêm nó vào khai báo trên nhánh của mình.
+    // Whatever the user did not declare rebuildable is still asked about, even though the Lead added it to the declaration on its own
+    // branch.
     const second = await s.give({ ...WORK, title: "Second piece" }, "lead-3");
     commit(second.cwd, ".tropero/project.json", JSON.stringify({ worktree: { rebuildable: ["node_modules/", "secrets/"] } }));
     commit(second.cwd, ".gitignore", "node_modules/\nsecrets/\n");

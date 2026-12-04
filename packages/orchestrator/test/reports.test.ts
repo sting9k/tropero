@@ -9,10 +9,8 @@ import { ASKED, BRANCH, MINUTE, WORK, busy, commit, quiesce, reply, repo, sh, sh
 const CLAIMS = { criteria: [{ id: "A1", status: "met", evidence: "Ran the login against a dead server and counted three attempts." }], gaps: "none" };
 const SINCE = "What tropero has on record since ";
 const OTHER = { title: "Log each retry", goal: "The log lives in src/log.", acceptance: ["Each retry is logged."] };
-/** Dòng về lead-2 trong danh sách việc đang đứng, khi lần nộp `head` của nó chờ Manager quyết. */
 const waits = (head: string) => `- lead-2: work "Retry the login" on branch ${BRANCH}, submission ${head.slice(0, 10)} passed tropero's checks and waits for your decision.`;
 const reports = async (s: Shop, event: string) => (await s.managerInbox()).split(`event="${event}"`).length - 1;
-/** Một vòng quét đầy đủ, rồi chờ mọi việc nó xếp ra chạy xong. */
 async function sweep(s: Shop): Promise<void> {
   await s.w.orchestrator.pump();
   await quiesce(s.w);
@@ -35,14 +33,14 @@ describe("a report to the Manager about work it gave", () => {
     const first = await workReport(s, "ready");
     const facts = first.slice(first.indexOf(SINCE));
     assert.match(facts, /^What tropero has on record since this work was given, [^\n]+ ago:\n- The user said this to lead-2 directly, which you have not seen\. tropero copied it unchanged\./);
-    // Chỉ lời nói thẳng với Lead: lời người nói với Manager thì Manager đã nghe.
+    // Only words said straight to the Lead: the Manager already heard what the user said to it.
     assert.match(facts, /\n<user-messages ref="intent:\d+">\nAlso log each attempt\.\n<\/user-messages>\n/);
     assert.equal(facts.includes(ASKED), false, facts);
     assert.match(facts, /\n- lead-2 gave 1 task to agents, and 1 result came back\. Each is the agent's own account; read one with read_evidence:\n {2}- result:scout-1#\d+: scout-1 \(scout\) "Find the login", partial; it says this is missing: Not finished\.\n/);
     assert.ok(facts.includes(`\n- Branch ${BRANCH} is at ${tip.slice(0, 10)}, 1 commit ahead of main; nothing in its worktree is uncommitted.\n`), facts);
     assert.match(facts, /\n- Tokens: lead-2 and its agents have used 0 of the 20\.0M tokens allowed for this tree\.\n$/);
 
-    // Báo cáo sau bắt đầu từ chỗ Manager đã đọc: không kể lại lời và kết quả cũ.
+    // The next report starts where the Manager has read: it does not retell old words and results.
     commit(lead.cwd, "retry.txt", "three times, with a pause\n");
     await submit(s, lead);
     await workReport(s, "ready");
@@ -64,7 +62,7 @@ describe("a report to the Manager about work it gave", () => {
     assert.match(told, /lead-2 stopped working 11m ago with its work not integrated: it is not in a turn, no agent is working for it, and nothing submitted yet\.\ntropero does not know why it stopped\./);
     assert.ok(told.includes(SINCE), "the facts since the work was given come with it");
 
-    // Cùng một quãng rảnh, kể cả sau khi tiến trình dựng lại: không báo lần hai.
+    // The same idle stretch, even after the process is rebuilt: not reported twice.
     s.w.advance(30 * MINUTE);
     await sweep(s);
     s.w.crash();
@@ -74,7 +72,6 @@ describe("a report to the Manager about work it gave", () => {
     await sweep(s);
     assert.equal(await reports(s, "idle"), 1);
 
-    // Lead chạy thêm một lượt rồi lại đứng yên: một quãng rảnh mới.
     await s.w.say("Any progress?", lead);
     await sweep(s);
     s.w.advance(11 * MINUTE);
@@ -106,7 +103,6 @@ describe("a report to the Manager about work it gave", () => {
     await idleFor(11);
     assert.equal(await reports(s, "idle"), 0, "nothing on its branch is left to integrate");
 
-    // Nhánh đi tiếp sau lần tích hợp mà Lead không nộp: lại có thứ chưa vào nhánh đích.
     commit(lead.cwd, "retry.txt", "three times, with a pause\n");
     await s.w.say("One more change is in.", lead);
     await idleFor(11);
@@ -133,7 +129,6 @@ describe("a report to the Manager about work it gave", () => {
     assert.ok(message.includes('event="unwell"'), "both reports travel in one message");
     assert.equal(message.split(SINCE).length - 1, 1, message);
 
-    // Vẫn tình trạng đó ở các vòng quét sau, và sau khi tiến trình dựng lại: không báo lại.
     await sweep(s);
     s.w.crash();
     await s.w.boot();
@@ -150,9 +145,7 @@ describe("what a Manager can read about the work it gave", () => {
     const gate = { gates: [{ name: "test", run: 'grep -q three retry.txt || { echo "expected three retries"; exit 4; }' }] };
     const s = await shop({ declare: gate });
     await s.w.ok(s.manager, "delegate_work", { ...WORK, constraints: ["Do not change the public API."], writes: ["src/auth", "retry.txt"] });
-    // Worktree còn đang dựng: chưa có ghế nào, nhưng việc đã giao phải thấy được.
     assert.match(await s.w.ok(s.manager, "list_staff"), /^You supervise no session right now\.[^\n]*\n- lead-2 is not open yet: tropero is setting up the worktree for "Retry the login", given [^\n]+ ago\.$/);
-    /** Việc đã giao như `tropero status` đọc nó, bỏ tuổi. */
     const outside = () => s.w.orchestrator.workOverview().map((project) => ({ ...project, work: project.work.map(({ ageMs: _, path: __, ...work }) => work) }));
     const row = { lead: "lead-2", title: "Retry the login", branch: BRANCH, target: "main" };
     assert.deepEqual(outside(), [{ project: path.join(s.dir, ".git"), work: [{ ...row, state: "preparing", submission: null, standing: "nothing submitted yet" }], queue: [] }]);
@@ -166,7 +159,6 @@ describe("what a Manager can read about the work it gave", () => {
     const passed = commit(lead.cwd, "retry.txt", "three times\n");
     await submit(s, lead);
     assert.match(await s.w.ok(s.manager, "list_staff"), new RegExp(`; work "Retry the login" on branch ${BRANCH}, submission ${passed.slice(0, 10)} passed tropero's checks and waits for your decision`));
-    // Người đứng ngoài đọc cùng điều đó, không bằng giọng nói với Manager, và thấy thư mục Lead đang làm.
     assert.equal(s.w.orchestrator.workOverview()[0]?.work[0]?.path, lead.cwd);
     assert.deepEqual(outside(), [
       { project: path.join(s.dir, ".git"), work: [{ ...row, state: "open", submission: { head: passed, state: "waiting", reason: null }, standing: `submission ${passed.slice(0, 10)} passed tropero's checks and waits for the Manager's decision` }], queue: [] },
@@ -240,7 +232,6 @@ describe("the work of a project when its Manager changes", () => {
     const other = await s.give(OTHER, "lead-3");
     writeFileSync(path.join(other.cwd, "notes.txt"), "what I found\n");
     await s.w.ok(s.manager, "end_work", { staff: "lead-3" });
-    // Một dự án khác cũng có việc đã kết thúc đang chờ người: nó không thuộc về Manager này.
     const elsewhere = await s.w.orchestrator.openSeat({ role: "manager", provider: "fake/model", cwd: repo() });
     await s.w.say(ASKED, elsewhere);
     await s.w.ok(elsewhere, "delegate_work", WORK);
@@ -265,7 +256,8 @@ describe("the work of a project when its Manager changes", () => {
       ].join("\n"),
     );
 
-    // Phân công, lần nộp và con trỏ không đi theo phiên host: báo cáo kế tiếp tới phiên mới, và kể từ báo cáo ghế này đã đọc.
+    // Assignment, submission and read pointer do not follow the host session: the next report goes to the new session, starting from
+    // what this seat has read.
     const second = commit(lead.cwd, "retry.txt", "three times, with a pause\n");
     await submit(s, lead);
     const told = await workReport(s, "ready");
@@ -285,7 +277,7 @@ describe("the work of a project when its Manager changes", () => {
     assert.ok((await workReport(s, "ready")).includes("Also log each attempt."), "manager-1 was told what the user said to the Lead");
     await quiesce(s.w);
 
-    // Từ đây manager-1 không đọc gì nữa: tin tới phiên của nó rồi rơi.
+    // From here manager-1 reads nothing: messages reach its session and are dropped.
     const deliver = s.w.host.deliver.bind(s.w.host);
     s.w.host.deliver = async (to, delivery) => (to === s.manager.hostSessionId ? { accepted: true } : deliver(to, delivery));
     const tip = commit(lead.cwd, "retry.txt", "three times, with a pause\n");
@@ -307,7 +299,7 @@ describe("the work of a project when its Manager changes", () => {
         "You have heard nothing the user said about this work. Before you decide anything about a Lead's work, read it with inspect_staff: it shows the user's own words that went with the work, the work as it was written, and its submissions.",
       ].join("\n"),
     );
-    // manager-2 chưa đọc báo cáo nào: khối dữ kiện của nó kể từ lúc giao việc, gồm cả lời người mà manager-1 đã được kể.
+    // manager-2 has read no report: its facts block starts from the assignment, including the user's words manager-1 was told.
     const facts = (report as string).slice((report as string).indexOf(SINCE));
     assert.match(report as string, new RegExp(`<work-report lead="lead-2" work="Retry the login" event="ready" `));
     assert.match(facts, /^What tropero has on record since this work was given, [^\n]+ ago:\n- The user said this to lead-2 directly, which you have not seen\./);
@@ -317,7 +309,6 @@ describe("the work of a project when its Manager changes", () => {
     await s.w.orchestrator.settled();
     assert.equal(sh(s.dir, "rev-parse", "main"), tip);
 
-    // Dự án hết việc đang đứng: đóng Manager không kể gì, và Manager kế tiếp không nhận tin nào.
     assert.match(await s.w.ok(next, "end_work", { staff: "lead-2" }), /Its worktree is removed/);
     assert.deepEqual((await s.w.orchestrator.closeSeat({ session: "manager-2" })).standing, []);
     const third = await s.w.orchestrator.openSeat({ role: "manager", provider: "fake/model", cwd: s.dir });

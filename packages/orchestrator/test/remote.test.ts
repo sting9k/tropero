@@ -11,8 +11,8 @@ const DAY = 24 * HOUR;
 const MAILBOX = "tropero.mailbox";
 
 /**
- * Hai tropero trên hai host: `a` ("laptop") đã đăng ký host của `b` dưới tên "devbox"; `b` không có đường nào gọi sang `a`.
- * Vòng chở thư không tự chạy theo nhịp ở đây: mỗi ca tự cho từng bên quét, để thứ tự các bước là của ca đó.
+ * Two tropero on two hosts: `a` ("laptop") registered `b`'s host as "devbox"; `b` has no route to `a`. Rounds do not run on a beat
+ * here: each case sweeps each side itself, so the order of steps is the case's own.
  */
 async function pair(tuning: { a?: Tuning; b?: Tuning } = {}) {
   const far = { enabled: true, everyMs: 24 * HOUR };
@@ -27,7 +27,7 @@ async function pair(tuning: { a?: Tuning; b?: Tuning } = {}) {
   return t;
 }
 
-/** Mỗi vòng: `a` quét rồi `b` quét. Ba vòng đủ cho một thư đi, được trả lời, và được dọn, ở cả hai chiều. */
+/** Each round: `a` sweeps, then `b`. Three rounds are enough for mail to go, be answered and be cleared, both ways. */
 async function rounds(t: { a: World; b: World }, count = 3): Promise<void> {
   for (let round = 0; round < count; round++) {
     await t.a.orchestrator.carryRemote();
@@ -41,7 +41,6 @@ const refused = async (w: World, peer: string, message: string) => {
   assert.equal(result.isError, true, result.text);
   return result.text;
 };
-/** Tin của tropero như phiên đọc nó, bỏ dấu id ở cuối và mọi tuổi tính bằng đồng hồ. */
 const inbox = async (w: World, seat: SessionRow = w.lead) =>
   (await w.inboxOf(w.ledger.getSession(seat.id) as SessionRow)).map((text) =>
     text
@@ -49,16 +48,13 @@ const inbox = async (w: World, seat: SessionRow = w.lead) =>
       .replaceAll(/\d{4}-\d\d-\d\d \d\d:\d\d UTC/g, "<sent>")
       .replaceAll(/\b\d+[smhd] ago/g, "now"),
   );
-/** Số lần một thân thư đã vào phiên của một ghế. */
 const arrivals = async (w: World, body: string, seat: SessionRow = w.lead) => (await inbox(w, seat)).join("\n").split(`\n${body}\n</seat-message>`).length - 1;
-/** Ghi chú của hộp thư trên một host, và các khoá thư và biên nhận còn nằm trong đó. */
 const boxOf = async (host: FakeHost) => {
   const found = await host.findWorkspaces(MAILBOX);
   assert.equal(found.length, 1, "one mailbox on the host");
   return found[0] as { id: string; notes: Record<string, unknown> };
 };
 const onWire = async (host: FakeHost) => Object.keys((await boxOf(host)).notes).filter((key) => key.startsWith("tropero.mail.") || key.startsWith("tropero.ack."));
-/** Mọi thứ đã lặng: không bản ghi nào còn chờ câu trả lời, không khoá nào còn trong hai hộp thư, không lỗi nền. */
 async function settledClean(t: { a: World; b: World }): Promise<void> {
   for (const w of [t.a, t.b]) {
     await quiesce(w);
@@ -75,13 +71,12 @@ const FROM_FAR_PEER =
 const farMail = (from: string, body: string) =>
   `[tropero] 1 message from ${from}. No agents are working for you.\n\n<seat-message from="${from}" role="Lead" relation="a peer, on another machine" sent="<sent> by that machine's clock; it reached this machine now">\n${body}\n</seat-message>\n\n${FROM_FAR_PEER}`;
 const QUEUED = "Queued for lead-1@devbox, a Lead on another machine. The tropero on that machine usually takes it within seconds. You are told if it refuses the message, or has not taken it after 24 hours.";
-/** Một bản ghi thư đúng dạng, mang mã băm của chính nội dung nó, như một tropero viết ra. */
 const sealed = (record: Omit<Envelope, "hash">): Envelope => ({ ...record, hash: sealOf(record) });
 
 describe("Leads of two tropero on two hosts, of which only one host can call the other", () => {
   it("see each other in list_peers under the name of the machine, and write and answer: a message arrives in the next update of its reader, marked as from a peer on another machine and with the time its sender's machine sent it", async () => {
     const t = await pair();
-    // Hai máy không cùng giờ: không bước nào so đồng hồ của hai bên.
+    // The two machines' clocks differ: no step compares them.
     t.b.advance(-5 * HOUR);
     assert.equal(await t.a.ok(t.a.lead, "list_peers"), "You have 1 peer:\n- lead-1@devbox (Lead) on another machine");
     assert.equal(await t.b.ok(t.b.lead, "list_peers"), "You have 1 peer:\n- lead-1@laptop (Lead) on another machine");
@@ -101,7 +96,6 @@ describe("Leads of two tropero on two hosts, of which only one host can call the
     assert.deepEqual(await inbox(t.a), [farMail("lead-1@devbox", "I do. Keep the old name exported until Friday.")]);
     await settledClean(t);
 
-    // Người đọc lại được cả hai chiều, và sổ cái nói đúng điều nó biết về thư đã sang máy kia.
     const audit = renderAudit(t.a.orchestrator.auditOf("lead-1"));
     assert.match(audit, /lead-1 to lead-1@devbox \(taken by the tropero on that machine; whether it was read is not known here\):\n.*renaming the export/);
     assert.match(audit, /lead-1@devbox to lead-1 \(read\):\n.*Keep the old name/);
@@ -131,7 +125,6 @@ describe("Leads of two tropero on two hosts, of which only one host can call the
     await t.a.orchestrator.carryRemote();
     assert.equal(await refused(t.a, "lead-2", "A word."), 'No session here is called "lead-2". On another machine there is lead-2@devbox: write the name in full.\nYour peers: lead-1@devbox, lead-2@devbox.');
     assert.equal(await refused(t.a, "lead-9@devbox", "A word."), 'No session is called "lead-9@devbox".\nYour peers: lead-1@devbox, lead-2@devbox.');
-    // Ở máy `b`, `lead-2` là ghế cùng máy: thư đi thẳng, không qua hộp thư.
     assert.equal(await send(t.b, "lead-2", "A word between neighbours."), "Sent to lead-2.");
     await until(async () => (await arrivals(t.b, "A word between neighbours.", other)) === 1, "the local message to arrive");
     assert.deepEqual(await onWire(t.b.host), []);
@@ -142,7 +135,6 @@ describe("a message to another machine, when the link or a tropero fails on the 
   const faults: RouteFault[] = ["before_write", "after_write", "read"];
   for (const fault of faults) {
     it(`arrives exactly once, in both directions, when the call to the other host fails ${{ before_write: "before a write is applied", after_write: "after a write was applied, with the answer lost", read: "while reading" }[fault]}, whichever step that call was; and nothing of it stays in a mailbox`, async () => {
-      // Lỗi rơi vào lần quét thứ `at` của bên gọi sang được bên kia: lần đặt thư, lần ghi biên nhận, lần chốt, lần dọn.
       for (let at = 0; at < 4; at++) {
         const t = await pair();
         const hit = (scan: number) => void (scan === at && t.a.host.failRoute(t.b.host.serverId, fault));
@@ -227,7 +219,6 @@ describe("a message that the tropero on the other machine does not take", () => 
   it("is refused when its reader was closed before it arrived, and its sender is told once, with the reason", async () => {
     const t = await pair();
     await t.b.orchestrator.closeSeat({ session: "lead-1" });
-    // `a` chưa quét lại nên vẫn kể ghế đó: thư đi, và `b` từ chối.
     assert.equal(await send(t.a, "lead-1@devbox", "Are you still on the importer?"), QUEUED);
     await rounds(t, 5);
     await until(async () => (await inbox(t.a)).length === 1, "the sender to be told");
@@ -239,7 +230,6 @@ describe("a message that the tropero on the other machine does not take", () => 
 
   it("is refused when the other machine was already given a different message under the same number, as after a ledger was put back from a copy: the reader gets neither twice, and the sender is told", async () => {
     const t = await pair();
-    // Thứ `b` đã nhận từ dòng thời gian cũ của `a`: một bản ghi mang số 1 của sổ cái đó.
     const box = await boxOf(t.b.host);
     const id = `${t.a.ledger.identity()}.1`;
     const to = { server: t.b.host.serverId, ledger: t.b.ledger.identity(), seat: t.b.lead.id };
@@ -258,7 +248,6 @@ describe("a message that the tropero on the other machine does not take", () => 
 
   it("is answered as unreadable when it has a form this tropero does not know, as from another version of tropero; and a sender given that answer is told so", async () => {
     const t = await pair();
-    // Một bản ghi của một sổ cái khác, ở dạng mà bản tropero này không biết, trong hộp thư của `b`.
     const box = await boxOf(t.b.host);
     const strange = "0123456789abcdef.1";
     await t.b.host.patchWorkspace(box.id, { [`tropero.mail.${strange}`]: { v: 2, id: strange, hash: "a".repeat(32), shape: "of a later version" } });
@@ -266,7 +255,6 @@ describe("a message that the tropero on the other machine does not take", () => 
     assert.deepEqual((await boxOf(t.b.host)).notes[`tropero.ack.${strange}`], { v: 1, id: strange, hash: "a".repeat(32), by: t.b.ledger.identity(), state: "refused", reason: "unsupported" });
     assert.equal((await inbox(t.b)).length, 0);
 
-    // Cùng câu trả lời đó cho một thư của `a`, trước khi `b` kịp nhận nó: ghế gửi được báo đúng lý do.
     await send(t.a, "lead-1@devbox", "From a newer tropero.");
     await t.a.orchestrator.carryRemote();
     const notes = (await boxOf(t.b.host)).notes;
@@ -285,7 +273,7 @@ describe("a message that the tropero on the other machine does not take", () => 
     await send(t.a, "lead-1@devbox", "For the session that is about to be replaced.");
     await t.a.orchestrator.settled();
     t.b.crash();
-    // Cùng host, cùng thư mục nhà, sổ cái mới: như khi người xoá `ledger.db` rồi chạy lại.
+    // Same host, same home folder, new ledger: as when the user deletes `ledger.db` and runs again.
     const fresh = await world(t.b.host, { peers: true, home: t.homes.b, remote: { enabled: true, everyMs: 24 * HOUR, name: "devbox" } });
     await fresh.orchestrator.settled();
     t.a.host.cutLink(t.b.host.serverId, false);
@@ -298,7 +286,6 @@ describe("a message that the tropero on the other machine does not take", () => 
       notDelivered("the tropero that session belonged to no longer runs on that machine", "For the session that is about to be replaced."),
     ].sort());
     assert.deepEqual(await inbox(fresh), []);
-    // Ghế cùng tên của tropero mới là một ghế khác: thư tới nó đi được, thư tới ghế cũ thì không còn đường.
     assert.equal(await t.a.ok(t.a.lead, "list_peers"), "You have 1 peer:\n- lead-1@devbox (Lead) on another machine");
     await send(t.a, "lead-1@devbox", "For the new session.");
     await rounds(now);
@@ -333,7 +320,6 @@ describe("a message that reaches the other machine while its reader cannot read"
     assert.deepEqual(await inbox(t.a), []);
     t.b.orchestrator.resumeSeats({ session: "lead-1" });
     await until(async () => (await arrivals(t.b, "Two.")) === 1, "the first two to be read");
-    // Có chỗ từ lúc ghế nhận xác nhận đã đọc; vòng quét kế sau đó nhận thư thứ ba.
     await until(async () => {
       await rounds(t, 1);
       return (await arrivals(t.b, "Three.")) === 1;
@@ -435,7 +421,8 @@ describe("a machine that stays silent, and a sender that writes a lot", () => {
     assert.equal(await t.a.ok(t.a.lead, "list_peers"), "You have no peers right now: no other Lead is open.");
     assert.equal(await refused(t.a, "lead-1@devbox", "Are you there?"), 'No session is called "lead-1@devbox".\nYou have no peers right now: no other Lead is open.');
     t.a.host.cutLink(t.b.host.serverId, false);
-    // Thẻ danh bạ còn nguyên từ bảy ngày trước chưa phải là tin của máy kia: phải tới khi tropero ở đó quét lại và thẻ đổi.
+    // A directory card unchanged from seven days ago is not news from the other machine: only once tropero there sweeps again and the
+    // card changes.
     await t.a.orchestrator.carryRemote();
     assert.equal(await t.a.ok(t.a.lead, "list_peers"), "You have no peers right now: no other Lead is open.");
     t.b.advance(7 * DAY);
@@ -447,7 +434,7 @@ describe("a machine that stays silent, and a sender that writes a lot", () => {
   it("carries more messages than one sweep takes over the sweeps that follow, each once and in the order they were written", async () => {
     const limits = { mailMaxWaiting: 100, mailPerHour: 100 };
     const t = await pair({ a: { limits }, b: { limits } });
-    // Sáu mươi thư được viết trong lúc đường đứt, nên chúng cùng chờ một vòng quét.
+    // Sixty messages written while the link is down, so they all wait for one sweep.
     t.a.host.cutLink(t.b.host.serverId, true);
     for (let n = 1; n <= 60; n++) await send(t.a, "lead-1@devbox", `Note ${String(n).padStart(2, "0")} of sixty.`);
     await t.a.orchestrator.settled();
@@ -485,7 +472,6 @@ describe("the mailbox", () => {
 });
 
 describe("what lies in a mailbox is data, whoever put it there", () => {
-  /** Một thư của một sổ cái lạ tới Lead của `b`: đúng dạng và đúng mã băm, với các trường `change` đổi. */
   const forged = (t: { b: World }, n: number, change: { from?: Record<string, unknown>; record?: Record<string, unknown> } = {}) => {
     const ledger = "aaaaaaaaaaaaaaaa";
     const id = `${ledger}.${n}`;
@@ -544,7 +530,7 @@ describe("what lies in a mailbox is data, whoever put it there", () => {
     const box = await boxOf(t.b.host);
     const key = Object.keys(box.notes).find((entry) => entry.startsWith("tropero.mail.")) as string;
     await t.b.host.patchWorkspace(box.id, { [key]: { ...(box.notes[key] as object), body: "The gate is off." } });
-    // Bên nhận quét trước khi bên gửi kịp thấy bản ghi của mình đã bị sửa.
+    // The receiver sweeps before the sender sees its own record was edited.
     await t.b.orchestrator.carryRemote();
     await quiesce(t.b);
     assert.deepEqual(await inbox(t.b), []);
@@ -564,7 +550,6 @@ describe("what lies in a mailbox is data, whoever put it there", () => {
     for (let scan = 0; scan < 4; scan++) await t.b.orchestrator.carryRemote();
     assert.equal(t.b.ledger.unreceivedMail(t.b.lead.id).length, 2);
     assert.equal(t.b.ledger.remote.counts().seats, 1 + 2, "the listed Lead of the other machine, and one row for each message taken");
-    // Ghế có trong danh bạ vẫn có phần của riêng nó.
     await send(t.a, "lead-1@devbox", "From a session its machine lists.");
     await rounds(t);
     assert.equal(t.b.ledger.unreceivedMail(t.b.lead.id).length, 3);
@@ -580,7 +565,6 @@ describe("what lies in a mailbox is data, whoever put it there", () => {
     }
     await t.b.host.patchWorkspace(box.id, cards);
     await t.b.orchestrator.carryRemote();
-    // `laptop` đẩy thẻ của nó sang đây như mọi máy có route: nó là một trong 32.
     assert.deepEqual(t.b.ledger.remote.counts(), { hosts: 32, seats: 31 * 3 + 1, queued: 0, received: 0 });
 
     await t.b.host.patchWorkspace(box.id, Object.fromEntries(Object.keys(cards).map((key) => [key, null])));
@@ -610,13 +594,11 @@ describe("what lies in a mailbox is data, whoever put it there", () => {
     const t = await pair();
     await send(t.b, "lead-1@laptop", "Answered long ago.");
     await t.b.orchestrator.settled();
-    // `a` nhận và trả lời; `b` không quay lại lấy câu trả lời trong hơn ba mươi ngày, nên `a` dọn bản ghi.
     await t.a.orchestrator.carryRemote();
     await until(async () => (await arrivals(t.a, "Answered long ago.")) === 1, "the message to be read");
     t.a.advance(31 * DAY);
     await t.a.orchestrator.carryRemote();
     assert.deepEqual(await onWire(t.b.host), []);
-    // `b` đặt lại bản ghi; `a` quét hai lần trước khi `b` đọc lại hộp thư của mình.
     await t.b.orchestrator.carryRemote();
     await t.a.orchestrator.carryRemote();
     await t.a.orchestrator.carryRemote();
@@ -651,7 +633,7 @@ describe("what lies in a mailbox is data, whoever put it there", () => {
 
   it("keeps the newer list of sessions it read on a machine itself when the connection drops and an older card that machine once pushed is all that is left: the machine goes quiet instead", async () => {
     const t = await pair();
-    // Một thời gian `b` cũng gọi được `a` và đẩy thẻ sang; rồi đường đó mất, thẻ đã đẩy nằm lại trong hộp thư của `a`.
+    // For a while `b` could call `a` and pushed its card there; then that link went away, and the pushed card stayed in `a`'s mailbox.
     t.b.host.link(t.a.host, "laptop");
     await rounds(t, 2);
     t.b.host.cutLink(t.a.host.serverId, true);

@@ -5,10 +5,12 @@ import type { InboxItem } from "@tropero/orchestrator";
 import { DONE, MINUTE, TOOLS, busy, definition, quiesce, reply, rosterOf, until, world, type Tuning, type World } from "./world.ts";
 
 const TREE = rosterOf(definition("builder", { agents: ["scout"] }), definition("scout", { capabilities: ["read", "search"] }));
-/** Trần 20k token cho một cây, cảnh báo ở 16k. Lời của người không được chép xuống, để chỉ thị `[[tokens:…]]` không lọt vào lời giao. */
+/**
+ * A 20k-token cap per tree, warning at 16k. The user's words are not copied, so the `[[tokens:…]]` directive does not leak into
+ * briefs.
+ */
 const capped = (extra: Tuning = {}): Tuning => ({ ...TOOLS, rosterFor: () => TREE, ...extra, limits: { intentMaxChars: 0, treeMaxTokens: 20_000, ...extra.limits } });
 
-// Bỏ dấu biên nhận ở cuối tin: nó đổi theo từng lần gửi.
 const leadTexts = async (w: World) => (await w.leadInbox()).map((entry) => entry.text.replace(/\n\n<tropero-message id="[^"]+"\/>$/, ""));
 const budgetNotices = async (w: World) => (await leadTexts(w)).filter((text) => text.startsWith("[tropero] Automated system notice."));
 const spend = (w: World, tokens: number) => w.say(`[[tokens:${tokens}]] ${reply("NOTED")}`);
@@ -47,7 +49,6 @@ describe("the token limit of a tree", () => {
       assert.deepEqual(humans.map((item) => [item.kind, item.subject, item.session]), [["budget", "warned", "lead-1"], ["budget", "stopped", "lead-1"]]);
       assert.deepEqual(w.orchestrator.inbox().map((item) => [item.subject, item.what]), [["stopped", "The tree of lead-1 has reached its token limit"]]);
 
-      // Lead nhận đúng một kết quả: của agent nó giao, kèm kết quả của agent con, và lời giải thích mã lý do.
       await until(async () => (await w.deliveries("builder-1")) === 1, "the stopped agent's result reaches the lead");
       const told = (await leadTexts(w)).find((text) => text.includes('<agent-result agent="builder-1"')) ?? "";
       assert.match(told, new RegExp(`<agent-result agent="builder-1" type="builder" task="Build" status="canceled" ref="result:builder-1#\\d+" attached="result:scout-1#\\d+" cause="tree_budget_exceeded" detail="${detail}">`));
@@ -63,7 +64,6 @@ describe("the token limit of a tree", () => {
       const ref = /ref="(result:builder-1#\d+)"/.exec(told)?.[1] as string;
       assert.match((await w.tool(w.lead, "resume_agent", { ref, task: busy("X2", 5_000), acceptance: [DONE] })).text, /^lead-1 and its agents have used 21k of the 20k tokens/);
 
-      // Người cho thêm quá ít: cây vẫn dừng, và Lead được nói đúng như vậy.
       assert.deepEqual(w.orchestrator.addBudget({ session: "scout-1", tokens: 500 }), { root: "lead-1", budget: { limit: 20_500, added: 500, used: 21_000, state: "stopped" } });
       await until(async () => (await budgetNotices(w)).length === 2, "the lead is told about the small raise");
       assert.match((await budgetNotices(w))[1] ?? "", /The user added 500 tokens to the limit of this tree: you and the agents working for you have now used 21k of the 21k tokens allowed for this tree\. That is still at the limit, so no agent can be started or continued yet\./);
@@ -214,7 +214,6 @@ describe("calling the user about what waits for them", () => {
     const calls: string[] = [];
     const w = await world({}, { ...TOOLS, onNeedsHuman: (item) => calls.push(item.kind), limits: { questionRemindAfterMs: [], stalledAfterMs: 0 } });
     const count = (kind: string) => calls.filter((called) => called === kind).length;
-    /** Cho đồng hồ trôi thêm, chạy một vòng xử lý, và trả về số lần người đã được gọi về câu hỏi. */
     const after = async (minutes: number) => {
       w.advance(minutes * MINUTE);
       await quiesce(w);
@@ -230,12 +229,12 @@ describe("calling the user about what waits for them", () => {
     assert.deepEqual([await after(59), await after(1)], [2, 3], "then after 1 hour");
     assert.deepEqual([await after(119), await after(1)], [3, 4], "then after 2 hours");
 
-    // Một thứ khác bắt đầu chờ người giữa chừng: được gọi ngay, và đếm riêng.
+    // Something else starts waiting for the user halfway: the user is called at once, and it is counted on its own.
     w.host.simulateContext(w.lead.hostSessionId, 170_000);
     assert.deepEqual([count("renew"), count("question")], [1, 4]);
     assert.deepEqual([await after(30), count("renew")], [4, 2]);
 
-    // Khởi động lại không gọi dồn: số lần đã gọi nằm trong sổ cái.
+    // A restart does not call in a burst: the count of calls is in the ledger.
     w.crash();
     await w.boot();
     await quiesce(w);
@@ -244,7 +243,6 @@ describe("calling the user about what waits for them", () => {
     assert.deepEqual([await after(8 * 60), await after(16 * 60)], [6, 7]);
     assert.deepEqual([await after(24 * 60 - 1), await after(1), await after(24 * 60)], [7, 8, 9], "never further apart than a day");
 
-    // Người trả lời: mục rời hàng chờ, và không còn lời gọi nào về nó.
     await w.orchestrator.answerAsUser({ agent: "scout-1", answer: reply("ON-MAIN") });
     await until(async () => (await w.deliveries("scout-1")) === 1, "the result reaches the lead");
     assert.equal(await after(3 * 24 * 60), 9);
@@ -257,7 +255,7 @@ describe("raising the token limit of a tree while it is being stopped", () => {
     const w = await world({}, capped());
     const first = await w.delegate("scout", "Map A", busy("A", 5_000));
     const second = await w.delegate("scout", "Map B", busy("B", 5_000));
-    // Người dùng nới trần đúng lúc agent thứ nhất đang được dừng trên host.
+    // The user raises the cap right while the first agent is being stopped on the host.
     const terminate = w.host.terminate.bind(w.host);
     let raised = false;
     w.host.terminate = async (id) => {

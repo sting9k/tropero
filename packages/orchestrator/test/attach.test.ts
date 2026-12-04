@@ -7,26 +7,24 @@ import type { SessionRow } from "@tropero/ledger";
 import type { AttachReply } from "@tropero/orchestrator";
 import { DONE, MINUTE, TOOLS, hold, project, quiesce, reply, toNoon, until, world, type Tuning, type World } from "./world.ts";
 
-/** Phiên mở tay của provider `fake` được gắn tool. */
 const HAND: Tuning = { ...TOOLS, attach: { providers: ["fake"], secret: "kept outside the ledger" } };
 const NAMED = (handle: string) => `This session is now ${handle}, a Lead in tropero. The user finds it under that name in "tropero status".\n\n`;
 
-/** Người mở một phiên trong app của host, và hook của plugin hỏi tropero về nó. */
 async function open(w: World, cwd = project()): Promise<{ session: HostSession; cwd: string; answer: AttachReply }> {
   const session = await w.host.createSession({ provider: "fake/model", cwd });
   return { session, cwd, answer: w.orchestrator.attachSession({ session: session.id, provider: "fake", cwd }) };
 }
 
-/** Hook hỏi lại về một phiên đang có: người vừa mở lại nó. */
 const reopen = (w: World, session: HostSession): AttachReply => w.orchestrator.attachSession({ session: session.id, provider: "fake", cwd: session.cwd });
 
-/** Token mà một phiên được gắn. */
 function tokenOf(answer: AttachReply): string {
   assert.equal(answer.attach, true, answer.attach ? "" : answer.why);
   return (answer as Extract<AttachReply, { attach: true }>).token;
 }
 
-/** Phiên giữ token này gọi một tool, như cổng MCP làm: token lạ hoặc đã thu hồi thì không lời gọi nào tới tropero. */
+/**
+ * A session holding this token calls a tool, as the MCP gate does: with an unknown or revoked token no call reaches tropero.
+ */
 async function call(w: World, token: string, name: string, args: Record<string, unknown> = {}) {
   const caller = w.ledger.resolveToken(token);
   assert.ok(caller, "the token is not accepted");
@@ -156,7 +154,6 @@ describe("a session the user opened in the app of the host", () => {
     assert.equal(await titleOf(w, session.workspaceId), path.basename(cwd));
     assert.equal(w.ledger.resolveToken(token), null, "the token of the session the user opened no longer speaks for lead-2");
 
-    // Người nói tiếp trong phiên cũ: host mở lại nó, và hook hỏi tropero lần nữa.
     await w.host.deliver(session.id, { messageId: "said-again", text: "One more thing.", behavior: "queue" });
     await w.host.waitForTurn(session.id, 2_000);
     const fresh = tokenOf(reopen(w, session));
@@ -289,7 +286,7 @@ describe("a session the user opened in the app of the host", () => {
     assert.ok(toolsOf(w, idleToken).includes("delegate_agent"));
     await quiesce(w);
 
-    // Người bảo giữ thân việc mãi mãi: dòng giữ chỗ không phải thứ đó, và vẫn được dọn.
+    // The user told tropero to keep work bodies forever: the placeholder row is not such a body, and is still cleared.
     const forever = await world({}, { ...HAND, expireAfterMs: 0 });
     const kept = tokenOf((await open(forever)).answer);
     forever.advance(91 * 24 * 60 * MINUTE);

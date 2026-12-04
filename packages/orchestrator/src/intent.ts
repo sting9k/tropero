@@ -4,18 +4,19 @@ import type { IntentRow, Ledger, RequestRow, SessionRow } from "@tropero/ledger"
 import { SYSTEM_PREFIX, truncateMiddle, type IntentView } from "./messages.ts";
 import type { OrchestratorLimits } from "./types.ts";
 
-/** Tin do tropero gửi: mang tiền tố hệ thống, hoặc dấu của một tin hay một yêu cầu. Mọi tin user khác là của người. */
+/** A message tropero sent carries the system prefix or a message or request mark. Every other `user` message is the user's. */
 const TROPERO_MARK = /<tropero-(?:message|request) id="/;
 
 /**
- * Vị trí trong `said` (những gì vừa đọc từ transcript) của tin đầu tiên chưa có trong `kept` (bản đã ghi). Tìm đoạn đuôi dài nhất
- * của `kept` xuất hiện liền mạch trong `said`; cả hai đều có thể đã mất phần đầu (bản ghi có trần, transcript có tầm đọc).
- * Ví dụ `kept = [c, d]`, `said = [a, b, c, d, e]` → `4`. Không trùng đoạn nào thì mọi tin vừa đọc là mới: `0`.
+ * The index in `said` (just read from the transcript) of the first message not in `kept` (the stored copy). Finds the longest tail
+ * of `kept` that appears unbroken in `said`; both may have lost their start (the copy has a cap, the transcript a read range).
+ * Example: `kept = [c, d]`, `said = [a, b, c, d, e]` → `4`. No overlap means every message just read is new: `0`.
  */
 function newFrom(kept: string[], said: string[]): number {
   for (let length = Math.min(kept.length, said.length); length > 0; length--) {
     const tail = kept.slice(-length);
-    // Đoạn dài hơn chỉ khớp được khi nó bắt đầu từ đầu `said` hoặc phủ trọn `kept`: nếu không thì còn tin của `kept` đứng trước mà lệch.
+    // A longer run can only match when it starts at the start of `said` or covers all of `kept`: otherwise a message of `kept` before
+    // it does not line up.
     for (let end = length; end <= said.length; end++) {
       const start = end - length;
       if (length < kept.length && start > 0) break;
@@ -26,24 +27,24 @@ function newFrom(kept: string[], said: string[]): number {
 }
 
 /**
- * Một lời của người trong bản ghi của cây: tin nhắn cho phiên gốc (chuỗi trần), hoặc một lời tới bằng đường khác, kèm đường đó.
- * - `via`: lời gõ ở dòng lệnh, và việc nó được gõ để làm, ví dụ `{ text: "Use spaces.", via: "an answer to a question from scout-1" }`.
- * - `to`: lời người nói với một ghế giám sát, đi cùng việc ghế đó giao (D70), ví dụ `{ text: "Fix the login bug.", to: "manager-1" }`.
- * Cả hai nhãn do tropero viết, không chứa chữ nào của agent.
+ * One thing the user said, in the tree's record: a chat message to the root session (a plain string), or words that came another
+ * way, with that way. `via`: typed at the command line, and what for, e.g. `{ text: "Use spaces.", via: "an answer to a question
+ * from scout-1" }`. `to`: said to a supervising seat and carried with the work it assigned (D70), e.g. `{ text: "Fix the login
+ * bug.", to: "manager-1" }`. tropero writes both labels; they hold no agent's words.
  */
 export type Said = string | { text: string; via?: string; to?: string };
 const saidText = (entry: Said) => (typeof entry === "string" ? entry : entry.text);
 const withText = (entry: Said, text: string): Said => (typeof entry === "string" ? text : { ...entry, text });
-/** Ví dụ `, said to manager-1` hoặc `, typed at the command line as an answer to a question from scout-1`; rỗng với tin nhắn thường. */
 export const saidHow = (entry: { via?: string | null; to?: string | null }): string =>
   `${entry.to ? `, said to ${entry.to}` : ""}${entry.via ? `, typed at the command line as ${entry.via}` : ""}`;
-/** `sealed`: số tin đứng đầu `messages` thuộc về các phiên host trước của phiên gốc (D50); chúng không còn so được với transcript. */
+/**
+ * `sealed`: the first messages, which belong to the root's earlier host sessions (D50); they can no longer be compared with the
+ * transcript.
+ */
 export const parseIntent = (row: IntentRow) => JSON.parse(row.body) as { messages: Said[]; dropped: number; sealed?: number };
 
-/** Các ghế đã nghe một phần các lời này trước khi chúng tới phiên gốc (D70, D100), theo thứ tự xuất hiện; rỗng: mọi lời đều nói thẳng với phiên gốc. */
 const passedBy = (messages: Said[]): string[] => [...new Set(messages.flatMap((entry) => (typeof entry === "string" || entry.to === undefined ? [] : [entry.to])))];
 
-/** In các tin từ vị trí `from`. Nhiều tin thì mỗi tin mang số thứ tự trong cả chuỗi, ví dụ `[message 2 of 3]`. */
 export function renderIntent(messages: Said[], from = 0): string {
   const only = messages[0];
   if (messages.length === 1 && typeof only === "string") return only;
@@ -54,8 +55,8 @@ export function renderIntent(messages: Said[], from = 0): string {
 }
 
 /**
- * Lời của người với một phiên gốc, chép nguyên văn vào sổ cái cho cả cây: agent nhận đúng chữ người đã nói,
- * không qua lời kể lại của tầng trên.
+ * The user's words to a root session, copied verbatim into the ledger for the whole tree: agents get exactly what the user said,
+ * not an upper tier's retelling.
  */
 export class Intents {
   private readonly host: HostAdapter;
@@ -71,45 +72,47 @@ export class Intents {
   }
 
   /**
-   * Lời của người mà một lần giao của `caller` phục vụ (D24). Phiên gốc: chép từ transcript của chính nó, nối vào bản đã ghi lần trước,
-   * để tin cũ không mất khi transcript dài quá tầm đọc. Agent: chuyển tiếp đúng bản mà nhiệm vụ của nó đang mang, không tự chép gì.
+   * The user's words that a delegation by `caller` serves (D24). A root session copies them from its own transcript and appends to
+   * the stored copy, so old messages survive a transcript longer than the read range. An agent passes on exactly the copy its task
+   * carries and copies nothing itself.
    */
   async capture(caller: SessionRow, own: RequestRow | null, typed: Said | null = null, options: { always?: boolean; fresh?: boolean } = {}): Promise<IntentRow | null> {
-    // `always`: bản bàn giao của chính phiên gốc cần lời của người kể cả khi việc chép cho agent đang tắt.
-    // `fresh`: người gọi cần biết chắc mọi lời người đã nói tới lúc này; không đọc được transcript thì ném lỗi, không trả bản cũ.
+    // `always`: the root's own handover needs the user's words even when copying for agents is off.
+    // `fresh`: the caller must be sure of everything the user has said so far; an unreadable transcript throws instead of returning
+    // the old copy.
     if (this.limits.intentMaxChars <= 0 && !options.always) return null;
     if (own) return own.intentId === null ? null : this.ledger.getIntent(own.intentId);
     let transcript: TranscriptEntry[] = [];
     try {
       transcript = await this.host.readTranscript(caller.hostSessionId, { limit: this.transcriptLimit });
     } catch (error) {
-      // Mất host thì không đọc được gì mới; lời đổi việc và lời tiếp tục vẫn xếp hàng được, với bản đã ghi lần trước.
+      // Without the host nothing new can be read; a change or resume can still queue, with the stored copy.
       if (options.fresh || !(isTroperoError(error) && error.category === "host_unavailable")) throw error;
       if (!typed) return this.ledger.latestIntent(caller.id);
     }
-    // Đọc bản ghi sau lần chờ ở trên: từ đây tới lúc ghi không còn `await`, nên một lần ghi chen giữa (lời gõ ở dòng lệnh) không bị đè mất.
+    // Read the stored copy after the wait above: no `await` from here to the write, so a write in between (words typed at the command
+    // line) is not lost.
     const latest = this.ledger.latestIntent(caller.id);
-    // Mọi tin `user` không do tropero hay một agent khác gửi là lời của người.
+    // Every `user` message not sent by tropero or another agent is the user's.
     const said = transcript
       .filter((entry) => entry.role === "user" && !entry.viaAgent && entry.text.trim() !== "" && !entry.text.startsWith(SYSTEM_PREFIX) && !TROPERO_MARK.test(entry.text))
       .map((entry) => entry.text.trim());
     const before: ReturnType<typeof parseIntent> = latest ? parseIntent(latest) : { messages: [], dropped: 0 };
     const sealed = before.sealed ?? 0;
-    // Chỉ tin nhắn của phiên host hiện tại so được với transcript: lời gõ ở dòng lệnh không nằm trong đó, tin đã niêm thì thuộc về transcript của phiên host trước.
+    // Only chat messages of the current host session compare with the transcript: typed words are not in it, and sealed messages
+    // belong to an earlier session's transcript.
     const chat = before.messages.slice(sealed).filter((entry) => typeof entry === "string");
     return this.store(caller.id, before, [...said.slice(newFrom(chat, said)), ...(typed ? [typed] : [])]);
   }
 
   /**
-   * Nối một lời người gõ ở dòng lệnh vào bản đã ghi, không đọc transcript: không có `await`, nên gọi được trong một giao dịch.
-   * Gọi `capture` trước đó để lời người nói trong phiên đứng trước lời này.
+   * No `await`, so it can be called inside a transaction. Call `capture` first so words said in the session come before these.
    */
   append(rootId: SessionId, typed: Said): IntentRow {
     const latest = this.ledger.latestIntent(rootId);
     return this.store(rootId, latest ? parseIntent(latest) : { messages: [], dropped: 0 }, [typed]) as IntentRow;
   }
 
-  /** Ghi bản mới: bản trước cộng các lời vừa thêm, giữ tin mới trước tới `intentStoreChars`. `null`: chưa có lời nào. */
   private store(rootId: SessionId, before: ReturnType<typeof parseIntent>, added: Said[]): IntentRow | null {
     const sealed = before.sealed ?? 0;
     const all: Said[] = [...before.messages, ...added];
@@ -117,7 +120,7 @@ export class Intents {
     let size = 0;
     let from = all.length;
     while (from > 0 && size + saidText(all[from - 1] as Said).length <= this.limits.intentStoreChars) size += saidText(all[--from] as Said).length;
-    // Tin mới nhất luôn được giữ, kể cả khi một mình nó đã quá trần.
+    // The newest message is always kept, even when it alone is over the cap.
     const last = all.at(-1) as Said;
     const kept = from === all.length ? [withText(last, truncateMiddle(saidText(last), this.limits.intentStoreChars))] : all.slice(from);
     const cut = all.length - kept.length;
@@ -125,7 +128,6 @@ export class Intents {
     return this.ledger.recordIntent(rootId, JSON.stringify({ messages: kept, dropped: before.dropped + cut, ...(stillSealed > 0 ? { sealed: stillSealed } : {}) }));
   }
 
-  /** Số lời của người mà một bản ghi đã đếm, kể cả các lời đã rơi khỏi đầu nó. `null` (chưa có bản ghi): 0. */
   heard(row: IntentRow | null): number {
     if (!row) return 0;
     const { messages, dropped } = parseIntent(row);
@@ -133,9 +135,8 @@ export class Intents {
   }
 
   /**
-   * Sau vị trí `heard`, người có nói thẳng với phiên gốc lời nào không. Lời nó nhận qua một ghế khác (D70, D100) không tính.
-   * `chatOnly`: chỉ tính tin người nhắn trong phiên; lời gõ ở dòng lệnh cho một việc khác (trả lời một agent, lý do từ chối một
-   * lời xin) không tính.
+   * Words the root received through another seat (D70, D100) do not count. `chatOnly`: only chat messages count; words typed at the
+   * command line for something else (answering an agent, a reason for refusing a request) do not.
    */
   spokeAfter(latest: IntentRow | null, heard: number, chatOnly = false): boolean {
     if (!latest) return false;
@@ -144,22 +145,22 @@ export class Intents {
   }
 
   /**
-   * Bản ghi lời đầu tiên của một Lead nhận việc từ một ghế giám sát (D70): nguyên văn lời người đã nói với ghế đó, mỗi tin mang tên
-   * ghế đã nghe nó. Các tin này được niêm ngay: chúng không nằm trong transcript của Lead. Gọi trong giao dịch ghi phiên của Lead.
+   * The first record of a Lead given work by a supervising seat (D70): the user's words to that seat, verbatim, each message naming
+   * the seat that heard it. They are sealed at once: they are not in the Lead's transcript. Called in the transaction that records
+   * the Lead's session.
    */
   seed(leadId: SessionId, from: IntentRow): IntentRow {
     const { messages, dropped } = this.passed(from);
     return this.ledger.recordIntent(leadId, JSON.stringify({ messages, dropped, sealed: messages.length }));
   }
 
-  /** Bản ghi `from` như nó đi tiếp xuống một ghế khác: mỗi tin mang tên ghế đã nghe nó. Tin đã mang tên một ghế phía trên thì giữ tên đó. */
   private passed(from: IntentRow): { messages: Said[]; dropped: number } {
     const { messages, dropped } = parseIntent(from);
     const heard = this.ledger.getSession(from.sessionId)?.handle ?? "its supervisor";
     return { messages: messages.map((entry): Said => (typeof entry === "string" ? { text: entry, to: heard } : { ...entry, to: entry.to ?? heard })), dropped };
   }
 
-  /** Niêm bản ghi lời của một phiên gốc lúc nó đổi phiên host: các tin đã ghi không còn được so với transcript. Gọi trong giao dịch chuyển phiên. */
+  /** Called in the renew transaction: recorded messages are no longer compared with the transcript. */
   seal(rootId: SessionId): void {
     const latest = this.ledger.latestIntent(rootId);
     if (!latest) return;
@@ -167,37 +168,32 @@ export class Intents {
     this.ledger.recordIntent(rootId, JSON.stringify({ messages, dropped, sealed: messages.length }));
   }
 
-  /** Toàn bộ bản ghi lời của một phiên gốc, cho bản bàn giao của chính nó: không cắt theo `intentMaxChars`. */
   whole(row: IntentRow): IntentView {
     const { messages, dropped } = parseIntent(row);
     return { ref: `intent:${row.id}`, to: this.ledger.getSession(row.sessionId)?.handle ?? "the lead", passedBy: passedBy(messages), text: renderIntent(messages), shortened: dropped > 0 };
   }
 
-  /**
-   * Lời của người như các agent trong cây chứa `handle` nhận nó, đọc mới từ transcript của phiên gốc.
-   * `null`: người chưa nói gì với phiên gốc, hoặc việc chép lời đang tắt (`intentMaxChars` bằng 0).
-   */
   async ofTree(handle: string): Promise<IntentView | null> {
     const named = this.ledger.findSessionByHandle(handle);
     const root = named && this.ledger.getSession(named.treeId);
     if (!root) {
       throw new TroperoError({ category: "invalid_request", operation: "orchestrator.intentOf", message: `No session is called "${handle}".`, nextAction: 'Run "tropero status" to see the sessions.' });
     }
-    // Phiên gốc đã đóng thì transcript có thể không còn: in bản đã ghi lần cuối.
+    // A closed root's transcript may be gone: print the last stored copy.
     const intent = root.closedAt === null ? await this.capture(root, null) : this.limits.intentMaxChars > 0 ? this.ledger.latestIntent(root.id) : null;
     return intent ? this.view(intent) : null;
   }
 
   /**
-   * Lời người nói thẳng với một phiên gốc sau thời điểm `since`, theo bản ghi `latest` của nó (D88). Lời nó nhận qua ghế đã giao việc
-   * cho nó không tính: ghế đó đã nghe chúng. `null`: không có lời nào như thế.
-   * `complete: false`: bản ghi tại mốc đó đã hết hạn lưu, nên mọi lời nói thẳng còn trong sổ được trả về.
+   * Words said directly to a root after `since`, per its record `latest` (D88). Words it got through the seat that gave it the work
+   * do not count: that seat heard them. `null`: none. `complete: false`: the record at that moment has expired, so every direct
+   * message still in the ledger is returned.
    */
   directSince(latest: IntentRow, since: number): { ref: string; text: string; count: number; shortened: boolean; complete: boolean } | null {
     const now = parseIntent(latest);
     const base = this.ledger.intentAsOf(latest.sessionId, since);
     const complete = base === null || base.expiredAt === null;
-    // Vị trí của một tin trong cả chuỗi lời: `dropped` đếm các tin đã rơi khỏi đầu bản ghi.
+    // `dropped` counts messages that fell off the start of the record.
     const heard = complete ? this.heard(base) : 0;
     const fresh = now.messages.filter((entry, index) => now.dropped + index >= heard && (typeof entry === "string" || entry.to === undefined));
     if (fresh.length === 0) return null;
@@ -206,14 +202,14 @@ export class Intents {
     return { ref: `intent:${latest.id}`, text: shortened ? truncateMiddle(text, this.limits.intentMaxChars) : text, count: fresh.length, shortened, complete };
   }
 
-  /** Phần lời của người được chép thẳng vào một lời giao: tin mới trước, tới `intentMaxChars`. Phần còn lại đọc bằng `read_evidence`. */
   view(row: IntentRow): IntentView {
     return this.shown(row, parseIntent(row));
   }
 
   /**
-   * Như `view`, cho lời mở của một ghế nhận việc từ ghế giữ bản ghi này (D70). Mọi lời đều nói thẳng với ghế giao việc thì in như
-   * `view`: lời mở nói tên ghế đó một lần. Có lời tới từ một ghế phía trên (D100) thì mỗi tin mang tên ghế đã nghe nó.
+   * Like `view`, for the opening of a seat given work by this record's seat (D70). If every message was said directly to the
+   * assigning seat, print as `view`: the opening names that seat once. If some came from a seat above (D100), each message names the
+   * seat that heard it.
    */
   viewPassed(row: IntentRow): IntentView {
     const own = parseIntent(row);

@@ -9,7 +9,6 @@ const refused = async (w: World, caller: SessionRow, tool: string, args: Record<
   assert.equal(result.isError, true, result.text);
   return result.text;
 };
-/** Một agent làm xong một việc và kết quả đã tới Lead. */
 async function finished(w: World, title: string, text: string): Promise<SessionRow> {
   const agent = await w.delegate("scout", title, reply("OK"));
   await w.report(agent, text);
@@ -19,7 +18,7 @@ async function finished(w: World, title: string, text: string): Promise<SessionR
 
 describe("work older than the retention period", () => {
   it("is read back as expired with what is kept of it, and can no longer be attached, handed up or continued; open work and the user's latest words stay whole", async () => {
-    // Hai trần theo đồng hồ tắt đi: ca này cho một nhiệm vụ mở qua nhiều ngày của đồng hồ giả.
+    // Both wall-clock caps are off: this case keeps a task open across several days of the fake clock.
     const w = await world({}, { ...TOOLS, limits: { taskMaxWallMs: 0, stalledAfterMs: 0 } });
     await w.say("Map the API before Friday.");
     const mapper = await finished(w, "Map the API", "The API has three endpoints.");
@@ -64,7 +63,6 @@ describe("work older than the retention period", () => {
       await refused(w, w.lead, "resume_agent", { ref: "result:scout-1#1", task: reply("OK"), acceptance: [DONE] }),
       `The text of result:scout-1#1 ${why}. tropero no longer has what scout-1 was asked or what it reported, so its session cannot be continued.\nDelegate a new agent and give it the whole task afresh.`,
     );
-    // scout-2 đang làm việc tiếp theo; báo cáo cũ của chính nó đã hết hạn.
     assert.equal(
       await refused(w, counter, "attach_handoff", { results: ["result:scout-2#2"] }),
       `Nothing was attached: the text of result:scout-2#2 ${why}, so it would hand your owner nothing to read.\nAttach only results that still have their text, and say in your own report what the old one found.`,
@@ -73,7 +71,6 @@ describe("work older than the retention period", () => {
     const manager = await w.orchestrator.openSeat({ role: "manager", provider: "fake/model", cwd: "/tmp" });
     const old = await w.ok(manager, "inspect_staff", { staff: "lead-1", agent: "scout-1" });
     assert.match(old, new RegExp(`\\n<agent-task>\\n\\[The text of this task ${why}\\.\\]\\n</agent-task>\\nAcceptance:\\n- A1: The task is done\\.\\n`));
-    // Việc còn mở và lời mới nhất của người thì còn nguyên.
     assert.match(await w.ok(manager, "inspect_staff", { staff: "lead-1", agent: "scout-2" }), /\n<agent-task>\n\[\[sleep:5000\]\] Reply with exactly X and nothing else\.\n<\/agent-task>\n/);
     assert.match(await w.ok(w.lead, "read_evidence", { ref: "intent:2" }), /\[message 1 of 2\]\nMap the API before Friday\.\n\n\[message 2 of 2\]\nCount the tests again, by file\./);
     await quiesce(w);

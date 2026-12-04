@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import type { ToolDefinition } from "@tropero/core";
 import { ROSTER, TOOLS, definition, quiesce, reply, rosterOf, until, world, type World } from "./world.ts";
 
-/** Host có hai model cho provider `fake`: model của Lead, không có mức suy luận, và `deep` có ba mức. */
+/** The host has two models for provider `fake`: the Lead's model, with no reasoning levels, and `deep` with three. */
 const HOST = { models: { fake: [{ id: "model", aliases: [], thinking: [] }, { id: "deep", aliases: ["deep-latest"], thinking: ["low", "medium", "high"] }] } };
 const CHOICES = ["fake/deep", "fake/deep-latest", "fake/gone"];
 const READS = { capabilities: ["read" as const] };
@@ -12,7 +12,6 @@ const delegateSchema = (tools: ToolDefinition[]) => (tools.find((tool) => tool.n
 const specOf = (w: World, handle: string) => w.host.specOf((w.ledger.findSessionByHandle(handle) as World["lead"]).hostSessionId);
 const agents = (w: World) => w.ledger.childrenOf(w.lead.id).length;
 const task = (extra: Record<string, unknown>) => ({ agent_type: "scout", title: "Map the module", task: reply("MAPPED"), acceptance: ["The task is done."], ...extra });
-/** Lời từ chối một lần giao: thông điệp và việc nên làm, như agent đọc. */
 async function refusal(w: World, extra: Record<string, unknown>): Promise<string> {
   const result = await w.tool(w.lead, "delegate_agent", task(extra));
   assert.equal(result.isError, true, result.text);
@@ -43,7 +42,6 @@ describe("choosing a model for one delegation", () => {
 
     assert.match(await w.ok(w.lead, "delegate_agent", task({ model: "fake/deep-latest", thinking: "high" })), /^Accepted: scout-1 \(scout on fake\/deep-latest, reasoning high\) is now working on "Map the module"\./);
     assert.deepEqual([specOf(w, "scout-1")?.provider, specOf(w, "scout-1")?.thinking], ["fake/deep-latest", "high"]);
-    // Không chọn gì: agent chạy trên model của loại nó, ở đây là model của Lead.
     assert.match(await w.ok(w.lead, "delegate_agent", task({ title: "Map the tests" })), /^Accepted: scout-2 \(scout on fake\/model\) is now working/);
     assert.deepEqual([specOf(w, "scout-2")?.provider, specOf(w, "scout-2")?.thinking], ["fake/model", undefined]);
 

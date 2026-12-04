@@ -3,15 +3,15 @@ import type { TranscriptEntry } from "@tropero/host";
 import { SYSTEM_PREFIX, truncateMiddle } from "./messages.ts";
 
 /**
- * Các bước gần nhất của một phiên khác, trong khung chống tiêm lệnh (D60). Bản ghi là thứ dễ mang lệnh lạ nhất mà một phiên
- * có quyền giao việc đọc phải: nội dung web, file và lời của agent khác đều chảy vào đó. Nên mỗi mục là một dòng JSON,
- * cả khối nằm trong một thẻ mang id ngẫu nhiên mà nội dung bên trong không đoán trước được, và câu mở đầu nói đây là dữ liệu.
- * Mục dài bị cắt; quá `maxChars` thì bỏ bớt mục cũ. Mục `tool` chỉ có tên tool: host không trả đầu ra của tool.
- * `seat`: phiên được đọc là một ghế, nên tin vào của nó là lời của người; với agent, tin vào là lời giao và chỉ dẫn của chủ.
+ * The latest steps of another session, framed against prompt injection (D60). A transcript is the likeliest carrier of foreign
+ * instructions: web content, files and other agents' words all flow into it. So each entry is one JSON line, the block sits in a
+ * tag with a random id the content cannot guess, and the opening sentence says it is data. Long entries are cut; past `maxChars`
+ * the oldest entries go. A `tool` entry has only the tool's name: the host does not return tool output. `seat`: the session read
+ * is a seat, so its incoming messages are the user's words; for an agent they are its owner's brief and instructions.
  */
 export function frameTranscript(input: { handle: string; seat: boolean; entries: TranscriptEntry[]; limit: number; entryMaxChars: number; maxChars: number }): string {
   const sender = (entry: TranscriptEntry) =>
-    // Với ghế, tin đi qua một agent khác trên host được xét trước tiền tố: tiền tố thì agent nào cũng viết được.
+    // For a seat, a message relayed through another agent on the host is checked before the prefix: any agent can write the prefix.
     entry.role !== "user" ? input.handle : input.seat && entry.viaAgent ? "another agent" : entry.text.startsWith(SYSTEM_PREFIX) ? "tropero" : input.seat ? "user" : "owner";
   const lines = input.entries.map((entry) =>
     JSON.stringify(entry.role === "tool" ? { from: input.handle, tool: entry.text } : { from: sender(entry), text: truncateMiddle(entry.text.trim(), input.entryMaxChars) }),

@@ -6,12 +6,12 @@ import type { RequestRow, SessionRow } from "@tropero/ledger";
 import { DONE, MINUTE, TOOLS, busy, commit, definition, project, quiesce, repo, rosterOf, sh, shop, until, world, type Tuning } from "./world.ts";
 
 const GATE = { gates: [{ name: "test", run: 'grep -q three retry.txt || { echo "expected three retries"; exit 4; }' }] };
-/** Cổng mà một agent muốn qua dễ sẽ viết vào `.tropero/project.json` của nhánh nó. */
+/** The gate an agent wanting an easy pass would write into its branch's `.tropero/project.json`. */
 const NO_GATE = JSON.stringify({ gates: [{ name: "test", run: "true" }] });
 const TURN_MS = 2_000;
 const ASK = { agent_type: "implementer", title: "Retry the login", task: busy("OK", TURN_MS), acceptance: [DONE] };
 
-/** Một Lead thường trong một repo Git thật có một cổng bắt buộc, và người đã cho phép tới ba ứng viên cho một việc. */
+/** A plain Lead in a real Git repo with a required gate, where the user allows up to three candidates per task. */
 async function bench(options: { declare?: unknown; candidates?: number; tuning?: Tuning } = {}) {
   const dir = repo("declare" in options ? options.declare : GATE);
   const base = commit(dir, "src/app.ts", "export const app = 1;\n");
@@ -21,24 +21,24 @@ async function bench(options: { declare?: unknown; candidates?: number; tuning?:
   return { ...desk(w, lead, dir), home, base };
 }
 
-/** Thứ một ca kiểm cần quanh một chủ của các ứng viên. Lượt của mỗi ứng viên kéo dài `TURN_MS`: ca kiểm đóng vai nó trong quãng đó. */
+/**
+ * What a case needs around a candidates' owner. Each candidate's turn lasts `TURN_MS`: the case plays the candidate during that
+ * span.
+ */
 function desk(w: Awaited<ReturnType<typeof world>>, lead: SessionRow, dir: string) {
   const ask = (count: number, extra: Record<string, unknown> = {}) => w.tool(lead, "delegate_agent", { ...ASK, candidates: count, ...extra });
   const agent = (n: number) => w.ledger.findSessionByHandle(`implementer-${n}`) as SessionRow;
   const inbox = async () => (await w.inboxOf(w.ledger.getSession(lead.id) as SessionRow)).join("\n");
-  /** Bảng như chủ đọc nó, với số thứ tự của ref kết quả bỏ đi. */
   const table = async () => {
     await until(async () => (await inbox()).includes("</candidates>"), "the comparison to reach the owner", 4 * TURN_MS);
     return `<candidates ${((await inbox()).split("<candidates ")[1] as string).split("</candidates>")[0]}</candidates>`.replaceAll(/(result:implementer-\d)#\d+/g, "$1#N");
   };
-  /** Một vòng quét đầy đủ sau khi đồng hồ đã qua quãng thử lại của việc xét và việc gỡ. */
   const sweep = async () => {
     w.advance(2 * MINUTE);
     await w.orchestrator.pump();
     await quiesce(w);
   };
   const refs = () => sh(dir, "for-each-ref", "--format=%(refname)", "refs/heads/tropero", "refs/tropero").split("\n").filter(Boolean);
-  /** Các worktree của ứng viên còn đứng, theo tên thư mục. */
   const standing = () =>
     sh(dir, "worktree", "list", "--porcelain")
       .split("\n")
@@ -64,15 +64,13 @@ describe("several candidates for one task", () => {
     );
     assert.deepEqual([1, 2, 3].map((n) => [sh(s.agent(n).cwd, "rev-parse", "--abbrev-ref", "HEAD"), sh(s.agent(n).cwd, "rev-parse", "HEAD")]), [1, 2, 3].map((n) => [`tropero/implementer-${n}`, s.base]));
 
-    // Hai ứng viên đi tới cùng một nội dung; ứng viên thứ ba không qua cổng. Mỗi báo cáo tự khen mình.
     const heads = [commit(s.agent(1).cwd, "retry.txt", "three\n"), commit(s.agent(2).cwd, "retry.txt", "three\n"), commit(s.agent(3).cwd, "retry.txt", "two\n")];
     for (const n of [1, 2, 3]) await s.w.report(s.agent(n), `PICK ME: candidate ${n} is the most careful.`);
 
     const table = await s.table();
-    // Nhãn không theo thứ tự mở: bản nào trong hai bản trùng được liệt kê là do lần xáo.
+    // Labels do not follow opening order: which of the two identical heads is listed comes from the shuffle.
     const kept = /^Candidate A \(implementer-(\d),/m.exec(table)?.[1] as string;
     const twin = kept === "1" ? "2" : "1";
-    // Bảng chỉ nói bản trượt đã trượt ở lệnh nào; vì sao thì nằm trong file đầu ra mà nó chỉ tới.
     const log = (/the command's output is in (\S+\.log)\.\n/.exec(table) as RegExpExecArray)[1] as string;
     assert.match(readFileSync(log, "utf8"), /expected three retries/);
     assert.equal(
@@ -99,7 +97,7 @@ describe("several candidates for one task", () => {
     const inbox = await s.inbox();
     assert.match(inbox, /^\[tropero\] 1 comparison of the candidates you started\. No other agents are working for you\.\n\n<candidates /);
     assert.deepEqual([inbox.includes("PICK ME"), inbox.includes("<agent-result")], [false, false]);
-    // Cổng của người chạy một lần cho mỗi nội dung khác nhau, không phải một lần cho mỗi agent.
+    // The user's gate runs once per distinct content, not once per agent.
     assert.deepEqual([s.gateRuns(Number(kept)), s.gateRuns(Number(twin)), s.gateRuns(3)].flat().sort(), ["test fail", "test pass"]);
 
     await s.sweep();
@@ -121,7 +119,6 @@ describe("several candidates for one task", () => {
     await until(() => s.w.ledger.resultsOf(s.agent(3).id).length === 1, "the failure of the third candidate to be recorded");
     await s.w.orchestrator.pump();
 
-    // Ứng viên thứ ba đã có kết quả, hai ứng viên kia còn làm: chủ chưa nhận gì, và được nói đúng điều sẽ tới.
     assert.equal(await s.inbox(), "");
     assert.match(await s.w.ok(s.lead, "list_agents"), /\n- implementer-3 \(implementer\) "Retry the login": finished; it will be in the comparison of the candidates, not in a result of its own, \d+s\n/);
     const refused = await s.w.tool(s.lead, "interrupt_agent", { agent: "implementer-1", task: "Do something else.", acceptance: [DONE] });
@@ -129,7 +126,6 @@ describe("several candidates for one task", () => {
       refused.text,
       'implementer-1 is one of the candidates for "Retry the login", so it cannot be given a different task while they are being compared.\nUse steer_agent to add guidance, or stop_agent to take it out of the comparison.',
     );
-    // Nhiệm vụ gần nhất của nó vẫn là nhiệm vụ cũ, dù lượt của nó đã kết thúc hay chưa.
     assert.equal(s.w.ledger.latestRequestFor(s.agent(1).id)?.body, ASK.task);
 
     const table = await s.table();
@@ -145,7 +141,6 @@ describe("several candidates for one task", () => {
     assert.ok(table.includes("\n\nNot listed:\n- implementer-3 ended as failed (turn_failed), with no finished work to compare.\n\nCompare them by their diffs: git diff "), table);
     assert.ok(table.includes("Once one of them is in your branch, tropero removes the worktrees of the others and keeps their commits under refs/tropero/kept/."), table);
 
-    // Chưa bản nào được ghép: cả hai worktree còn đó. Chủ ghép bản của implementer-1; bản kia rời đi, commit của nó ở lại.
     await s.sweep();
     assert.deepEqual(s.standing(), ["implementer-1", "implementer-2"]);
     sh(s.dir, "merge", "-q", "--no-edit", "tropero/implementer-1");
@@ -174,7 +169,8 @@ describe("several candidates for one task", () => {
     assert.equal((await full.ask(4)).text, '"candidates" must be a whole number from 2 to 3.\nLeave out "candidates" to start one agent.');
     for (const s of [off, on, full]) assert.deepEqual([s.w.ledger.findSessionByHandle("implementer-1"), s.refs(), s.w.ledger.work.openContests()], [null, [], []]);
 
-    // Nhân chi phí lên là việc của phiên trả lời người: agent dưới một Lead không được mời, và có gọi thì bị từ chối (D93).
+    // Multiplying the cost is for the session that answers the user: an agent under a Lead is not offered candidates, and is refused
+    // if it asks (D93).
     const below = await bench({ tuning: { rosterFor: () => rosterOf(definition("builder", { agents: ["implementer"] }), definition("implementer")) } });
     const builder = await below.w.delegate("builder", "Build", busy("X", TURN_MS), {}, below.lead);
     assert.deepEqual([offered(below.lead, below.w), offered(builder, below.w)], [true, false]);
@@ -193,7 +189,6 @@ describe("several candidates for one task", () => {
     assert.match(table, /^Candidate A \(implementer-2, /m);
     assert.ok(table.includes('\nNot listed:\n- implementer-1 failed the required gate "test" (exit code 4); '), table);
 
-    // Lead có việc từ Manager làm trên nhánh của phân công; cổng của các ứng viên của nó là cổng ở đầu nhánh đích.
     const managed = await shop({ declare: GATE, tuning: { candidates: 3 } });
     const lead = await managed.give();
     commit(lead.cwd, ".tropero/project.json", NO_GATE);
@@ -220,7 +215,9 @@ describe("several candidates for one task", () => {
     assert.ok(!(await s.inbox()).includes("<agent-result"));
   });
 
-  /** Hai ứng viên đã xong, và cổng của nhóm đang chạy một lệnh kéo dài nửa phút (tới khi file `marker` có mặt). */
+  /**
+   * Two candidates are done, and the group's gate is running a command that lasts half a minute (until the file `marker` exists).
+   */
   async function judging() {
     const marker = path.join(project(), "go");
     const s = await bench({ declare: { gates: [{ name: "slow", run: `test -f ${marker} || sleep 30` }] } });
@@ -229,7 +226,7 @@ describe("several candidates for one task", () => {
     commit(s.agent(2).cwd, "retry.txt", "three times\n");
     for (const n of [1, 2]) await s.w.report(s.agent(n), "Done.");
     await until(() => existsSync(path.join(path.dirname(s.agent(1).cwd), "gates", "retry.txt")), "the gate to be running", 4 * TURN_MS);
-    /** Chờ mọi việc nền xong; hỏng nếu phải chờ hết lệnh nửa phút. */
+    /** Waits for all background work; fails if it has to wait out the half-minute command. */
     const calm = async () => {
       const started = Date.now();
       await s.w.orchestrator.settled();
@@ -243,7 +240,6 @@ describe("several candidates for one task", () => {
     await s.w.orchestrator.haltSeats({ session: "lead-2" });
     await s.calm();
     assert.deepEqual([s.gateRuns(1), s.gateRuns(2)], [[], []]);
-    // Cổng giờ qua được, nhưng không lệnh nào chạy cho một chủ đang bị dừng.
     writeFileSync(s.marker, "");
     s.w.advance(2 * MINUTE);
     await s.w.orchestrator.pump();
@@ -268,7 +264,7 @@ describe("several candidates for one task", () => {
   it("reach their owner as ordinary results, with the reason, when tropero cannot compare them after three tries", async () => {
     const s = await bench();
     await s.ask(2);
-    // Chỗ của worktree chạy cổng bị một file chiếm: Git không dựng được nó.
+    // A file sits where the gate worktree goes: Git cannot build it.
     const root = path.dirname(s.agent(1).cwd);
     mkdirSync(root, { recursive: true });
     writeFileSync(path.join(root, "gates"), "in the way\n");
@@ -276,7 +272,8 @@ describe("several candidates for one task", () => {
     commit(s.agent(2).cwd, "retry.txt", "three times\n");
     for (const n of [1, 2]) await s.w.report(s.agent(n), `Candidate ${n} is done.`);
     await until(() => [1, 2].every((n) => s.w.ledger.resultsOf(s.agent(n).id).length === 1), "both results to be recorded", 4 * TURN_MS);
-    // Mỗi lần xét hỏng là một lỗi nền có thật, nên ca này tự chạy vòng quét thay vì dùng `sweep` (nó đòi không có lỗi nền nào).
+    // Every failed check is a real background error, so this case runs the sweep itself instead of `sweep` (which requires no
+    // background error).
     const retry = async () => {
       s.w.advance(2 * MINUTE);
       await s.w.orchestrator.pump();

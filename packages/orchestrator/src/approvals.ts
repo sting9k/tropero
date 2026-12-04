@@ -7,24 +7,21 @@ export interface DecideInput {
   approve: boolean;
   confirm?: string | null;
   yes?: boolean;
-  /** Lời người gõ kèm một lời từ chối (`tropero deny 4 "<why>"`). */
   note?: string | null;
 }
 
-/** Một loại việc chỉ người quyết được: cách nó hiện ra trong hàng chờ, và điều xảy ra khi người quyết. */
 export interface ApprovalHandler {
   item(approval: ApprovalRow): InboxItem;
-  /** Quyết định của người về một mục đang mở. Loại tự ghi trạng thái của mục, và xét lại mọi thứ ngay trước khi làm (D95). */
+  /** The handler writes the item's state itself and re-checks everything right before acting (D95). */
   decide(approval: ApprovalRow, input: DecideInput): Promise<Decision>;
 }
 
 /**
- * Hàng chờ duyệt (D73, D103): một chỗ đặt mục, một chỗ quyết, cho mọi loại. Chỉ lệnh của người tới được `decide`: không tool nào
- * của một phiên gọi nó.
+ * The approval queue (D73, D103): one place to put items and one place to decide, for every kind. Only the user's commands reach
+ * `decide`: no session tool calls it.
  */
 export class Approvals {
   private readonly handlers = new Map<string, ApprovalHandler>();
-  /** `lapse`: chuyển các mục đã quá hạn sang `expired` và báo bên xin; gọi trước mỗi quyết định, để một mục quá hạn không được duyệt. */
   private readonly deps: { ledger: Ledger; callHuman(): void; lapse(): void };
 
   constructor(deps: Approvals["deps"]) {
@@ -36,9 +33,9 @@ export class Approvals {
   }
 
   /**
-   * Đặt một mục chờ người duyệt và gọi người. Một mục nói về đúng một nội dung và không đổi sau khi viết (D95): nội dung đã khác
-   * thì mục cũ bị rút và một mục mới, mang số mới, được đặt, nên lệnh duyệt gõ theo nội dung cũ không còn trúng gì.
-   * `alongside`: điều bên xin ghi trong cùng giao dịch với mục.
+   * An item is about exactly one content and never changes once written (D95). When the content changes, the old item is withdrawn
+   * and a new one with a new number is put, so an approve typed against the old content hits nothing. `alongside` is written in the
+   * same transaction as the item.
    */
   put(
     input: { kind: string; project: string | null; subject: string; askedBy: SessionId | null; body: string; confirm: string | null; intentId?: number | null; payload?: unknown; expiresAt?: number | null },
@@ -55,21 +52,20 @@ export class Approvals {
     return approval;
   }
 
-  /** Các mục đang chờ, dưới dạng mục của `tropero inbox`. */
   items(): InboxItem[] {
     return this.deps.ledger.work.openApprovals().flatMap((approval) => this.handlers.get(approval.kind)?.item(approval) ?? []);
   }
 
   async decide(input: DecideInput): Promise<Decision> {
     const operation = "orchestrator.decide";
-    // Hạn của một mục không chờ vòng quét: vòng đó có thể chưa chạy (vừa khởi động, host đang mất kết nối).
+    // Expire due items here too, not only in the sweep: the sweep may not have run yet (just started, host disconnected).
     this.deps.lapse();
     const found = this.deps.ledger.work.getApproval(input.id);
     if (!found) {
       throw new TroperoError({ category: "target_not_found", operation, message: `Nothing numbered ${input.id} is waiting for your approval.`, nextAction: 'Run "tropero inbox" to see what is waiting.' });
     }
     if (found.state !== "open") {
-      // Việc đã duyệt có thể còn đang chạy sau khi lệnh duyệt trả về: hỏi lại số của mục là cách người xem kết cục.
+      // Approved work may still be running after approve returns: asking for the item's number again is how the user sees the outcome.
       const outcome = found.state !== "approved" || found.payload === null ? "" : found.finishedAt === null ? ", and tropero is still doing it" : `: ${found.outcome}`;
       throw new TroperoError({ category: "invalid_request", operation, message: `Item ${input.id} was already ${found.state}${outcome}${outcome.endsWith(".") ? "" : "."}`, nextAction: 'Run "tropero inbox" to see what is still waiting.' });
     }

@@ -3,16 +3,14 @@ import { planLaunch, type AgentDefinition } from "@tropero/definitions";
 import type { HostAdapter, HostModel } from "@tropero/host";
 import type { SessionRow } from "@tropero/ledger";
 
-/** Danh sách model của host được giữ chừng này: nó chỉ đổi khi người cài lại provider. */
+/** The host's model list only changes when the user reinstalls a provider. */
 const MODEL_LIST_TTL_MS = 10 * 60_000;
 
-/** Model và mức suy luận của một agent sắp chạy (D46): loại agent khai gì, người giao chọn gì, và host có chạy được không. */
 export class Models {
   private readonly host: HostAdapter;
   private readonly clock: Clock;
   private readonly modelChoices: readonly string[];
   private readonly onUnsupported: "drop" | "fail";
-  /** Theo provider (`claude`, `pi`): số khoá bằng số provider trong cấu hình và trong các định nghĩa. */
   private readonly modelLists = new Map<string, { at: number; models: HostModel[] }>();
 
   constructor(deps: { host: HostAdapter; clock: Clock; modelChoices: readonly string[]; onUnsupported: "drop" | "fail" }) {
@@ -23,8 +21,8 @@ export class Models {
   }
 
   /**
-   * Cấu hình sẽ thật sự chạy cho một lần giao: model và mức suy luận người giao chọn (D52) đè lên của loại agent,
-   * rồi cả hai được đối chiếu với host. Pi nhận mức suy luận sai thì lặng lẽ chạy `medium`, nên phải hỏi trước khi tạo.
+   * The delegator's choice (D52) overrides the agent kind's, then both are checked against the host. Pi silently runs `medium` on a
+   * thinking level it does not know, so ask before creating.
    */
   async plan(caller: SessionRow, definition: AgentDefinition, chosen: { model?: string; thinking?: string }, operation: string) {
     const choosing = chosen.model !== undefined || chosen.thinking !== undefined;
@@ -56,7 +54,7 @@ export class Models {
     try {
       listed = (await this.modelsOf(planFamily)).find((candidate) => candidate.id === id || candidate.aliases.includes(id));
     } catch (error) {
-      // Loại agent tự khai mức suy luận mà host không liệt kê được model: chạy như trước nay, host tự xét lúc tạo.
+      // The kind declares a thinking level but the host cannot list models: run as before, and the host checks at creation.
       if (choosing || (isTroperoError(error) && error.category === "host_unavailable")) throw error;
       return plan;
     }
@@ -80,7 +78,7 @@ export class Models {
               : `Use another agent type, and say in your report that the "${definition.name}" agent type asks for a reasoning level its model does not have.`,
       });
     }
-    // Mức suy luận sai nằm trong file định nghĩa: bỏ nó, chạy với mức mặc định của model, và nói rõ với người giao.
+    // The thinking level in the definition file is wrong: drop it, run with the model's default, and tell the delegator.
     const { thinking: _dropped, ...spec } = plan.spec;
     return { spec, unsupported: [...plan.unsupported, { field: "thinking", reason: `model ${plan.spec.provider} has no reasoning level "${level}"; ${has}` }] };
   }
@@ -93,7 +91,6 @@ export class Models {
     return models;
   }
 
-  /** Các model trong `modelChoices` mà host không chạy được, kèm lý do: để báo cho người lúc khởi động. */
   async unusable(): Promise<Array<{ model: string; reason: string }>> {
     const unusable: Array<{ model: string; reason: string }> = [];
     for (const choice of this.modelChoices) {

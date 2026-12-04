@@ -9,15 +9,14 @@ const TMP = realpathSync("/tmp");
 const WHICH = "Which database should the retry run against: staging or production?";
 const INBOX = '"tropero inbox" shows each in full, with the command that settles it.';
 
-/** Bản đọc như Chief nhận từ tool của nó, tách thành các phần cách nhau một dòng trống: token, dự án, điều chờ người, phần không đọc được. */
 const read = async (w: World, chief: SessionRow, filter?: string) => (await w.ok(chief, "list_environment", filter === undefined ? {} : { filter })).split("\n\n");
 const chiefIn = (w: World, cwd = project()) => w.orchestrator.openSeat({ role: "chief", provider: "fake/model", cwd });
-/** Một phiên của chính người dùng trên host, không qua tropero: host biết thư mục đó, sổ cái thì không. */
+/** The user's own session on the host, not through tropero: the host knows the folder, the ledger does not. */
 const openedByUser = (w: World, cwd: string) => w.host.createSession({ provider: "fake/model", cwd, title: "the user's own agent" });
 
 describe("the environment as the Chief reads it", () => {
   it("lists each project once, with its folder, what it is and whether the user trusted it, and under it the sessions open there: a Lead with the work its Manager gave it, and the agents each has open", async () => {
-    // Chỉ repo được tin: khoá dự án của một repo là thư mục Git chung của nó.
+    // Only Git repos are trusted: a repo's project key is its shared Git directory.
     const s = await shop({ trusted: (key) => path.basename(key) === ".git" });
     const at = project();
     const chief = await chiefIn(s.w, at);
@@ -26,7 +25,7 @@ describe("the environment as the Chief reads it", () => {
 
     const [tokens, projects, waiting, ...rest] = await read(s.w, chief);
     assert.equal(tokens, "Tokens: all sessions together have used 0 of the 100.0M tokens allowed for today.");
-    // Lead của một việc chạy trong worktree riêng, mà host coi là một dự án khác: ở đây nó nằm dưới repo của việc đó.
+    // A task's Lead runs in its own worktree, which the host treats as another project: here it is listed under the task's repo.
     assert.equal(
       projects,
       [
@@ -167,7 +166,6 @@ describe("the environment as the Chief reads it", () => {
     const at = project();
     const chief = await chiefIn(s.w, at);
     await openedByUser(s.w, project());
-    // Thư mục của một ghế bị xoá: sổ cái vẫn có ghế đó, và không có host để hỏi.
     rmSync(at, { recursive: true });
     s.w.host.simulateDisconnect();
 

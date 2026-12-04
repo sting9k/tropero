@@ -9,40 +9,37 @@ import { formatTokens, label } from "./format.ts";
 import { describeAge, plural, quoteAgentText, quotePath } from "./messages.ts";
 import type { DayBudgetView, EnvironmentProject, EnvironmentView, InboxItem, ProjectWorkView, TreeView } from "./types.ts";
 
-/** Trần số dòng của một bản đọc: phần còn lại được đếm, và `filter` tìm ra nó. */
 const PROJECT_LIMIT = 30;
 const WAITING_LIMIT = 20;
-/** Số thư mục được hỏi Git cùng lúc. */
 const LOCATE_AT_ONCE = 8;
 
 type Located = Pick<EnvironmentProject, "key" | "root" | "kind">;
 
-/** Dự án chứa một thư mục, theo cùng luật với khoá dự án của ghế (D57): mọi worktree của một repo là một dự án. */
+/** Same rule as a seat's project key (D57): every worktree of a repo is one project. */
 async function locate(directory: string): Promise<Located> {
   const real = await realpath(directory).catch(() => null);
   if (real === null) return { key: path.resolve(directory), root: path.resolve(directory), kind: "missing" };
   const facts = await repoFacts(real);
   if (!facts) return { key: real, root: real, kind: "folder" };
   const key = await realpath(facts.commonDir).catch(() => facts.commonDir);
-  // Repo thường: checkout chính nằm cạnh `.git`. Repo khác thường (submodule, bare): dùng checkout vừa hỏi.
+  // Normal repo: the main checkout sits beside `.git`. Unusual repo (submodule, bare): use the checkout just asked about.
   return { key, root: rootOf(key) === key ? facts.toplevel : rootOf(key), kind: "git" };
 }
 
 /**
- * Bản đọc môi trường (G10): mọi dự án mà host hoặc tropero biết, ghế nào đang mở ở đâu, việc nào còn đứng mà không có Manager,
- * điều gì đang chờ người, và hôm nay đã dùng bao nhiêu. Chỉ là quan sát: không dòng nào ở đây trao quyền gì (D98).
+ * The environment view: every project the host or tropero knows, which seats are open where, standing work with no Manager, what
+ * waits for the user, and today's usage. Observation only: nothing here grants anything (D98).
  */
 export class Environment {
   private readonly deps: {
     host: HostAdapter;
     trees(): TreeView[];
     work(): ProjectWorkView[];
-    /** Việc đang đứng của một dự án, mỗi việc một dòng (D89). */
     standing(project: string): string[];
     trusted(project: string): boolean;
     inbox(): InboxItem[];
     day(): DayBudgetView;
-    /** Thư mục của hộp thư liên máy (D111): host coi nó là một dự án, nhưng không ai làm việc ở đó. `null`: không có. */
+    /** The cross-machine mailbox folder (D111): the host sees it as a project, but nobody works there. */
     mailbox(): string | null;
   };
 
@@ -50,7 +47,6 @@ export class Environment {
     this.deps = deps;
   }
 
-  /** `filter`: chỉ các dự án có tên hoặc đường dẫn chứa chuỗi này, không phân biệt hoa thường. */
   async read(filter: string | null = null): Promise<EnvironmentView> {
     const unread: string[] = [];
     const projects = new Map<string, EnvironmentProject>();
@@ -61,10 +57,10 @@ export class Environment {
       projects.set(where.key, project);
       return project;
     };
-    // Khoá từ sổ cái: thư mục Git chung của một repo có file `HEAD`, kể cả khi nó không tên là `.git` (bare, submodule).
+    // A ledger key is a repo's shared Git directory. It has a `HEAD` file even when it is not named `.git` (bare, submodule).
     const fromKey = (key: string): Located => ({ key, root: rootOf(key), kind: !existsSync(rootOf(key)) ? "missing" : existsSync(path.join(key, "HEAD")) ? "git" : "folder" });
 
-    // Host trước: thư mục nó biết cho đúng checkout để mở ghế, kể cả với repo có thư mục Git nằm chỗ khác.
+    // Host first: the folder it knows is the right checkout to open a seat in, even for a repo whose Git directory lives elsewhere.
     try {
       const real = (directory: string) => realpath(directory).catch(() => path.resolve(directory));
       const mailbox = this.deps.mailbox();
@@ -118,7 +114,7 @@ export class Environment {
 const KIND: Record<EnvironmentProject["kind"], string> = { git: "Git repository", folder: "folder, not a Git repository", missing: "the folder no longer exists" };
 const ROLE = { lead: "Lead", manager: "Manager", chief: "Chief" } as const;
 
-/** Bản đọc môi trường thành văn bản, cho `list_environment` và `tropero status --environment`: cùng một bảng cho Chief và cho người (D98). */
+/** One table for the Chief and for the user (D98). */
 export function describeEnvironment(view: EnvironmentView, now: number): string {
   const { day } = view;
   const lines: string[] = [];
@@ -140,7 +136,7 @@ export function describeEnvironment(view: EnvironmentView, now: number): string 
   }
 
   lines.push("");
-  // Mục nào, của ghế nào, chờ bao lâu (D105). Nguyên văn câu hỏi ở lại `tropero inbox`: người trả lời, không ghế nào trả lời thay.
+  // The question's text stays in `tropero inbox`: the user answers it, no seat answers for them (D105).
   if (view.waiting.length === 0) lines.push("Waiting for the user: nothing.");
   else lines.push(`Waiting for the user: ${view.waiting.length + view.moreWaiting}${view.moreWaiting > 0 ? `; the ${view.waiting.length} that have waited longest` : ""}. "tropero inbox" shows each in full, with the command that settles it.`);
   for (const item of view.waiting) lines.push(`- ${quoteAgentText(item.what)} (for ${describeAge(item.waitingMs)})`);

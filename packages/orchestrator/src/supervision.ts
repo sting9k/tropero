@@ -15,9 +15,9 @@ import type { CloseReport, OrchestratorLimits, TreeNodeView } from "./types.ts";
 import type { Views } from "./views.ts";
 
 /**
- * Quan hệ giám sát (D58), suy ra từ các ghế đang mở chứ không lưu: không có gì để lệch khi một ghế mở hay nghỉ.
- * Cấp trên của một Lead là Manager của dự án nó; không có thì là Chief. Cấp trên của Manager là Chief. Chief không có cấp trên.
- * Giám sát không phải sở hữu: cấp trên đọc và nhắn được cấp dưới trực tiếp, không lái được agent của họ.
+ * Supervision (D58), derived from the open seats rather than stored: nothing can drift when a seat opens or retires. A Lead's
+ * supervisor is its project's Manager, or the Chief if there is none. A Manager's supervisor is the Chief. The Chief has none.
+ * Supervision is not ownership: a supervisor reads and messages its direct staff, it does not steer their agents.
  */
 export function supervisorOf(seat: Pick<SessionRow, "role" | "project">, open: readonly SessionRow[]): SessionRow | null {
   const chief = open.find((other) => other.role === "chief") ?? null;
@@ -25,31 +25,25 @@ export function supervisorOf(seat: Pick<SessionRow, "role" | "project">, open: r
   return seat.role === "manager" ? chief : null;
 }
 
-/** Cấp dưới trực tiếp của một ghế, cũ trước: chiều ngược của `supervisorOf`. */
 export function staffOf(seat: SessionRow, open: readonly SessionRow[]): SessionRow[] {
   return seat.role === "lead" || seat.role === "agent" ? [] : open.filter((other) => supervisorOf(other, open)?.id === seat.id);
 }
 
-/** Peer của một ghế (D61): các ghế khác cùng vai đang mở, cũ trước. Chief chỉ có một nên không có peer. */
 export function peersOf(seat: SessionRow, open: readonly SessionRow[]): SessionRow[] {
   return seat.role === "agent" ? [] : open.filter((other) => other.role === seat.role && other.id !== seat.id);
 }
 
-/** Một peer ở máy khác như `Remote.peersOf` kể: ghế, tên đầy đủ của nó, và máy đó đã im bao lâu (`null`: vừa nghe được). */
 type FarPeer = { seat: RemoteSeatRow; name: string; quietMs: number | null };
 
-/** Thư đi đâu: lên cấp trên hiện tại, xuống một cấp dưới trực tiếp, hoặc sang một peer. */
 export type MailTo = { supervisor: true } | { staff: string } | { peer: string };
 
-/** Số thư gần nhất, theo cả hai chiều, đi vào bản bàn giao của một ghế đổi người; và số ký tự của mỗi thư ở đó. */
 const HANDOFF_MAIL = 10;
 const HANDOFF_MAIL_CHARS = 600;
 const HOUR_MS = 60 * 60_000;
-/** Số kết quả gần nhất và số agent mà `inspect_staff` kể cho một cấp dưới. */
 const INSPECT_RESULTS = 10;
 const INSPECT_AGENTS = 40;
 
-/** Một ghế đang làm gì, cho người đọc là một ghế khác. Ghế bị người dừng (D102) không "rảnh": nó không nhận gì cho tới khi được cho chạy lại. */
+/** A seat the user stopped (D102) is not "idle": it takes nothing until it is let run again. */
 const turnOf = (seat: SessionRow) => (seat.haltedAt !== null ? "halted by the user, runs again only when the user resumes it" : seat.turnState === "running" ? "in a turn" : "idle");
 
 export const HEALTH: Record<string, string> = {
@@ -58,7 +52,6 @@ export const HEALTH: Record<string, string> = {
   gone: "its session is gone from the agent host",
   undeliverable: "it is not taking tropero's updates",
 };
-/** Trạng thái của một agent trong cây của người khác: như `list_agents` nói, nhưng không phải với chủ của nó. */
 const AGENT_STATE: Record<string, string> = {
   working: "working",
   waiting: "waiting for the agents it started",
@@ -79,20 +72,16 @@ export interface SupervisionDeps {
   intents: Intents;
   budgets: TreeBudgets;
   touch(id: SessionId): void;
-  /** Ghế này đang được chuyển sang phiên host mới. */
   renewing(id: SessionId): boolean;
-  /** Kênh peer có bật không (D61). */
   peers: boolean;
-  /** Đường sang tropero ở máy khác (D111): ghế cùng vai ở đó cũng là peer. */
   remote: Remote;
-  /** Việc một Manager đã giao, như cấp trên của Lead thấy nó (D88). `line` và `section`: `null` với Lead không mang phân công. */
   work: { line(seat: SessionRow): string | null; section(seat: SessionRow): string | null; unopened(project: string): string[] };
 }
 
 /**
- * Thư giữa các ghế (D59) và việc cấp trên nhìn xuống (D60). Cấp trên đọc sổ cái trước, transcript sau; không lời gọi nào ở đây
- * tạo tin trong phiên bị giám sát hay đổi trạng thái của nó, trừ chính bức thư được gửi. Thứ duy nhất việc nhìn ghi lại là bản chép
- * lời của người trong sổ cái (xem `said`).
+ * Mail between seats (D59) and supervisors looking down (D60). Supervisors read the ledger first and the transcript after; no call
+ * here creates a message in the supervised session or changes its state, except the mail being sent. The only thing looking
+ * records is the copy of the user's words in the ledger (see `said`).
  */
 export class Supervision {
   private readonly deps: SupervisionDeps;
@@ -107,17 +96,16 @@ export class Supervision {
     this.limits = deps.limits;
   }
 
-  /** Ghế này đang có cấp trên, nên có thư hướng lên (D59). Quyền được kiểm lại lúc gọi: danh sách tool chỉ là thứ phiên thấy lúc nó hỏi. */
+  /** Permission is checked again at call time: the tool list is only what the session saw when it asked. */
   supervised(seat: Pick<SessionRow, "role" | "project">): boolean {
     return seat.role !== "agent" && supervisorOf(seat, this.ledger.openSeats()) !== null;
   }
 
-  /** Kênh peer có bật không (D61). Vai nào có tool peer thì bảng tool × vai nói. */
   get peersOn(): boolean {
     return this.deps.peers;
   }
 
-  /** `callerId` có giám sát trực tiếp ghế gốc của cây `treeId` không: khi đó nó đọc được bằng chứng trong cây ấy (D60). */
+  /** If so, it may read evidence in that tree (D60). */
   oversees(callerId: SessionId, treeId: SessionId | null): boolean {
     const caller = this.ledger.getSession(callerId);
     if (!caller || caller.closedAt !== null || treeId === null) return false;
@@ -128,17 +116,15 @@ export class Supervision {
     return this.ledger.getSession(id)?.handle ?? id;
   }
 
-  /** Người giữ hiện tại của một ghế đã thấy tool này trong danh sách nó lấy chưa (D66). Chưa có số liệu thì coi như đã thấy. */
+  /** (D66) With no data yet, assume it has seen it. */
   has(seat: SessionRow, tool: string): boolean {
     return this.ledger.listedBy(seat.id)?.includes(tool) ?? true;
   }
 
-  /** Ghế viết lên được cấp trên của nó: có cấp trên, và người giữ hiện tại có `message_supervisor`. */
   canWriteUp(seat: SessionRow): boolean {
     return seat.role !== "agent" && supervisorOf(seat, this.ledger.openSeats()) !== null && this.has(seat, MESSAGE_SUPERVISOR.name);
   }
 
-  /** Cấp dưới trực tiếp mang tên `name` của một ghế giám sát. Tên lạ, agent, ghế đã nghỉ và ghế của người khác bị từ chối kèm việc nên làm. */
   requireStaff(caller: SessionRow, name: string, operation: string): SessionRow {
     const open = this.ledger.openSeats();
     const staff = staffOf(caller, open);
@@ -149,7 +135,7 @@ export class Supervision {
     if (target.role === "agent") {
       const root = this.ledger.getSession(target.treeId);
       const owner = root?.handle ?? "another session";
-      // Giám sát không phải sở hữu (D58): điều muốn nói về một agent đi qua ghế đang lái nó.
+      // Supervision is not ownership (D58): what you want to say about an agent goes through the seat that steers it.
       const mine = root !== null && staff.some((seat) => seat.id === root.id);
       const how = operation.endsWith(MESSAGE_STAFF.name) ? `Write to ${owner} about it.` : `Name ${owner} as "staff", and ${name} as "agent" of inspect_staff.`;
       throw refuse(`${name} is an agent working for ${owner}. You supervise sessions, not their agents.`, mine ? how : yours);
@@ -158,7 +144,7 @@ export class Supervision {
     if (!staff.some((seat) => seat.id === target.id)) {
       const above = supervisorOf(target, open);
       const via = above?.handle ?? above?.id;
-      // Người gọi nhắm nhầm tool: chỉ đúng tool, hoặc đúng đường đi qua một ghế nó giám sát.
+      // The caller aimed at the wrong tool: point at the right tool, or the right path through a seat it supervises.
       const how =
         target.id === caller.id
           ? yours
@@ -174,17 +160,12 @@ export class Supervision {
     return target;
   }
 
-  // --- Thư (D59) ---
 
-  /** Ghế nhận đã đọc thư này chưa: tin mang nó đã có biên nhận. */
   private read(mail: MailRow): boolean {
     return mail.messageId !== null && this.ledger.getMessage(mail.messageId)?.state === "confirmed";
   }
 
-  /**
-   * Peer mang tên `name` của một ghế: một ghế ở đây, hoặc một ghế ở máy khác theo tên `handle@máy` (D113). Tên lạ và ghế không
-   * cùng vai bị từ chối kèm danh sách peer.
-   */
+  /** A seat here, or a seat on another machine named `handle@machine` (D113). */
   private requirePeer(caller: SessionRow, name: string, operation: string): SessionRow | FarPeer {
     const peers = peersOf(caller, this.ledger.openSeats());
     const far = this.deps.remote.peersOf(caller);
@@ -212,7 +193,6 @@ export class Supervision {
     });
   }
 
-  /** `list_peers`: mỗi ghế cùng vai một dòng, đọc từ sổ cái. Ghế ở máy khác: thứ tropero ở đó công bố lần gần nhất. */
   peers(caller: SessionRow): string {
     const peers = peersOf(caller, this.ledger.openSeats());
     const far = this.deps.remote.peersOf(caller);
@@ -233,7 +213,6 @@ export class Supervision {
     ].join("\n");
   }
 
-  /** Các phép kiểm chung cho mọi thư trước khi nó được ghi: độ dài, thư trùng đang chờ, số thư đang chờ, số thư mỗi giờ. */
   private admit(operation: string, sender: SessionRow, name: string, body: string, waiting: ReadonlyArray<{ body: string }>, stuck = ""): void {
     const refuse = (message: string, nextAction: string) => new TroperoError({ category: "invalid_request", operation, message, nextAction });
     const { mailMaxChars, mailMaxWaiting, mailPerHour } = this.limits;
@@ -256,8 +235,8 @@ export class Supervision {
   }
 
   /**
-   * Thư sang một ghế ở máy khác (D112): ghi vào sổ cái rồi xếp hàng; vòng chở thư đưa nó đi. Câu trả lời nói thật về đường nối,
-   * để ghế gửi không chờ một máy đang im.
+   * Mail to a seat on another machine (D112): written to the ledger, then queued; the carrier loop takes it. The reply tells the
+   * truth about the link, so the sender does not wait on a silent machine.
    */
   private sendFar(sender: SessionRow, peer: FarPeer, body: string, operation: string): string {
     const { name, seat } = peer;
@@ -276,10 +255,7 @@ export class Supervision {
     return `Queued for ${name}, a ${SEAT_TITLE[sender.role as SeatRole]} on another machine. ${link}${mute}`;
   }
 
-  /**
-   * Một ghế gửi thư cho ghế khác: lên cấp trên hiện tại, xuống một cấp dưới trực tiếp, hoặc sang một peer.
-   * Thư không mở lượt riêng: nó đi trong lô cập nhật kế tiếp của ghế nhận. Trả về câu trả lời của tool.
-   */
+  /** Mail does not open its own turn: it goes in the recipient's next update batch. */
   send(sender: SessionRow, to: MailTo, body: string): string {
     const operation = `tool.${"supervisor" in to ? MESSAGE_SUPERVISOR.name : "staff" in to ? MESSAGE_STAFF.name : MESSAGE_PEER.name}`;
     const found = "supervisor" in to ? supervisorOf(sender, this.ledger.openSeats()) : "staff" in to ? this.requireStaff(sender, to.staff, operation) : this.requirePeer(sender, to.peer, operation);
@@ -289,9 +265,9 @@ export class Supervision {
       throw new TroperoError({
         category: "target_not_found",
         operation,
-        // Chief không tới được đây: bảng tool × vai không cho nó `message_supervisor` (D106).
+        // The Chief cannot get here: the tool table does not give it `message_supervisor` (D106).
         message: `No session supervises you right now: there is no ${sender.role === "lead" ? "Manager for this project and no Chief" : "Chief"}.`,
-        // Người chỉ đọc phiên của một ghế giám sát khi ghé qua: nói thật, để nó viết cho đọc được về sau.
+        // The user only reads a supervising seat's session when visiting: say so, so it writes for later reading.
         nextAction: sender.role === "lead" ? "What you wanted to write, say to the user in your reply." : "Say it to the user in your reply; they read it when they next come to this session.",
       });
     }
@@ -305,7 +281,7 @@ export class Supervision {
       this.ledger.unreceivedMail(recipient.id).filter((mail) => mail.senderId === sender.id),
       gone ? ` ${name} has no session that reads messages right now, and the user has been told to renew it.` : "",
     );
-    // Ghế nhận không có phiên đọc được thư lúc này: nói thật, và nói đúng lý do, để người gửi không ngồi chờ.
+    // The recipient has no session that can read mail right now: say so, with the reason, so the sender does not sit waiting.
     const kept =
       recipient.haltedAt !== null
         ? ` The user halted ${name}: the message is kept, and ${name} reads it when the user resumes it. Only the user can do that.`
@@ -314,11 +290,11 @@ export class Supervision {
         : this.deps.renewing(recipient.id)
           ? ` ${name} is moving to a fresh session: the message goes to that session.`
           : "";
-    // `relation` là người gửi đối với người nhận: thư đi lên là của một cấp dưới.
+    // `relation` is the sender as seen by the recipient: mail going up is from a member of staff.
     this.ledger.insertMail({ senderId: sender.id, senderGeneration: sender.generation, recipientId: recipient.id, relation: "supervisor" in to ? "staff" : "staff" in to ? "supervisor" : "peer", body });
     this.deps.touch(recipient.id);
     const who = !("supervisor" in to) ? name : recipient.role === "chief" ? `${name}, the Chief` : `${name}, the Manager of your project`;
-    // Người nhận không có tool để trả lời (D66): người gửi phải biết, để không đọc sự im lặng thành "không có gì để nói".
+    // The recipient has no tool to reply (D66): the sender must know, so it does not read silence as "nothing to say".
     const back = "staff" in to ? MESSAGE_SUPERVISOR.name : "peer" in to ? MESSAGE_PEER.name : null;
     const mute =
       back === null || this.has(recipient, back)
@@ -328,13 +304,14 @@ export class Supervision {
   }
 
   /**
-   * Một thư như ghế nhận thấy nó lúc được giao. Quan hệ được tính lại ở đây (D68): thư ghi lúc gửi, nhưng ghế có thể đã mở hay nghỉ
-   * từ đó, và người đọc trả lời theo quan hệ của bây giờ.
+   * The relation is computed again here (D68): mail is recorded when sent, but seats may have opened or retired since, and the
+   * reader replies by today's relation.
    */
   view(mail: MailRow): MailView {
     const ageMs = this.clock.now() - mail.createdAt;
     if (mail.senderId === null) {
-      // Thư từ máy khác: ghế gửi không có trong sổ cái này, nên không có quan hệ nào để tính lại. Giờ gửi là giờ của máy kia.
+      // Mail from another machine: the sending seat is not in this ledger, so there is no relation to recompute. The sent time is the
+      // other machine's clock.
       const far = mail.remoteSender === null ? null : this.ledger.remote.seat(mail.remoteSender);
       return { from: farName(this.ledger, far), role: (far?.role ?? "lead") as SeatRole, relation: "peer", changed: null, ageMs, body: mail.body, far: { sentAt: mail.sentAt ?? mail.createdAt } };
     }
@@ -364,15 +341,12 @@ export class Supervision {
     return { from: sender?.handle ?? mail.senderId, role: (sender?.role ?? "lead") as SeatRole, relation: mail.relation, changed, ageMs, body: mail.body };
   }
 
-  /** Thư đã tới nơi chưa: ghế ở đây đã đọc nó, hoặc tropero ở máy kia đã nhận nó (máy này không thấy được nó đã được đọc chưa). */
+  /** Read by a seat here, or received by tropero on the other machine (this machine cannot see whether it was read there). */
   private landed(mail: MailRow): boolean {
     return mail.recipientId === null ? this.ledger.remote.outOf(mail.id)?.state === "accepted" : this.read(mail);
   }
 
-  /**
-   * Thư gần đây của một ghế cho bản bàn giao, cũ trước. Thư tới mà phiên trước chưa đọc không nằm ở đây: nó tới phiên mới
-   * bằng tin, như mọi thư.
-   */
+  /** Incoming mail the previous session did not read is not here: it reaches the new session as a message, like all mail. */
   handoffMail(seat: SessionRow): HandoffMail[] {
     return this.ledger
       .recentMailOf(seat.id, HANDOFF_MAIL)
@@ -386,15 +360,14 @@ export class Supervision {
       }));
   }
 
-  /** Thư các ghế khác gửi mà ghế này chưa đọc, cũ trước: thứ `tropero close` in ra để người đọc thay. */
   unread(seat: SessionRow): CloseReport["mail"] {
     return this.ledger.unreceivedMail(seat.id).map((mail) => ({ from: mailParty(this.ledger, mail, "sender"), sentMs: this.clock.now() - mail.createdAt, body: mail.body }));
   }
 
   /**
-   * Ghế nhận vừa bị đóng (D108): mỗi ghế gửi còn mở được báo, bằng một tin, về các thư của nó mà không ai đọc. Gọi trong giao
-   * dịch đóng ghế, mà vòng quét ngay sau đó gửi tin đi. `except`: ghế đã tự tay đóng ghế này; nó biết rồi. Trả về tên các ghế
-   * vừa được viết cho. Ghế gửi ở máy khác: mỗi thư một lời báo xếp hàng sang máy đó, và tropero ở đó viết tin cho ghế của nó.
+   * The recipient was just closed (D108): each sender still open is told, in one message, about its mail nobody read. Called in the
+   * transaction that closes the seat; the sweep right after sends the messages. `except`: the seat that closed this one itself; it
+   * already knows. A sender on another machine: one notice per mail is queued to that machine, and tropero there writes to its seat.
    */
   tellSenders(closed: SessionRow, except: SessionId | null): string[] {
     const now = this.clock.now();
@@ -414,9 +387,7 @@ export class Supervision {
     return told;
   }
 
-  // --- Nhìn xuống (D60) ---
 
-  /** Một dòng cho một cấp dưới: nó là gì, ở đâu, đang trong lượt hay không, và thứ gì đang chờ quanh nó. */
   private line(caller: SessionRow, seat: SessionRow, needsUser: ReadonlyMap<string, number>): string {
     const handle = seat.handle ?? seat.id;
     const parts = [turnOf(seat)];
@@ -439,17 +410,15 @@ export class Supervision {
     return `- ${handle} (${SEAT_TITLE[seat.role as SeatRole]}) in ${seat.cwd}: ${parts.join("; ")}`;
   }
 
-  /** Số mục đang chờ người, theo tên ghế gốc của cây. */
   private needsUser(): Map<string, number> {
     const counts = new Map<string, number>();
     for (const item of this.deps.views.inbox()) if (item.needsYou) counts.set(item.tree, (counts.get(item.tree) ?? 0) + 1);
     return counts;
   }
 
-  /** `list_staff`: mỗi cấp dưới trực tiếp một dòng, đọc từ sổ cái. */
   list(caller: SessionRow): string {
     const staff = staffOf(caller, this.ledger.openSeats());
-    // Việc đã giao mà Lead chưa mở: chưa có ghế nào để kể, nhưng Manager phải thấy việc đó đang ở đâu.
+    // Work assigned whose Lead is not open yet: no seat to list, but the Manager must see where that work is.
     const unopened = caller.role === "manager" && caller.project !== null ? this.deps.work.unopened(caller.project) : [];
     if (staff.length === 0) {
       const none = `You supervise no session right now. ${caller.role === "manager" ? "A Lead opened in this project comes under you from that moment." : "A Manager, or a Lead in a project without one, comes under you from the moment it is opened."}`;
@@ -460,8 +429,8 @@ export class Supervision {
   }
 
   /**
-   * `inspect_staff`: điều sổ cái ghi về một cấp dưới. Lời của người đứng đầu, vì đó là mốc để so mọi thứ bên dưới.
-   * `agent`: chỉ một nhiệm vụ trong cây của nó, nguyên văn như lúc giao.
+   * The user's words come first: they are what everything below is compared with. `agent`: just one task in the seat's tree,
+   * verbatim as delegated.
    */
   async inspect(caller: SessionRow, name: string, agent: string | null): Promise<string> {
     const operation = `tool.${INSPECT_STAFF.name}`;
@@ -486,9 +455,9 @@ export class Supervision {
   }
 
   /**
-   * Lời của người với một ghế, đọc mới từ transcript của nó nếu host còn tới được; không thì bản sổ cái đã ghi.
-   * Lời mới được chép vào sổ cái đúng như lần giao kế tiếp của ghế đó sẽ chép (D68): tham chiếu in ra ở đây phải đọc được bằng
-   * `read_evidence`. Không gì tới phiên bị nhìn.
+   * Read afresh from the seat's transcript if the host is reachable, otherwise the ledger's copy. New words are copied into the
+   * ledger exactly as the seat's next delegation would copy them (D68): a reference printed here must be readable with
+   * `read_evidence`. Nothing reaches the session being looked at.
    */
   private async said(seat: SessionRow, viewer: SessionRow): Promise<string> {
     const handle = seat.handle ?? seat.id;
@@ -535,7 +504,6 @@ export class Supervision {
     return staff.map((other) => this.line(caller, other, needs)).join("\n");
   }
 
-  /** Câu hỏi và cảnh báo còn mở trong cây của một cấp dưới, và thư đang chờ nó. */
   private waiting(caller: SessionRow, seat: SessionRow): string {
     const handle = seat.handle ?? seat.id;
     const lines = this.deps.views
@@ -548,7 +516,6 @@ export class Supervision {
     return lines.length > 0 ? lines.join("\n") : `Nothing is waiting on ${handle}.`;
   }
 
-  /** Một nhiệm vụ trong cây của một cấp dưới, nguyên văn như chủ của agent đã viết: để so với lời của người. */
   private task(seat: SessionRow, name: string, operation: string): string {
     const handle = seat.handle ?? seat.id;
     const agent = this.ledger.findSessionByHandle(name);
@@ -556,7 +523,7 @@ export class Supervision {
     if (!agent || !request) {
       throw new TroperoError({ category: "target_not_found", operation, message: `${handle} has no agent called "${name}".`, nextAction: `Call inspect_staff with only "staff" to see the agents of ${handle}.` });
     }
-    // Cùng một cách đọc lời giao với `tropero audit` (D65): cấp trên và người thấy một thứ.
+    // The same reading of a brief as `tropero audit` (D65): the supervisor and the user see one thing.
     const task = this.deps.audit.task(request);
     const result = task.result;
     const state = result ? `finished, status ${result.status}` : agent.closedAt !== null ? "closed without a result" : this.ledger.openQuestion(agent.id) ? "paused, waiting for an answer from its owner" : "at work";
@@ -577,7 +544,6 @@ export class Supervision {
     return lines.join("\n");
   }
 
-  /** `read_staff_transcript`: cửa sổ có trần các bước gần nhất của chính cấp dưới đó, trong khung chống tiêm lệnh. */
   async transcript(caller: SessionRow, name: string, limit: number): Promise<string> {
     const operation = `tool.${READ_STAFF_TRANSCRIPT.name}`;
     const seat = this.requireStaff(caller, name, operation);

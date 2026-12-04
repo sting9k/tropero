@@ -11,14 +11,13 @@ import { criterionId, describeAge, plural, quoteAgentText, quotePath, truncateMi
 import { HEALTH } from "./supervision.ts";
 import type { OrchestratorLimits } from "./types.ts";
 
-/** Sự kiện của báo cáo lên Manager mà không lời gọi tool nào sinh ra (D88): vòng quét thấy chúng trong sổ cái. */
+/** Report events no tool call produces (D88): the sweep finds them in the ledger. */
 export const IDLE = "idle";
 export const BUDGET = "budget";
 export const UNWELL = "unwell";
 
-/** Lý do đổi phiên khiến một Lead không làm tiếp được cho tới khi người đổi phiên cho nó. `large` không nằm ở đây: Lead vẫn làm việc. */
+/** Renew reasons that stop a Lead until the user renews it. `large` is not one: the Lead still works. */
 const BROKEN: readonly string[] = ["failing", "gone", "undeliverable"];
-/** Số kết quả kể tên trong một khối "từ báo cáo trước"; phần còn lại Manager đọc bằng `inspect_staff`. */
 const LISTED_RESULTS = 8;
 const GAPS_CHARS = 300;
 const GOAL_CHARS = 2_000;
@@ -34,21 +33,17 @@ export interface ReportDeps {
   intents: Intents;
   evidence: Evidence;
   budgets: TreeBudgets;
-  /** Xếp một vòng xử lý: có báo cáo mới cho một Manager. */
   wake(): void;
-  /** Tên các agent còn nhiệm vụ mở hoặc đang được tạo dưới một ghế. */
   agentsAtWork(seatId: SessionId): string[];
-  /** Thân của một báo cáo mà nơi khác ghi: về một lần nộp, hoặc về một worktree không dựng được. */
   bodyOf(report: WorkReportRow, assignment: AssignmentRow): string;
-  /** Lần nộp gần nhất của một phân công trong một vế câu, và các lần nộp gần đây kèm kết luận cổng. */
   standing(assignment: AssignmentRow): string;
   history(assignment: AssignmentRow): string[];
 }
 
 /**
- * Báo cáo lên Manager (D76, D88): các sự kiện mà vòng quét phát hiện, khối dữ kiện "từ báo cáo trước" của mỗi phân công,
- * và thứ `list_staff`, `inspect_staff` in về một phân công. Mọi chữ ở đây do tropero dựng từ sổ cái, Git và transcript lúc được hỏi;
- * lời của Lead và của agent luôn nằm trong khung và có nhãn.
+ * Reports to a Manager (D76, D88): events the sweep finds, the "since last report" block of each assignment, and what `list_staff`
+ * and `inspect_staff` print about an assignment. tropero builds every word here from the ledger, Git and the transcript at the
+ * time asked; the words of Leads and agents are always framed and labelled.
  */
 export class WorkReports {
   private readonly deps: ReportDeps;
@@ -56,8 +51,8 @@ export class WorkReports {
   private readonly store: WorkStore;
   private readonly clock: Clock;
   /**
-   * Quãng rảnh đang đếm của từng phân công: bắt đầu lúc nào, ở lượt thứ mấy của Lead, và đã xét xong chưa. Mất khi tiến trình
-   * dựng lại: quãng đó được đếm lại từ đầu, và báo cáo đã ghi (mang số lượt) chặn việc báo lần hai.
+   * Lost when the process restarts: the quiet span counts again from zero, and the recorded report (which carries the turn number)
+   * stops a second report.
    */
   private readonly quiet = new Map<number, { since: number; turns: number; settled: boolean }>();
 
@@ -72,9 +67,8 @@ export class WorkReports {
     return { idleClocks: this.quiet.size };
   }
 
-  // --- Sự kiện ---
 
-  /** Ghi báo cáo cho những gì đã xảy ra với các phân công đang mở kể từ vòng quét trước. Mỗi sự kiện được báo một lần. */
+  /** Each event is reported once. */
   async watch(): Promise<void> {
     const now = this.clock.now();
     const watched = new Set<number>();
@@ -93,7 +87,8 @@ export class WorkReports {
       if (stoppedAt !== null) once(assignment, BUDGET, stoppedAt, {});
 
       const limitMs = this.deps.limits.idleReportSeconds * 1_000;
-      // Lead bị người dừng không "rảnh": nó đứng yên vì người muốn thế (D102), và Manager đã được báo. Quãng rảnh đếm lại từ lúc nó chạy lại.
+      // A Lead the user stopped is not "idle": it stands still because the user wants it to (D102), and the Manager was told. The idle
+      // span counts again once it runs.
       if (limitMs <= 0 || broken || lead.haltedAt !== null || lead.turnState === "running" || this.deps.agentsAtWork(lead.id).length > 0 || this.store.standingSubmission(assignment.id) !== null) continue;
       watched.add(assignment.id);
       const clock = this.quiet.get(assignment.id);
@@ -103,14 +98,14 @@ export class WorkReports {
       }
       if (clock.settled || now - clock.since < limitMs) continue;
       clock.settled = true;
-      // Nhánh không còn gì chưa tích hợp: việc còn lại là `end_work`, điều Manager đã được nói lúc tích hợp.
+      // Nothing on the branch is left to integrate: what remains is `end_work`, which the Manager was told at integration.
       if (await this.unfinished(assignment)) once(assignment, IDLE, lead.turns, { since: clock.since });
     }
     for (const id of this.quiet.keys()) if (!watched.has(id)) this.quiet.delete(id);
     if (wrote) this.deps.wake();
   }
 
-  /** Nhánh của một phân công còn thứ chưa vào nhánh đích: chưa nộp, lần nộp gần nhất không được tích hợp, hoặc nhánh đã đi tiếp sau đó. */
+  /** Not submitted, the last submission was not integrated, or the branch moved on after it. */
   private async unfinished(assignment: AssignmentRow): Promise<boolean> {
     const latest = this.store.submissionsOf(assignment.id).at(-1);
     if (latest?.state !== "integrated") return true;
@@ -118,16 +113,15 @@ export class WorkReports {
     try {
       return (await resolveCommit(assignment.project, `refs/heads/${worktree.branch}`)) !== latest.head;
     } catch {
-      // Không đọc được nhánh thì không kết luận được là đã xong: để Manager biết.
+      // An unreadable branch cannot be called finished: let the Manager know.
       return true;
     }
   }
 
-  // --- Thân báo cáo ---
 
   /**
-   * Các báo cáo của một lô như Manager đọc chúng. Mỗi phân công có mặt trong lô nhận một khối dữ kiện "từ báo cáo trước",
-   * đặt ở báo cáo cuối của nó: ba báo cáo về một Lead không kể ba lần cùng một điều.
+   * Each assignment in a batch gets one "since last report" block, on its last report: three reports about one Lead do not tell the
+   * same thing three times.
    */
   async views(reports: WorkReportRow[], reader: SessionId): Promise<WorkReportView[]> {
     const carrier = new Map<number, number>();
@@ -137,14 +131,13 @@ export class WorkReports {
       const assignment = this.store.getAssignment(report.assignmentId) as AssignmentRow;
       const lead = assignment.leadId === null ? null : this.ledger.getSession(assignment.leadId);
       const body = (lead && this.own(report, assignment, lead)) ?? this.deps.bodyOf(report, assignment);
-      // Phân công chưa từng có Lead (worktree không dựng được) thì chưa có gì xảy ra để kể.
+      // An assignment that never had a Lead (its worktree could not be built) has nothing to tell yet.
       const since = lead && carrier.get(assignment.id) === report.id ? await this.since(assignment, lead, reader) : null;
       views.push({ lead: assignment.handle, title: assignment.title, event: report.event, ageMs: this.clock.now() - report.createdAt, body: since ? `${body}\n\n${since}` : body });
     }
     return views;
   }
 
-  /** Thân của một báo cáo do vòng quét ghi, theo tình trạng lúc gửi; `null` với sự kiện của nơi khác. */
   private own(report: WorkReportRow, assignment: AssignmentRow, lead: SessionRow): string | null {
     const handle = assignment.handle;
     const detail = (report.detail ?? {}) as { key?: number; since?: number; reason?: string };
@@ -179,14 +172,12 @@ export class WorkReports {
     }
   }
 
-  /** Con trỏ báo cáo của một phân công với ghế đọc nó, hoặc lúc việc được giao khi ghế đó chưa đọc báo cáo nào về nó. */
   private cursor(assignment: AssignmentRow, reader: SessionId): { at: number; label: string } {
     const read = this.store.reportCursor(assignment.id, reader);
     const ago = describeAge(this.clock.now() - (read ?? assignment.createdAt));
     return read === null ? { at: assignment.createdAt, label: `this work was given, ${ago} ago` } : { at: read, label: `the last report about this work that reached you, ${ago} ago` };
   }
 
-  /** Khối dữ kiện về một phân công kể từ con trỏ của nó (D76): mỗi dòng đọc từ sổ cái, transcript hoặc Git lúc dựng tin. */
   private async since(assignment: AssignmentRow, lead: SessionRow, reader: SessionId): Promise<string> {
     const handle = assignment.handle;
     const { at, label } = this.cursor(assignment, reader);
@@ -195,10 +186,10 @@ export class WorkReports {
     return lines.join("\n");
   }
 
-  /** Lời người nói thẳng với Lead từ mốc `at`, nguyên văn. Lời Lead nhận qua Manager không kể lại: Manager đã nghe chúng. */
+  /** Words that reached the Lead through its Manager are not repeated: the Manager heard them. */
   private async words(lead: SessionRow, at: number): Promise<string[]> {
     const handle = lead.handle ?? lead.id;
-    // Đọc mới từ transcript nếu host còn tới được; không thì bản sổ cái đã ghi (như `inspect_staff`).
+    // Read the transcript afresh if the host is reachable; otherwise the ledger's copy (like `inspect_staff`).
     const intent = await this.deps.intents.capture(lead, null).catch(() => this.ledger.latestIntent(lead.id));
     const said = intent && this.deps.intents.directSince(intent, at);
     if (!said) return [`- The user has said nothing to ${handle} directly.`];
@@ -210,7 +201,7 @@ export class WorkReports {
     ];
   }
 
-  /** Việc Lead đã giao và kết quả đã về từ mốc `at`. Mỗi kết quả là lời của chính agent: chỉ trạng thái và `gaps` được kể ở đây. */
+  /** Each result is the agent's own words: only the status and `gaps` are told here. */
   private delegated(lead: SessionRow, at: number): string[] {
     const handle = lead.handle ?? lead.id;
     const { tasks, results } = this.ledger.ownedSince(lead.id, at);
@@ -225,7 +216,7 @@ export class WorkReports {
     return lines;
   }
 
-  /** Nhánh của phân công như Git thấy nó lúc này. Đọc hỏng thì nói rõ: tin vẫn phải đi. */
+  /** A failed read says so: the message must still go. */
   private async branch(assignment: AssignmentRow): Promise<string> {
     const worktree = this.store.getWorktree(assignment.worktreeId) as WorktreeRow;
     const target = worktree.target ?? worktree.base;
@@ -242,15 +233,12 @@ export class WorkReports {
     }
   }
 
-  // --- Thứ Manager tự kéo (D60, D88) ---
 
-  /** Phân công của một Lead trong một vế câu, cho dòng của nó trong `list_staff`. */
   line(assignment: AssignmentRow): string {
     const worktree = this.store.getWorktree(assignment.worktreeId) as WorktreeRow;
     return `work "${quoteAgentText(assignment.title)}" on branch ${worktree.branch}, ${this.deps.standing(assignment)}`;
   }
 
-  /** Việc đã giao trong một dự án mà Lead chưa mở: worktree của nó còn đang được dựng. */
   unopened(project: string): string[] {
     return this.store
       .standingAssignments(project)
@@ -258,7 +246,7 @@ export class WorkReports {
       .map((assignment) => `- ${assignment.handle} is not open yet: tropero is setting up the worktree for "${quoteAgentText(assignment.title)}", given ${describeAge(this.clock.now() - assignment.createdAt)} ago.`);
   }
 
-  /** Mọi phân công chưa kết thúc của một dự án, mỗi cái một dòng: thứ một Manager mới của dự án phải biết (D89). */
+  /** What a new Manager of the project must know (D89). */
   standing(project: string): string[] {
     const ending = this.store
       .standingAssignments(project)
@@ -271,7 +259,6 @@ export class WorkReports {
     return [...open, ...this.unopened(project), ...ending];
   }
 
-  /** Mục về phân công trong `inspect_staff`: việc như Manager đã viết, nơi nó nằm, và các lần nộp. */
   section(assignment: AssignmentRow): string {
     const worktree = this.store.getWorktree(assignment.worktreeId) as WorktreeRow;
     const by = this.ledger.getSession(assignment.delegatedBy);

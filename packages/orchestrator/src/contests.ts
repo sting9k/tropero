@@ -8,21 +8,17 @@ import { SETUP_GATE, gateSteps, type GateLine } from "./gates.ts";
 import type { Isolation } from "./isolation.ts";
 import type { ContestView } from "./messages.ts";
 
-/** Git báo lỗi lúc xét: thử lại sau chừng này, và thôi sau chừng này lần. */
+/** When Git fails while judging: retry after this long, and give up after this many failures. */
 const RETRY_MS = 60_000;
 const JUDGE_ATTEMPTS = 3;
 const LABELS = "ABC";
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-/** Thứ một lời giao có `candidates` cần biết trước khi mở agent nào: đọc Git một lần, cho cả nhóm. */
 export interface ContestTerms {
   project: string;
-  /** Commit mọi ứng viên mọc ra. */
   base: string;
-  /** Commit mà cổng của nhóm được đọc ở đó (D91). */
   gatesAt: string;
-  /** Tên các lệnh sẽ chạy trên mỗi ứng viên, theo thứ tự. */
   gates: string[];
 }
 
@@ -31,34 +27,28 @@ export interface ContestDeps {
   isolation: Isolation;
   evidence: Evidence;
   gates: GateLine;
-  /** Số ứng viên nhiều nhất của một lần giao; 1: tắt (D79). */
   max: number;
-  /** Bật khi tiến trình tắt: cổng đang chạy bị dừng, và nhóm đang xét dở được xét lại ở lần chạy sau. */
   closing: AbortSignal;
   declared(project: string, commit: string): Promise<Declared>;
-  /** Đầu nhánh đích của phân công mà cây của phiên này đang làm; `null`: cây không mang phân công nào. */
   targetTip(owner: SessionRow): Promise<string | null>;
-  /** Xếp một vòng xử lý cho một phiên: bảng của nó đã sẵn. */
   touch(id: SessionId): void;
-  /** Báo cho chủ một điều về các ứng viên của nó, gắn với nhiệm vụ của một ứng viên. */
   alert(requestId: RequestId, body: string): void;
   onError(error: unknown): void;
 }
 
 /**
- * Nhóm ứng viên cho cùng một việc (D79, D91). Một lời giao có `candidates` mở N agent thường, mỗi agent một worktree từ cùng một
- * commit. Kết quả của chúng được giữ lại cho tới khi cả nhóm xong; rồi tropero chạy cổng của người trên từng tree khác nhau và
- * giao cho chủ một bảng dựng từ Git và từ mã thoát của cổng. Chủ chọn bằng cách ghép một nhánh; lớp này đọc điều đó từ Git.
+ * Candidate groups for one task (D79, D91). A delegation with `candidates` opens N ordinary agents, each in a worktree from the
+ * same commit. Their results are held until the whole group is done; then tropero runs the user's gates on each distinct tree and
+ * gives the owner a table built from Git and the gates' exit codes. The owner chooses by merging a branch; this class reads that
+ * from Git.
  */
 export class Contests {
   private readonly deps: ContestDeps;
   private readonly ledger: Ledger;
   private readonly store: WorkStore;
-  /** Nhóm mà lời gọi mở nó còn đang tạo ứng viên: vòng quét chưa xét. */
+  /** Groups whose opening call is still creating candidates: the sweep does not judge them yet. */
   private readonly launching = new Set<number>();
-  /** Nhóm đang được xét, và cách dừng các lệnh đang chạy cho nó. */
   private readonly judging = new Map<number, { run: Promise<void>; abort: AbortController }>();
-  /** Nhóm mà lần xét gần nhất hỏng: số lần đã hỏng, và lúc sớm nhất được xét lại. */
   private readonly retries = new Map<number, { failed: number; at: number }>();
 
   constructor(deps: ContestDeps) {
@@ -67,7 +57,7 @@ export class Contests {
     this.store = deps.ledger.work;
   }
 
-  /** Số ứng viên nhiều nhất mà `delegate_agent` nhận; dưới 2: tham số không có trong lược đồ. */
+  /** Below 2 the parameter is not in the schema. */
   get max(): number {
     return this.deps.max;
   }
@@ -76,7 +66,6 @@ export class Contests {
     return this.judging.size > 0;
   }
 
-  /** Số mục trong các bảng trong bộ nhớ, cho số đo nội bộ. */
   get counts(): Record<string, number> {
     return { contestsLaunching: this.launching.size, contestsJudging: this.judging.size, contestRetries: this.retries.size };
   }
@@ -85,16 +74,16 @@ export class Contests {
     while (this.busy) await Promise.all([...this.judging.values()].map((group) => group.run));
   }
 
-  // --- Mở một nhóm ---
 
   /**
-   * Kiểm một lời giao có `candidates` trước khi giữ chỗ cho agent nào. Bị từ chối khi người chưa bật, khi thư mục không nằm trong
-   * repo Git, và khi dự án không có cổng bắt buộc nào: không có cổng thì không có gì ngoài lời kể của agent để so các ứng viên.
+   * Refused when the user has not turned it on, when the folder is not in a Git repo, and when the project has no required gate:
+   * without a gate nothing but the agents' own accounts would compare the candidates.
    */
   async terms(owner: SessionRow, count: number, operation: string): Promise<ContestTerms> {
     const refuse = (message: string, nextAction: string) => new TroperoError({ category: "invalid_request", operation, message, nextAction });
     const single = 'Leave out "candidates" to start one agent.';
-    // Nhân chi phí lên là quyết định của phiên trả lời người (D93): agent tầng giữa không mở nhóm ứng viên.
+    // Multiplying the cost is the call of the session that answers to the user (D93): a middle-tier agent does not open candidate
+    // groups.
     if (owner.role === "agent") throw refuse("Only a Lead can start several candidates for one task.", single);
     if (this.deps.max < 2) throw refuse("Starting several candidates for one task is turned off.", `${single} The user turns it on with: tropero config set delegate.candidates 3`);
     if (!Number.isInteger(count) || count < 2 || count > this.deps.max) throw refuse(`"candidates" must be a whole number from 2 to ${this.deps.max}.`, single);
@@ -115,29 +104,27 @@ export class Contests {
     return { project, base, gatesAt, gates: gateSteps(declared.declaration).map((gate) => gate.name) };
   }
 
-  /** Ghi một nhóm sắp có ứng viên. Người gọi phải gọi `launched` khi đã thử mở xong mọi ứng viên. */
+  /** The caller must call `launched` once it has tried to open every candidate. */
   open(owner: SessionRow, terms: ContestTerms, title: string, asked: number): ContestRow {
     const contest = this.store.insertContest({ ownerId: owner.id, project: terms.project, title, base: terms.base, gatesAt: terms.gatesAt, asked });
     this.launching.add(contest.id);
     return contest;
   }
 
-  /** Lời gọi mở nhóm đã thử xong mọi ứng viên. Không ứng viên nào mở được thì nhóm bị bỏ. */
+  /** If no candidate opened, the group is dropped. */
   launched(contest: ContestRow): void {
     this.launching.delete(contest.id);
     if (this.store.contestEntries(contest.id).length === 0) this.store.voidContest(contest.id);
   }
 
-  /** Ứng viên của một nhóm chưa có kết luận: đổi việc của nó thì không còn gì để so. `null`: không phải. */
+  /** A candidate in a group without a verdict: changing its task would leave nothing to compare. */
   openContestOf(agentId: SessionId): ContestRow | null {
     const entry = this.store.contestEntryOfSession(agentId);
     const contest = entry ? this.store.getContest(entry.contestId) : null;
     return contest?.state === "open" ? contest : null;
   }
 
-  // --- Xét ---
 
-  /** Vòng quét: nhóm nào đã đủ kết quả thì được xét; nhóm mất chủ hoặc không có ứng viên thì bị bỏ. */
   advance(now: number): void {
     for (const contest of this.store.openContests()) {
       if (this.launching.has(contest.id) || this.judging.has(contest.id)) continue;
@@ -147,21 +134,20 @@ export class Contests {
         this.drop(contest);
         continue;
       }
-      // Chủ đang bị dừng (D102): không lệnh nào chạy cho nó, và nhóm được xét khi người cho nó chạy lại.
+      // The owner is stopped (D102): no command runs for it, and the group is judged when the user lets it run again.
       if (owner.haltedAt !== null) continue;
       if ((this.retries.get(contest.id)?.at ?? 0) > now || this.deps.closing.aborted) continue;
       if (entries.some((entry) => this.ledger.resultForRequest(entry.requestId) === null)) continue;
       const abort = new AbortController();
       const run = this.judge(contest, entries, AbortSignal.any([this.deps.closing, abort.signal]))
         .then(() => void this.retries.delete(contest.id))
-        // Bị ngắt giữa chừng không phải là một lần xét hỏng.
+        // An abort halfway is not a failed judging.
         .catch((error: unknown) => (abort.signal.aborted ? undefined : this.failed(contest, entries, error, now)))
         .finally(() => this.judging.delete(contest.id));
       this.judging.set(contest.id, { run, abort });
     }
   }
 
-  /** Chủ bị dừng hoặc bị đóng: lệnh cổng đang chạy cho các nhóm của nó dừng ngay, không chờ hết lệnh. */
   release(owners: ReadonlySet<SessionId>): void {
     for (const [id, group] of this.judging) {
       const contest = this.store.getContest(id);
@@ -169,7 +155,7 @@ export class Contests {
     }
   }
 
-  /** Bỏ một nhóm: kết quả của các ứng viên từ đây đi như kết quả thường. */
+  /** From here its candidates' results go as ordinary results. */
   private drop(contest: ContestRow): void {
     this.retries.delete(contest.id);
     if (this.store.voidContest(contest.id)) this.deps.touch(contest.ownerId);
@@ -180,7 +166,7 @@ export class Contests {
     this.deps.onError(error);
     const failed = (this.retries.get(contest.id)?.failed ?? 0) + 1;
     if (failed < JUDGE_ATTEMPTS) return void this.retries.set(contest.id, { failed, at: now + RETRY_MS });
-    // Git hay đĩa hỏng mãi: chủ không được chờ vô hạn. Nó nhận từng kết quả như thường, và được nói vì sao không có bảng.
+    // Git or the disk keeps failing: the owner must not wait forever. It gets each result as usual and is told why there is no table.
     const first = entries[0] as ContestEntryRow;
     this.deps.alert(first.requestId, `tropero could not compare the candidates for "${contest.title}" (${messageOf(error)}), so no gate verdicts are attached. Their results follow as ordinary results: compare the branches yourself.`);
     this.drop(contest);
@@ -188,16 +174,16 @@ export class Contests {
 
   private async judge(contest: ContestRow, entries: ContestEntryRow[], signal: AbortSignal): Promise<void> {
     const { project } = contest;
-    // Sau mỗi lần chờ Git hay chờ một lệnh: nhóm còn mở và chủ còn chạy thì mới được ghi gì vào sổ cái.
+    // After every wait on Git or a command: write to the ledger only if the group is still open and the owner still running.
     const mine = () => {
       const owner = this.ledger.getSession(contest.ownerId);
       return !signal.aborted && this.store.getContest(contest.id)?.state === "open" && owner?.closedAt === null;
     };
     await this.deps.isolation.measure();
-    // Dự án bị thôi tin từ lúc giao: không lệnh nào của nó chạy nữa (D80), và bảng nói rõ là không cổng nào đã chạy.
+    // The project was untrusted after delegation: none of its commands run any more (D80), and the table says no gate ran.
     const declared = await this.deps.declared(project, contest.gatesAt);
     const steps = declared.ok ? gateSteps(declared.declaration) : [];
-    // Thứ tự xét là thứ tự xáo: nhãn A/B/C không theo thứ tự các agent được mở.
+    // Judged in shuffled order: labels A/B/C do not follow the order the agents were opened in.
     const order = [...entries];
     for (let index = order.length - 1; index > 0; index -= 1) {
       const other = randomInt(index + 1);
@@ -219,7 +205,7 @@ export class Contests {
         let seen = byTree.get(tree);
         const twin = seen !== undefined;
         if (!seen) {
-          // Một lần chạy cho mỗi tree: hai commit cùng tree cho cùng một thư mục làm việc.
+          // One run per tree: two commits with the same tree give the same working folder.
           const failure = await this.deps.gates.run({ project, commit: work.head, steps, label: `candidate-${entry.requestId}`, of: { submissionId: null, requestId: entry.requestId }, signal });
           if (!mine()) return;
           seen = { requestId: entry.requestId, passed: failure === null, label: failure === null ? (LABELS[listed++] as string) : null };
@@ -237,12 +223,8 @@ export class Contests {
     if (this.store.judgeContest(contest.id, judged)) this.deps.touch(contest.ownerId);
   }
 
-  // --- Giao ---
 
-  /**
-   * Chia các kết quả chưa giao của một chủ: kết quả thường, và kết quả của các nhóm đã có kết luận (mỗi nhóm đi thành một bảng).
-   * Kết quả của nhóm chưa có kết luận không nằm ở phần nào: chúng được giữ lại.
-   */
+  /** Results of a group without a verdict are in neither part: they are held. */
   sort(results: ResultRow[]): { plain: ResultRow[]; judged: Array<{ contest: ContestRow; results: ResultRow[] }> } {
     const plain: ResultRow[] = [];
     const judged = new Map<number, { contest: ContestRow; results: ResultRow[] }>();
@@ -258,14 +240,14 @@ export class Contests {
     return { plain, judged: [...judged.values()] };
   }
 
-  /** Bảng của một nhóm đã có kết luận, dựng từ sổ cái: giao lại bao nhiêu lần cũng là đúng bảng đó. */
+  /** Built from the ledger: delivered again, it is the same table. */
   view(contest: ContestRow): ContestView {
     const entries = this.store.contestEntries(contest.id).map((entry) => {
       const result = this.ledger.resultForRequest(entry.requestId) as ResultRow;
       return { entry, result: this.deps.evidence.view(result) };
     });
     const handleOf = (requestId: RequestId) => entries.find((other) => other.entry.requestId === requestId)?.result.handle ?? requestId;
-    /** Kết luận của từng cổng trên một ứng viên: dòng cuối của mỗi cổng là kết luận của nó, kể cả sau một lần xét lại. */
+    /** Each gate's last row is its verdict, even after a re-judging. */
     const verdicts = (requestId: RequestId) => {
       const last = new Map<string, { name: string; required: boolean; verdict: GateRunRow["verdict"]; exitCode: number | null; logPath: string }>();
       for (const run of this.store.gateRunsOfRequest(requestId)) {
@@ -301,7 +283,7 @@ export class Contests {
       } else if (entry.outcome === "gate_failed") {
         const gate = verdicts(ranAs).find((run) => run.required && !passed(run.verdict));
         const what = !gate ? "failed a required gate" : gate.verdict === "timed_out" ? `ran out of time in the required gate "${gate.name}"` : gate.verdict === "error" ? `could not be run through the required gate "${gate.name}"` : `failed the required gate "${gate.name}"${gate.exitCode === null ? "" : ` (exit code ${gate.exitCode})`}`;
-        // Đầu ra của lệnh là thứ duy nhất nói vì sao; chủ đọc nó ở file, bảng thì không chép lại.
+        // The command's output is the only thing that says why; the owner reads it in the file, the table does not copy it.
         const how = gate ? `${what}; the command's output is in ${gate.logPath}` : what;
         view.left.push({ handle: result.handle, why: ranAs === entry.requestId ? how : `committed exactly the same content as ${handleOf(ranAs)}, which ${how}` });
       } else if (entry.outcome === "no_commit") {
@@ -316,11 +298,10 @@ export class Contests {
     return view;
   }
 
-  // --- Gỡ ---
 
   /**
-   * Worktree của một ứng viên mà không ai còn cần, dù nhánh của nó chưa nằm trong nhánh của chủ: nó không có trong bảng, hoặc chủ
-   * đã ghép một bản khác của nhóm (D91). Commit của nó vẫn được giữ ở ref lưu lúc gỡ (D72).
+   * A candidate's worktree nobody needs any more, even though its branch is not in the owner's: it is not in the table, or the owner
+   * merged another candidate of the group (D91). Its commit is kept at the ref saved on removal (D72).
    */
   async released(agentId: SessionId, worktree: WorktreeRow): Promise<boolean> {
     const entry = this.store.contestEntryOfSession(agentId);

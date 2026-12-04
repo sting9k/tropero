@@ -20,7 +20,6 @@ describe("a long run of two tropero on two hosts whose sessions write to each ot
       a.host.link(b.host, "devbox");
       const open = (w: World, role: "lead" | "manager") => w.orchestrator.openSeat({ role, provider: "fake/model", cwd: project() });
       const managers = { a: await open(a, "manager"), b: await open(b, "manager") };
-      // Ghế sẽ bị dừng rồi bị đóng giữa ca, lúc còn thư chưa đọc.
       const doomed = await open(b, "lead");
       const scan = (w: World) => w.orchestrator.carryRemote();
       for (const w of [a, b, a, b]) await scan(w);
@@ -37,7 +36,8 @@ describe("a long run of two tropero on two hosts whose sessions write to each ot
       const send = async (route: (typeof routes)[number]) => {
         const body = `Note ${String(sent.length + refused + 1).padStart(4, "0")} of the run.`;
         const result = await route.from.tool(route.sender, "message_peer", { peer: route.peer, message: body });
-        // Một thư bị từ chối ngay ở máy gửi (quá số thư đang chờ, ghế đã rời danh bạ, máy kia im quá lâu) không được tới nơi.
+        // Mail refused at the sending machine (too much waiting mail, the seat left the directory, the other machine silent too long) must
+        // not arrive.
         if (result.isError) refused++;
         else sent.push({ body, route });
       };
@@ -48,7 +48,6 @@ describe("a long run of two tropero on two hosts whose sessions write to each ot
       };
       const faults: RouteFault[] = ["before_write", "after_write", "read"];
       let cut = false;
-      /** Thư mà ghế sắp bị đóng chưa đọc lúc nó đóng, theo báo cáo của chính lệnh đóng. */
       const unreadAtClose: string[] = [];
 
       for (let step = 1; step <= STEPS; step++) {
@@ -96,9 +95,10 @@ describe("a long run of two tropero on two hosts whose sessions write to each ot
         if (route.reader !== doomed) assert.equal(arrivals(route.reader, body), 1, `${body} from ${route.sender.handle} arrives once at ${route.peer}`);
         else assert.ok(arrivals(doomed, body) <= 1, `${body} is not read twice`);
       }
-      // Ghế bị đóng. Thư nó chưa đọc lúc đóng: người gửi ở máy kia được báo về từng thư đúng một lần (thư đã quá hạn lưu ở máy
-      // gửi thì lời báo chỉ còn giờ gửi, nên ở đây đếm dòng). Thư tới sau lúc đóng: bị từ chối, và người gửi được báo. Không thư
-      // nào rơi vào im lặng. (Thư đã vào phiên mà chưa có biên nhận lúc đóng được báo là "không có dấu hiệu đã đọc", như D108.)
+      // The seat is closed. For each piece of mail it had not read, the sender on the other machine is told exactly once (for mail past
+      // retention on the sending machine the notice only has the sent time, so lines are counted here). Mail arriving after the close is
+      // refused and the sender told. No mail falls into silence. (Mail that entered the session with no receipt at the close is reported
+      // as "no sign it was read", as in D108.)
       const lines = async (opening: RegExp) => (await a.inboxOf(a.lead)).filter((text) => opening.test(text)).flatMap((text) => text.split("\n").filter((line) => line.startsWith("- sent ")));
       const lost = await lines(/^\[tropero\] Automated system notice\. lead-2@devbox was closed/);
       const refusedThere = await lines(/^\[tropero\] Automated system notice\. A message you sent to lead-2@devbox was not delivered: that session was closed/);
