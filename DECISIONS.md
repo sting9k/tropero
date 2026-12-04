@@ -66,7 +66,7 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 - **Decision.** There is one Paseo plugin and it is thin: no coordination rule, no state, only display and passing commands to the tropero process. It is part of 1.0.
 - **Why.** It keeps the version-bound part as small as possible; if the plugin breaks or is removed, coordination still works through the CLI.
 - **Rejected.** No plugin at all (no view inside the app); a plugin that holds logic.
-- **Status.** In force. Shape fixed by D120 to D123.
+- **Status.** In force. Shape fixed by D120 to D123; what "thin" means is restated by D128, which also makes the plugin the main way to use tropero.
 
 ## D9. Every agent runs unattended
 
@@ -863,7 +863,7 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 - **Decision.** The plugin has two screens (the tree, the queue) and one hook. Its server half reads the daemon's port and admin token from tropero's data directory on every request and only relays to `/control/*`. The token never reaches the client half. `tropero plugin path` prints the directory, and the person installs it with one Paseo command. "Thin" is checked by a test that reads every plugin file and refuses any import or call outside a short allowlist; the shapes the plugin reads are its own schemas, and a test feeds real `/control/*` output through them.
 - **Why.** Everything that touches Paseo stays in one package, and plugin and tropero are always the same version.
 - **Rejected.** A separate npm package (versions kept in step by hand); placing it in the `cli` package (a second package bound to Paseo's version); tools of the plugin's own (a second tool path, against D5); push notifications (the plugin would have to remember what it announced, which is data of its own); a button that opens a Lead (`tropero lead` does it).
-- **Status.** In force. tropero does not install the plugin itself: which daemon and which settings is between the person and their Paseo.
+- **Status.** In force, except two parts changed by D128: the plugin has more than two screens, and a button that opens a Lead is no longer rejected. tropero does not install the plugin itself: which daemon and which settings is between the person and their Paseo.
 
 ## D121. The plugin hook that attaches tropero's tools "fails open": the plugin looks at labels, then asks tropero, and tropero decides
 
@@ -884,7 +884,7 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 - **Decision.** An inbox item may carry `act`: `decide` (with the text the person must retype, if any) or `answer`. The plugin's queue page lists every item as `tropero inbox` does. Items with `act` get buttons that call the same `/control/decide` and `/control/answer` as the CLI; the others show their CLI command. The plugin keeps no state and re-reads the list after each action. An answer from the plugin names the item being read and is refused when that item is closed.
 - **Why.** Deciding and answering are the two actions without which an agent stands waiting. Every further screen would have to be maintained against each Paseo version for work that is easier at the machine.
 - **Rejected.** The plugin parsing item numbers out of display text (breaks silently when wording changes); a page that does everything the CLI does.
-- **Status.** In force.
+- **Status.** In force for the queue page. D128 changed the rest: the plugin does more than decide and answer, and a screen for what the CLI does is no longer rejected.
 
 ## D124. Long runs before a release: many simulated days with measurable ceilings, and one bounded real run
 
@@ -914,3 +914,11 @@ configured are not repeated here; their home is [docs/configuration.md](docs/con
 - **Rejected.** Ignoring unknown flags; forbidding the value 0; retrying a first start for ever; resending a timed-out interrupt (it could cancel the new turn).
 - **Status.** In force.
 - **Example.** Before this, `tropero lead --help` opened a real Lead, and `--provdier x/y` put `x/y` into the prompt.
+
+## D128. The plugin is the main way to use tropero: a screen or a button for every command that needs no terminal, and it stays thin
+
+- **Decision.** The plugin has a screen or a button for everything the command line does, except what needs a terminal or shows a secret: `serve`, `plugin path`, `room login`, `prepare`, adding a trigger, and `call` with free JSON. For those a screen shows the command. The command line stays complete. "Thin" (D8) means six things, each held by a test: (1) the import allowlist of D120; (2) the server half is a table, and each call from the app is exactly one request to `/control/*`; (3) the plugin keeps no data and reads again after every action; (4) the plugin holds no rule: it checks no value, computes no default, and shows a button only when tropero lists it in `acts` on a tree or a session, as `act` does for a queue item (D123); (5) the outcome of an action is tropero's sentence, `said`, the one the command line prints; (6) plugin and tropero are one version. A command that works on a file with the daemon off (`config set`, `trust`, `trigger remove`) keeps doing so, and gets a route that calls the same function. Settings are still read at start (D30): the settings screen writes the file and shows which values wait for a restart, and `POST /control/restart` has the supervisor start the daemon again. `port` and `paseoUrl` are read-only on the screen: a wrong value there cuts the screen off from the daemon it would need to put it right.
+- **Why.** The person works in the app. A Lead they talk to there should not send them to a terminal to renew it, stop an agent or raise a limit. The cost D123 named, more screens to keep working on each Paseo version, is accepted: every component the screens use exists at the floor, Paseo 0.18.2.
+- **Rejected.** Applying settings without a restart (limits are read all over the orchestrator at start, and that file takes no new rule before it is split); a secret passing through the app, so adding a trigger and logging a room in stay in the terminal; a setting that limits the plugin to deciding and answering (whoever may use the Paseo app on this daemon already approves deletions there); checking values in the plugin (a second copy of the rules, which goes stale).
+- **Status.** In force. It changes two parts of D120 (two screens; no button that opens a Lead) and two of D123 (the page does two things; no page that does what the CLI does). Still rejected: tools of the plugin's own, push notifications, a second queue. Accepted: every Paseo client that may call the plugin can now do what the command line does, except read a secret.
+- **Example.** A halted Lead arrives with `acts: ["resume", "close"]`, so its card shows those two buttons. Pressing Resume sends `POST /control/resume`, and the screen shows tropero's sentence: "Resumed lead-1. It reads first that it was halted, then what was kept for it."

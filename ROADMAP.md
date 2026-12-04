@@ -6,7 +6,7 @@ The version is `1.0.0-rc.1`. Nothing is published.
 
 ## Before 1.0
 
-1. **Look at the plugin's two screens in the Paseo app.** They are tested through the plugin's server half only.
+1. **Build the plugin's screens** (D128): an overview, buttons on the trees, projects, settings, triggers and rooms. Then look at every screen in the Paseo app, on a desktop and a phone: they are tested through the plugin's server half only.
 2. **Use a Lead for some days, then read `tropero stats` and `tropero audit`.** The share of tokens spent on coordination was measured with passive Leads, so it is a floor.
 3. **Run every real suite on the release commit**, on Paseo 0.18.2.
 4. **Run the three-hour long run on the release commit** ([docs/testing.md](docs/testing.md#the-long-run)).

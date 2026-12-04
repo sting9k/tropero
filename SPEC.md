@@ -53,7 +53,7 @@ A third follows from them: **you are asked rarely, and at the right place.** Not
 - tropero is its own process beside the Paseo daemon (D1). It talks to Paseo only through the public client SDK (D2), from Paseo 0.18.2 up (D3).
 - All state is in tropero's own SQLite ledger (D4). Paseo's queue is only a channel (D6).
 - Agents reach tropero through its MCP server; each session has its own token, and the token decides which tools it sees (D5, D106).
-- There is exactly one thin Paseo plugin, and nothing depends on it (D8, D120).
+- There is exactly one thin Paseo plugin, and nothing depends on it (D8, D120). It is the main way to use tropero, and the command line stays complete (D128).
 
 ### Packages
 
@@ -539,7 +539,8 @@ Things tropero does not do, on purpose. Each has a decision, or the reason is gi
 
 **The plugin and the release**
 
-- Tools of the plugin's own, push notifications, a button that opens a Lead, a second queue (D120, D123).
+- Tools of the plugin's own, push notifications, a second queue (D120, D123).
+- A secret passing through the Paseo app; checking values or holding rules in the plugin; applying settings without a restart (D128).
 - tropero's tools in hand-opened Pi sessions by default (D121).
 - Publishing: the package is prepared and nothing is published (D125).
 - Deleting rows of work (D64).
