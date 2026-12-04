@@ -5,10 +5,8 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import type { SessionId, ToolSurface } from "@tropero/core";
 
 export interface McpHandlerOptions {
-  /** Phiên sở hữu token; `null` nếu token lạ hoặc đã thu hồi. */
   resolveToken: (token: string) => SessionId | null;
   surface: ToolSurface;
-  /** Tên các tool vừa trả cho một lần `tools/list` mang token này: thứ duy nhất cho biết một phiên đang có tool nào. */
   onList?: (token: string, names: string[]) => void;
   version?: string;
   maxBodyBytes?: number;
@@ -31,9 +29,8 @@ async function readJson(req: IncomingMessage, maxBytes: number): Promise<unknown
 }
 
 /**
- * Xử lý `POST /mcp`. Agent gọi được nhận diện bằng `Authorization: Bearer <token>`, và chỉ thấy tool của riêng nó.
- *
- * Không giữ phiên MCP: mỗi request tự đủ, nên tropero khởi động lại không làm hỏng kết nối của agent.
+ * The caller is identified by `Authorization: Bearer <token>` and sees only its own tools.
+ * No MCP session is kept: each request stands alone, so a restart of tropero does not break an agent's connection.
  */
 export function createMcpHandler(options: McpHandlerOptions): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   const maxBodyBytes = options.maxBodyBytes ?? 4 * 1024 * 1024;
