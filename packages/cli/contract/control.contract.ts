@@ -1,8 +1,7 @@
 /**
- * Điều kiện hoàn thành của G4 trên daemon Paseo thật: hỏi–đáp với chủ, chỉ dẫn, đổi việc và dừng agent.
- * Lead là một agent thật. Việc giao ban đầu do bài kiểm thử gọi thay nó (`tropero call`), vì bước đó không cần model;
- * tool đang được kiểm thì chính Lead gọi, theo lời nhắn của bài kiểm thử, như người dùng vẫn làm.
- * `TROPERO_ASK_WAIT_MS`: thời gian để agent chờ câu trả lời (mặc định 45 giây; đặt 1800000 để đo đủ 30 phút).
+ * On a real Paseo daemon: questions to the owner, guidance, retasking and stopping agents. The Lead is a real agent. The first delegation
+ * is made for it by the test (`tropero call`), since that step needs no model; the tool under test is called by the Lead itself when told to.
+ * `TROPERO_ASK_WAIT_MS`: how long the agent waits for an answer (default 45 seconds; 1800000 measures the full 30 minutes).
  */
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
@@ -14,8 +13,8 @@ import { ACCEPTANCE, createHarness, family, nonce, providers, skip, until, worke
 const askWaitMs = Number(process.env.TROPERO_ASK_WAIT_MS ?? 45_000);
 
 /**
- * Số lần một câu hỏi mang `word` đã tới Lead, tính trên các tin Lead đã thật sự đọc. Đếm khối câu hỏi, không đếm tin:
- * tin báo "người dùng đã giao việc thay bạn" chép lại cả lời giao, trong đó có chính từ này.
+ * Counts question blocks, not messages, among those the Lead really read: the notice "the user delegated for you" repeats the whole
+ * task, which contains the same word.
  */
 const asked = async (h: ReturnType<typeof createHarness>, lead: HostSessionId, word: string) =>
   (await h.inbox(lead)).flatMap((entry) => entry.text.match(/<agent-question [\s\S]*?<\/agent-question>/g) ?? []).filter((block) => block.includes(word)).length;
@@ -25,7 +24,6 @@ describe("control on a real Paseo daemon", { skip, timeout: askWaitMs + 1_500_00
   before(() => h.start());
   after(() => h.stop({ measure: true }));
 
-  /** Mở một Lead và giao cho mỗi provider một việc; trả về agent theo đúng thứ tự `providers`. */
   async function fanOut(title: string, taskFor: (provider: string, index: number) => string) {
     const lead = await h.openPassiveLead();
     for (const [i, provider] of providers.entries()) await h.delegate(lead.handle, { agent_type: workerFor(provider), title: `${title} ${i + 1}`, task: taskFor(provider, i) });
@@ -57,7 +55,7 @@ describe("control on a real Paseo daemon", { skip, timeout: askWaitMs + 1_500_00
       assert.equal(live.archived, false, "a paused agent keeps its session");
     }
 
-    // Chủ để câu hỏi đó; trong lúc chờ, tropero bị giết rồi chạy lại.
+    // The owner leaves the question unanswered; meanwhile tropero is killed and started again.
     await sleep(askWaitMs / 2);
     await h.killTropero();
     await h.startTropero();
@@ -123,7 +121,7 @@ describe("control on a real Paseo daemon", { skip, timeout: askWaitMs + 1_500_00
       assert.match(blocks[0] as string, new RegExp(`task="Replacement ${i + 1}" status="completed" ref="[^"]+">[\\s\\S]*${fresh[i]}`));
     }
     assert.ok(Date.now() - started < 65_000, "the new result arrived before the old task could have finished");
-    // Lượt cũ, nếu còn sống, sẽ kết thúc trong quãng này và không được tạo thêm kết quả.
+    // The old turn, if still alive, ends in this window and must not create another result.
     await sleep(Math.max(0, 90_000 - (Date.now() - started)));
     for (const [i, agent] of agents.entries()) {
       const blocks = await resultBlocks(lead, agent.handle as string);
@@ -163,9 +161,9 @@ describe("control on a real Paseo daemon", { skip, timeout: askWaitMs + 1_500_00
 });
 
 describe("an unanswered question on a real Paseo daemon", { skip, timeout: 900_000 }, () => {
-  // Quãng nhắc và leo thang rút xuống vài chục giây: ca này đo cách agent thật phản ứng, không đo 30 phút chờ.
-  // Lời của người được chép cho agent ở ca này như mọi ca khác (D24). Lời dặn Lead thụ động từng làm agent Claude Haiku trả lời
-  // NOTED cho chính câu trả lời của người (B21, 3 trong 6 lượt); từ khi lời dặn đó nói rõ nó dành cho phiên nào, 12 trong 12 lượt đạt.
+  // Reminder and escalation shortened to tens of seconds: this case measures how a real agent reacts, not 30 minutes of waiting.
+  // The person's words reach the agent here as everywhere (D24). The Lead's passive instruction once made a Claude Haiku agent answer
+  // NOTED to the person's own answer (B21, 3 of 6 runs); since the instruction names the session it is for, 12 of 12 passed.
   const h = createHarness("ladder", { TROPERO_QUESTION_REMIND_SECONDS: "20", TROPERO_QUESTION_ESCALATE_SECONDS: "50" });
   before(() => h.start());
   after(() => h.stop());
@@ -173,7 +171,7 @@ describe("an unanswered question on a real Paseo daemon", { skip, timeout: 900_0
   it("is repeated to the lead, raised to the user, and the user's answer lets the agent finish", async () => {
     const questions = providers.map((provider) => `Q-${family(provider).toUpperCase()}-${nonce()}`);
     const answers = providers.map((provider) => `A-${family(provider).toUpperCase()}-${nonce()}`);
-    // Lead chỉ xác nhận tin: nó không trả lời câu hỏi nào, phần đó là của người.
+    // The Lead only acknowledges: it answers no question, that is the person's part.
     const lead = await h.openPassiveLead();
     for (const [i, provider] of providers.entries()) {
       await h.delegate(lead.handle, {
@@ -190,11 +188,11 @@ describe("an unanswered question on a real Paseo daemon", { skip, timeout: 900_0
     }, "every agent is paused on its question", 240_000);
     const agents = await h.agentsOf(lead.handle);
 
-    // Nhắc: câu hỏi được giao lại và mở một lượt mới của Lead.
+    // Reminder: the question is delivered again and opens a new turn of the Lead.
     for (const question of questions) await until(async () => (await asked(h, lead.id, question)) >= 2, `the question ${question} is repeated to the lead`, 120_000);
     assert.ok((await h.inbox(lead.id)).some((entry) => /<agent-question [^>]* waiting="\d+[sm]" reminder="1">/.test(entry.text)));
 
-    // Leo thang: phía trên Lead không còn ai, nên câu hỏi tới người.
+    // Escalation: nobody is above the Lead, so the question reaches the person.
     const waiting = await until(async () => {
       const open = (await h.status()).inbox;
       return open.length === providers.length && open.every((item) => item.kind === "question" && item.needsYou) ? open : null;

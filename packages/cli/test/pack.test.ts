@@ -17,7 +17,7 @@ describe("the installable build (D125)", () => {
   it("runs where it is installed, under node_modules, with only its declared dependencies: every module loads, and the CLI answers as the one in the repository does", () => {
     const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "tropero-pack-")));
     try {
-      // Như `npm install` đặt nó: gói nằm dưới `node_modules`, cạnh đúng các phụ thuộc nó khai, không gì khác.
+      // As `npm install` places it: the package under `node_modules`, next to exactly the dependencies it declares, nothing else.
       const dir = path.join(root, "node_modules", "tropero");
       const built = build(repo, dir);
       for (const name of Object.keys(built.dependencies)) {
@@ -40,7 +40,7 @@ describe("the installable build (D125)", () => {
       );
       assert.equal(readFileSync(path.join(dir, "packages/cli/src/main.js"), "utf8").startsWith("#!/usr/bin/env node\n"), true);
 
-      // Node không chạy TypeScript dưới `node_modules`: ngoài plugin (Paseo tự biên dịch nó) không còn file nguồn nào.
+      // Node does not run TypeScript under `node_modules`: apart from the plugin (Paseo compiles it) no source file is left.
       const typed = filesUnder(dir).filter((file) => /\.tsx?$/.test(file) && !file.startsWith(path.join(dir, "packages/host-paseo/plugin") + path.sep));
       assert.deepEqual(typed, []);
       const modules = filesUnder(path.join(dir, "packages")).filter((file) => file.endsWith(".js"));
@@ -49,7 +49,7 @@ describe("the installable build (D125)", () => {
       const loaded = spawnSync(process.execPath, ["--input-type=module", "-e", `for (const file of ${JSON.stringify(modules.map((file) => pathToFileURL(file).href))}) await import(file);`], { encoding: "utf8", cwd: root });
       assert.deepEqual([loaded.status, loaded.stderr], [0, ""]);
 
-      // README đi cùng gói: mọi đường dẫn nó chỉ tới đều nằm trong gói.
+      // The documents travel with the package: every relative link in them resolves inside the package.
       const documents = filesUnder(dir).filter((file) => file.endsWith(".md") && !file.startsWith(path.join(dir, "packages/definitions") + path.sep));
       const links = documents.flatMap((file) => [...readFileSync(file, "utf8").matchAll(/\]\((?!https?:|#|mailto:)([^)#\s]+)/g)].map((match) => path.resolve(path.dirname(file), match[1] as string)));
       assert.deepEqual(links.filter((link) => !existsSync(link)).map((link) => path.relative(dir, link)), []);
@@ -57,7 +57,7 @@ describe("the installable build (D125)", () => {
 
       assert.deepEqual(installed("version"), { code: 0, out: `${version}\n`, err: "" });
       assert.deepEqual(installed("help"), source("help"));
-      // Định nghĩa agent đi cùng gói: cùng danh sách, đọc từ thư mục của bản cài.
+      // The agent definitions travel with the package: the same list, read from the install's directory.
       const names = (text: string) => (JSON.parse(text) as { definitions: Array<{ name: string }> }).definitions.map((definition) => definition.name);
       assert.deepEqual(names(installed("definitions", "--json").out), names(source("definitions", "--json").out));
       const plugin = installed("plugin", "path").out.trim();

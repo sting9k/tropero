@@ -29,13 +29,12 @@ export async function sandbox(hostOptions: ConstructorParameters<typeof FakeHost
   const log: string[] = [];
   const daemons: Daemon[] = [];
   const start = async (port = 0, extra: Partial<DaemonOptions> = {}) => {
-    // Room giả: không gọi chương trình agent thật và không đọc thư mục nhà của người chạy kiểm thử.
+    // A fake room: it calls no real agent program and does not read the home directory of whoever runs the tests.
     const rooms = new Rooms({ home, userHome: home, env: {}, claudeLoggedIn: (env) => !("CLAUDE_SECURESTORAGE_CONFIG_DIR" in env) });
     const daemon = await startDaemon({ home, host, port, log: (line) => log.push(line), rooms, ...TUNING, ...extra });
     daemons.push(daemon);
     return daemon;
   };
-  /** Chạy CLI ngay trong tiến trình này, trỏ vào thư mục dữ liệu của bài kiểm thử. */
   const cli = async (...argv: string[]) => {
     const previous = process.env.TROPERO_HOME;
     process.env.TROPERO_HOME = home;
@@ -49,7 +48,6 @@ export async function sandbox(hostOptions: ConstructorParameters<typeof FakeHost
       else process.env.TROPERO_HOME = previous;
     }
   };
-  /** Nối tới MCP của daemon bằng đúng cấu hình mà một phiên trên host đã nhận. */
   const mcpFor = async (hostSessionId: string) => {
     const server = host.specOf(asHostSessionId(hostSessionId))?.mcpServers?.tropero;
     assert.ok(server && server.type === "http", "the session has a tropero MCP server");
@@ -57,10 +55,9 @@ export async function sandbox(hostOptions: ConstructorParameters<typeof FakeHost
     await client.connect(new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: server.headers ?? {} } }));
     return client;
   };
-  /** Các tin một phiên trên host đã nhận, cũ trước. */
   const received = async (hostSessionId: string) =>
     (await host.readTranscript(asHostSessionId(hostSessionId), { limit: 500 })).filter((entry) => entry.role === "user").map((entry) => entry.text);
-  /** Đóng vai agent: gọi `report_result` với ticket nằm trong tin gần nhất tropero gửi cho nó. */
+  /** Plays the agent: calls `report_result` with the ticket in the latest message tropero sent it. */
   const report = async (agent: Client, hostSessionId: string, text: string) => {
     const ticket = /ticket `(tk-[0-9a-f]{6})`/.exec((await received(hostSessionId)).findLast((entry) => entry.includes("ticket `tk-")) ?? "")?.[1];
     assert.ok(ticket, "the agent was told a ticket");

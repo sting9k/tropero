@@ -8,34 +8,28 @@ export const DEFAULT_PORT = 6810;
 export const DEFAULT_MAX_RSS_MB = 1536;
 
 /**
- * Kiểu của một khoá cấu hình.
- * - `seconds`: file ghi giây, mã dùng mili giây. Ví dụ `1800` → `1_800_000`.
- * - `secondsList`: ví dụ `[300, 600]`, hoặc `"300,600"` từ biến môi trường.
- * - `models`: danh sách `provider/model`, ví dụ `["claude/claude-opus-5-5"]`, hoặc `"claude/claude-opus-5-5,pi/zai/glm-5.3-flash"`.
+ * - `seconds`: the file has seconds, the code uses milliseconds. For example `1800` → `1_800_000`.
+ * - `secondsList`: for example `[300, 600]`, or `"300,600"` from an environment variable.
+ * - `models`: `provider/model` names, for example `["claude/claude-opus-5-5"]`, or `"claude/claude-opus-5-5,pi/zai/glm-5.3-flash"`.
  */
 type Kind = "string" | "boolean" | "integer" | "ratio" | "seconds" | "secondsList" | "models";
 
 export interface Setting {
-  /** Tên trong file, có chấm cho khoá lồng nhau. Ví dụ `limits.taskMaxTurns` là `{"limits": {"taskMaxTurns": …}}`. */
   key: string;
   kind: Kind;
-  /** Giá trị mặc định, theo đơn vị của file. */
   fallback: unknown;
   describe: string;
-  /** Biến môi trường ghi đè lên file. */
   env?: string;
-  /** Giá trị nhỏ nhất và lớn nhất cho phép. */
   min?: number;
   max?: number;
-  /** Khoá kiểu chuỗi chỉ nhận một trong các giá trị này. */
   choices?: readonly string[];
 }
 
 type LimitRow = [name: string, limit: keyof OrchestratorLimits, kind: Kind, describe: string, env?: string | null, min?: number];
 
 /**
- * Mỗi trần của bộ điều phối có đúng một khoá `limits.*`. Tên khoá có đuôi `Seconds` thì trần tương ứng có đuôi `Ms`.
- * Khoá mà 0 không có nghĩa "tắt" thì có mức nhỏ nhất: `batchMaxResults: 0` làm mọi kết quả kẹt lại mà không báo lỗi nào.
+ * Each orchestrator limit has exactly one `limits.*` key; a key ending in `Seconds` maps to a limit ending in `Ms`.
+ * A key where 0 does not mean "off" has a minimum: `batchMaxResults: 0` would leave every result stuck with no error.
  */
 const LIMITS: LimitRow[] = [
   ["maxActiveAgents", "maxActiveAgents", "integer", "Agents one owner may run at the same time", null, 1],
@@ -85,7 +79,7 @@ const LIMITS: LimitRow[] = [
   ["approvalMaxOpen", "approvalMaxOpen", "integer", "Things one session may have waiting for your approval at once; the next request is refused", null, 1],
   ["approvalExpireHours", "approvalExpireHours", "integer", "Hours a request of a session, or an event of a trigger, waits for your approval before it lapses with nothing done; also how long an event may wait for the agent host, and how long a note about held events stays in the inbox", null, 1],
   ["maxOpenSeats", "maxOpenSeats", "integer", "Leads, Managers and Chiefs open at once, from which a Chief can open no further one; your own commands are not limited", null, 1],
-  // Dưới một phút thì bước cộng dồn có thể ngắn hơn chu kỳ quét, và trần thời gian sẽ đếm thiếu.
+  // Under a minute a step could be shorter than the sweep, and the time limit would count too little.
   ["activeStepMaxSeconds", "activeStepMaxMs", "seconds", "Longest gap between two checks of an agent that counts as work; a longer one (the machine asleep) counts as this much", null, 60],
 ];
 
@@ -150,12 +144,9 @@ const BY_KEY = new Map(SETTINGS.map((setting) => [setting.key, setting]));
 export type Source = "default" | "config.json" | `env ${string}` | `--${string}`;
 
 export interface Config {
-  /** Đường dẫn file, dù có hay chưa. */
   file: string;
-  /** Mọi khoá theo thứ tự khai báo, kèm giá trị hiệu lực (đơn vị của file) và nơi nó đến. */
   entries: Array<Setting & { value: unknown; source: Source }>;
   get<T = unknown>(key: string): T;
-  /** Các trần của bộ điều phối, đã đổi về mili giây. */
   limits(): Partial<OrchestratorLimits>;
 }
 
@@ -165,7 +156,7 @@ function invalid(message: string, nextAction?: string): TroperoError {
   return new TroperoError({ category: "invalid_request", operation: "config", message, ...(nextAction ? { nextAction } : {}) });
 }
 
-/** Ví dụ `limits.taskMaxTurn` → gợi ý các khoá `limits.*`; `prot` → gợi ý các khoá gốc. */
+/** For example `limits.taskMaxTurn` suggests the `limits.*` keys; `prot` suggests the top-level keys. */
 function unknownKey(key: string, where: string | null): TroperoError {
   const section = key.includes(".") ? `${key.slice(0, key.indexOf("."))}.` : "";
   const siblings = SETTINGS.map((setting) => setting.key).filter((name) => (section ? name.startsWith(section) : !name.includes(".")));
@@ -173,7 +164,6 @@ function unknownKey(key: string, where: string | null): TroperoError {
   return invalid(`Unknown setting "${key}"${where ? ` in ${where}` : ""}.`, `Valid settings here: ${valid.join(", ")}. Run "tropero config" to see every setting and what it does.`);
 }
 
-/** Kiểm một giá trị đã ở dạng của file. Trả về giá trị, hoặc ném lỗi nêu khoá và dạng mong đợi. */
 function check(setting: Setting, value: unknown, where: string | null, written: string = JSON.stringify(value)): unknown {
   const bad = (expected: string) => invalid(`Setting "${setting.key}"${where ? ` in ${where}` : ""} must be ${expected}; got ${written}.`);
   const number = (candidate: unknown, whole: boolean) => typeof candidate === "number" && Number.isFinite(candidate) && candidate >= 0 && (!whole || Number.isInteger(candidate));
@@ -209,7 +199,7 @@ function check(setting: Setting, value: unknown, where: string | null, written: 
   return value;
 }
 
-/** Đổi chữ (biến môi trường, đối số dòng lệnh) thành giá trị theo kiểu của khoá. Ví dụ `"300,600"` → `[300, 600]`. */
+/** For example `"300,600"` → `[300, 600]`. */
 export function parseText(setting: Setting, text: string, where: string | null): unknown {
   const raw = text.trim();
   const value =
@@ -227,7 +217,7 @@ export function parseText(setting: Setting, text: string, where: string | null):
   return check(setting, value, where, JSON.stringify(text));
 }
 
-/** `{"limits": {"taskMaxTurns": 80}}` → `[["limits.taskMaxTurns", 80]]`. Mảng là giá trị, không phải nhánh. */
+/** `{"limits": {"taskMaxTurns": 80}}` → `[["limits.taskMaxTurns", 80]]`. An array is a value, not a branch. */
 function flatten(node: Record<string, unknown>, prefix = ""): Array<[string, unknown]> {
   return Object.entries(node).flatMap(([name, value]): Array<[string, unknown]> =>
     value !== null && typeof value === "object" && !Array.isArray(value) && !BY_KEY.has(prefix + name)
@@ -255,8 +245,8 @@ function readFile(file: string): Record<string, unknown> {
 }
 
 /**
- * Giá trị hiệu lực của mọi khoá: mặc định, rồi `config.json`, rồi biến môi trường, rồi `flags` (cờ dòng lệnh).
- * Khoá lạ hoặc giá trị sai kiểu là lỗi: một trần gõ sai tên không được lặng lẽ thành mặc định.
+ * Defaults, then `config.json`, then environment variables, then `flags`. An unknown key or a value of the wrong type is an error:
+ * a misspelt limit must not silently fall back to its default.
  */
 export function loadConfig(home: string, env: NodeJS.ProcessEnv = process.env, flags: Record<string, { text: string; flag: string }> = {}): Config {
   const file = configFile(home);
@@ -287,7 +277,7 @@ export function loadConfig(home: string, env: NodeJS.ProcessEnv = process.env, f
     get,
     limits: () => {
       const limits = Object.fromEntries(LIMITS.map(([name, limit, kind]) => [limit, fromFile(kind, get(`limits.${name}`))])) as Partial<OrchestratorLimits>;
-      // Chỉ đặt quãng leo thang (cách cũ, qua biến môi trường): quãng báo lại cho người đi theo nó.
+      // Only the escalation interval was set (the old way, by environment variable): the interval for repeating to the person follows it.
       if ((limits.questionEscalateAfterMs as number) > 0 && values.get("limits.questionEscalateAfterSeconds")?.source !== "default" && values.get("limits.humanRepeatSeconds")?.source === "default") {
         limits.humanRepeatMs = Math.max(limits.questionEscalateAfterMs as number, 60_000);
       }
@@ -296,10 +286,7 @@ export function loadConfig(home: string, env: NodeJS.ProcessEnv = process.env, f
   };
 }
 
-/**
- * Sửa một khoá trong `config.json`, giữ nguyên các khoá khác. `text === null`: bỏ khoá, về lại mặc định.
- * File được kiểm trọn trước khi ghi, và ghi qua file tạm để không bao giờ để lại một file dở.
- */
+/** `text === null` removes the key. The whole file is checked before writing, and written through a temporary file, so a half file is never left. */
 export function writeSetting(home: string, key: string, text: string | null): { file: string; value: unknown } {
   const setting = BY_KEY.get(key);
   if (!setting) throw unknownKey(key, null);

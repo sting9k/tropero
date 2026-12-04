@@ -1,10 +1,10 @@
 /**
- * Điều kiện hoàn thành của G12 trên Paseo thật (D120–D122): daemon biên dịch và chạy plugin của tropero; hai màn hình đọc được cây và
- * hàng chờ của tropero; một phiên Claude mở không qua tropero thấy tool của tropero, thành Lead ở lời gọi đầu rồi điều phối như mọi
- * Lead; ghế tropero tự mở không va tên MCP server; gỡ plugin thì điều phối vẫn chạy.
+ * On real Paseo (D120-D122): the daemon compiles and runs tropero's plugin; both screens read tropero's tree and queue; a Claude session
+ * opened outside tropero sees tropero's tools, becomes a Lead at its first call and coordinates like any Lead; seats tropero opens itself
+ * do not clash on the MCP server name; with the plugin removed, coordination still runs.
  *
- * Cần một daemon Paseo riêng có `"pluginsEnabled": true`, khởi động với `TROPERO_HOME` trỏ vào thư mục mà
- * `TROPERO_PASEO_PLUGIN_TROPERO_HOME` nêu: nửa server của plugin chạy trong daemon đó và tìm tropero ở thư mục ấy.
+ * Needs its own Paseo daemon with `"pluginsEnabled": true`, started with `TROPERO_HOME` set to the directory that
+ * `TROPERO_PASEO_PLUGIN_TROPERO_HOME` names: the plugin's server half runs inside that daemon and looks for tropero there.
  */
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -26,7 +26,6 @@ describe("tropero's plugin, on a real Paseo daemon", { skip, timeout: 1_800_000 
   const h = createHarness("plugin", {}, { paseoUrl: pluginUrl as string, home: pluginTroperoHome as string });
   let app: Awaited<ReturnType<typeof connectApp>>;
   let own: { id: ReturnType<typeof h.track>; handle: string };
-  /** Dòng lệnh của Paseo, nhắm đúng daemon của bộ này. */
   const paseo = (...args: string[]) =>
     new Promise<{ code: number; out: string }>((resolve) =>
       execFile(paseoBin, [...args, "--host", new URL(pluginUrl as string).host], { timeout: 120_000 }, (error, out, err) => resolve({ code: error ? 1 : 0, out: `${out}${err}` })),
@@ -62,7 +61,7 @@ describe("tropero's plugin, on a real Paseo daemon", { skip, timeout: 1_800_000 
     const worker = workerFor(claude as string);
     const word = `WORD-${nonce()}`;
     const began = Date.now();
-    // Người mở một phiên trong app: không qua tropero, không nhãn, không MCP server nào của tropero.
+    // The person opens a session in the app: not through tropero, no labels, no tropero MCP server.
     const session = await h.host.createSession({
       provider: claude as string,
       cwd: h.repoPath,

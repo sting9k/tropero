@@ -40,7 +40,7 @@ describe("tropero daemon", () => {
       assert.match(status.out, /1 task\(s\) in progress/);
       assert.match(status.out, /\n {2}scout-1\s+working\s+\d+s\s+Count files\s+/);
 
-      // Agent có tool của tropero: kết quả là báo cáo nó gửi bằng `report_result`, không phải tin cuối của nó.
+      // The agent has tropero's tools: the result is the report it sends with `report_result`, not its last message.
       const agent = await s.mcpFor("fake_2");
       await s.report(agent, "fake_2", "There are SEVEN files.");
       await until(async () => (await s.received("fake_1")).some((text) => /ref="result:scout-1#1">\nAcceptance, as the agent reports it:\n- A1 met: The task is done\. Evidence: Observed in this session\.\nGaps, as the agent reports them: none\n\nThere are SEVEN files\.\n<\/agent-result>/.test(text)), "the report reaches the lead");
@@ -58,10 +58,10 @@ describe("tropero daemon", () => {
     try {
       await s.start();
       await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
-      // Phiên của Lead nối vào cổng MCP và lấy danh sách tool lúc nó chưa có cấp trên; client không hỏi lại về sau (D66).
+      // The Lead's session connects and fetches its tool list before it has a supervisor; the client does not ask again later (D66).
       const lead = await s.mcpFor("fake_1");
       assert.ok(!(await lead.listTools()).tools.some((tool) => tool.name === "message_supervisor"));
-      // Lượt mở đầu của Manager kéo dài: thư gửi cho nó trong lúc đó nằm chờ.
+      // The Manager's opening turn is long: mail sent to it meanwhile waits.
       const manager = await s.cli("manager", "--provider", "fake/model", "--cwd", s.home, "[[sleep:5000]]", "Watch", "this", "project.");
       assert.equal(manager.code, 0, manager.err);
       assert.equal(
@@ -70,7 +70,7 @@ describe("tropero daemon", () => {
           "It supervises: lead-1\nlead-1 was opened before it had a supervisor and cannot write to manager-1: manager-1 can write to it, but it can answer only through you until it gets a fresh session. When that is worth it, run: tropero renew lead-1",
       );
       assert.ok(s.log.includes("manager manager-1 created on fake/model in orchestrate mode (fake_2)"));
-      // Phiên của Manager chưa hỏi danh sách tool lần nào: nó sẽ thấy tool viết lên khi hỏi, nên không có gì để báo.
+      // The Manager's session has not fetched its tool list yet: it will see the tool to write up when it does, so there is nothing to report.
       const chief = await s.cli("chief", "--provider", "fake/model", "--cwd", s.home);
       assert.match(chief.out, /^chief-1 is ready on fake\/model in \S+ \(it supervises: [^\n]+\n[^\n]+\n[^\n]+\nIt supervises: manager-1$/);
       assert.match((await s.cli("manager", "--provider", "fake/model", "--cwd", path.dirname(s.home))).out, /\nIt supervises no one yet\.$/, "a seat opened under a supervisor has nothing to add");
@@ -86,7 +86,7 @@ describe("tropero daemon", () => {
       );
       assert.equal((await s.cli("manager", "--provider", "fake/model", "--cwd", s.home, "--mode", "flexible")).err, 'error: A Manager has no "flexible" mode: it supervises and does not carry out work.\nLeave the mode out.');
 
-      // Lời gọi vẫn được nhận dù tool không nằm trong danh sách phiên đã lấy: quyền xét lúc gọi.
+      // The call is accepted even though the tool is not in the list the session fetched: permission is checked at call time.
       assert.equal(textOf(await lead.callTool({ name: "message_supervisor", arguments: { message: "The user wants the API\nfrozen until Friday." } })), "Sent to manager-1, the Manager of your project.");
       await lead.close();
       assert.equal((await s.cli("close")).err, "error: close needs a Lead, a Manager or a Chief, for example: tropero close lead-1");
@@ -160,7 +160,7 @@ describe("tropero daemon", () => {
         new RegExp(`\\n\\nWork given to Leads in ${realpathSync(repo)}:\\nLEAD +STATE +FOR +WORK +BRANCH +INTO +SUBMISSION *\\nlead-1 +open +\\d+s +Retry the login +${branch} +main +nothing submitted yet *$`),
       );
 
-      // Lead để lại một file Git không giữ: đóng nó thì việc kết thúc, còn worktree chờ người.
+      // The Lead leaves a file Git does not keep: closing it ends the work, and the worktree waits for the person.
       writeFileSync(path.join(worktree, "notes.txt"), "what I found\n");
       await s.host.waitForTurn(asHostSessionId(session), 2_000);
       const closed = await s.cli("close", "lead-1");
@@ -174,7 +174,7 @@ describe("tropero daemon", () => {
       assert.match(inbox, /\n {3}- [^\n]*notes\.txt[^\n]*\n/);
       assert.match(inbox, /\n {3}Next: {3}tropero approve 1 tropero\/lead-1-retry-the-login\n {6}or: {2}tropero deny 1\n/);
 
-      // Đóng Manager lúc việc còn đứng: lệnh nói rõ việc nào ở lại với dự án, và người vẫn quyết được mục đang chờ.
+      // Closing the Manager while work stands: the command says which work stays with the project, and the person can still decide the waiting item.
       assert.equal(
         (await s.cli("close", "manager-1")).out,
         [
@@ -225,7 +225,7 @@ describe("tropero daemon", () => {
         return worktree !== "";
       }, "lead-1 to open in its worktree");
       const lead = await s.mcpFor(session);
-      /** Lead ghi một file dưới `.tropero/`, commit, nộp; Manager quyết tích hợp. Trả về commit đã nộp. */
+      /** The Lead writes a file under `.tropero/`, commits, submits; the Manager decides to integrate. Returns the submitted commit. */
       const submitAndDecide = async (text: string) => {
         mkdirSync(path.join(worktree, ".tropero", "agents"), { recursive: true });
         writeFileSync(path.join(worktree, ".tropero", "agents", "reviewer.md"), text);
@@ -261,7 +261,7 @@ describe("tropero daemon", () => {
       assert.ok(s.log.includes("the user approved item 1: the integration of tropero/lead-1-add-a-reviewer into main (integrated)"));
 
       await submitAndDecide("You review, strictly.\n");
-      // Lý do gõ kèm chỉ tới được một Chief đã xin: ở mục tích hợp, lệnh nói rõ là nó không được chuyển đi.
+      // A typed reason only reaches a Chief that asked: for an integration item the command says it is not passed on.
       const denied = await s.cli("deny", "2", "Too", "strict.");
       assert.equal(denied.out, "Denied item 2: the integration of tropero/lead-1-add-a-reviewer into main does not happen. lead-1 and its Manager are told that you declined, but not your reason; tell the Manager what you want changed.", denied.err);
       assert.equal(git(repo, "rev-parse", "main"), first);
@@ -300,10 +300,10 @@ describe("tropero daemon", () => {
       assert.match(approved.out, new RegExp(`^Approved item 2\\. A new Git repository is at ${root}/shop-2, on branch main at commit [0-9a-f]{10}\\. It is trusted\\.$`), approved.err);
       assert.equal(execFileSync("git", ["log", "--format=%s"], { cwd: path.join(root, "shop-2"), encoding: "utf8" }).trim(), "Start of the repository");
       assert.ok(s.log.includes(`the user approved item 2: creating a new Git repository at ${root}/shop-2, asked by chief-1 (done)`), s.log.join("\n"));
-      // Tin thật, trong kho tin cậy của người: Chief mở được một Lead ở đó.
+      // A real clone, in the person's trusted store: the Chief can open a Lead there.
       assert.match(textOf(await chief.callTool({ name: "start_coordinator", arguments: { role: "lead", directory: path.join(root, "shop-2"), part: "The shop is yours." } })), /^Started: lead-1, /);
 
-      // Chỗ đó bị chiếm sau lúc xin: lệnh duyệt nói việc không làm được, và thoát với mã lỗi.
+      // The place was taken after the request: the approve command says the work cannot be done, and exits with an error.
       await ask("shop-4");
       mkdirSync(path.join(root, "shop-4"));
       writeFileSync(path.join(root, "shop-4", "notes.md"), "mine\n");
@@ -323,7 +323,7 @@ describe("tropero daemon", () => {
     const s = await sandbox();
     const before = process.env.PATH;
     try {
-      // Không có `git` nào chạy được lúc daemon khởi động.
+      // No `git` can run when the daemon starts.
       process.env.PATH = s.home;
       await s.start();
       process.env.PATH = before;
@@ -400,7 +400,7 @@ describe("tropero daemon", () => {
       assert.ok(s.log.includes("lead lead-1 renewed on fake/model in flexible mode (fake_2 replaces fake_1; handoff note: no, not asked for)"));
       assert.equal((await s.cli("inbox")).out, "Nothing is waiting for you, and no question or alert is open.");
 
-      // Phiên cũ còn chạy thì được hỏi một ghi chú; chế độ đổi được trong cùng lần đổi phiên.
+      // The old session is still running, so it is asked for a note; the mode can change in the same renewal.
       const again = await s.cli("renew", "lead-1", "--mode", "orchestrate");
       assert.match(again.out, /^lead-1 continues in a fresh session on fake\/model \(orchestrate\); this is its session 3\.\n.*\nThe earlier session wrote a handoff note, passed on as its own account\.\nPaseo agent: fake_\d+ \(replaces fake_2, which is stopped\)\n/);
       assert.match((await s.cli("status")).out, /\nlead-1 \(orchestrate, session 3\) in /);
@@ -474,11 +474,11 @@ describe("tropero daemon", () => {
       assert.match(status[at + 2] ?? "", /^lead-1\s+idle\s+-\s+-\s+1 turn, 1\.5k tokens\s+-\s+fake\/model\s+-$/);
       assert.match(status[at + 3] ?? "", /^ {2}generalist-1\s+working\s+\d+s\s+Rename the module\s+0 turns, 0 tokens\s+src\/core\s+fake\/model\s+-$/);
 
-      // Lời của người đi nguyên văn vào lời giao, nên agent giả cũng đọc chỉ thị `[[tokens:1500]]` trong đó và dùng từng ấy token.
+      // The person's words go verbatim into the brief, so the fake agent also reads the `[[tokens:1500]]` directive in them and uses that many tokens.
       const said = await s.cli("intent", "generalist-1");
       assert.equal(said.out, "What the user said to lead-1, as tropero copies it into every assignment in that tree (intent:1):\n\n[[tokens:1500]] Keep the public API unchanged.");
 
-      // Chuỗi truy vết của việc đó, bản cho người và bản cho máy.
+      // The trace of that task, for people and for machines.
       const audit = (await s.cli("audit", "generalist-1")).out;
       assert.match(audit, /^Audit of generalist-1, from tropero's own records\. Times are UTC\.\n\n# The session the user spoke to\nlead-1: Lead in flexible mode on fake\/model, /);
       assert.match(audit, /\n\n# Step 1: lead-1 gave generalist-1 the task "Rename the module"\n/);
@@ -491,7 +491,7 @@ describe("tropero daemon", () => {
       const agent = await s.mcpFor(hostSessionId);
       await s.report(agent, hostSessionId, "Renamed.");
       await until(async () => !(await s.cli("status")).out.includes("generalist-1"), "the agent is cleaned up");
-      // Lượt Lead đọc kết quả có thể còn đang chạy: tổng số lượt là 2 hoặc 3.
+      // The Lead's turn reading the result may still be running: the turn total is 2 or 3.
       const stats = (await s.cli("stats", "lead-1")).out;
       assert.match(stats, /^lead-1 \(flexible\) in \S+\nSESSION\s+STATE\s+TURNS\s+TOKENS\s+CACHE READ\s+TOOLS\/TURN\s+MODEL\s+DEFINITION\n/);
       assert.match(stats, /\n {2}generalist-1\s+closed\s+1\s+1\.5k\s+0\s+-\s+fake\/model\s+generalist@[0-9a-f]{12}\n/, "a finished agent is still counted");
@@ -512,7 +512,7 @@ describe("tropero daemon", () => {
     try {
       await s.start();
       await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
-      // Lời giao được chép vào tin báo cho Lead, nên Lead giả cũng đọc chỉ thị `[[sleep:…]]` trong đó: giữ nó ngắn.
+      // The task is copied into the notice to the Lead, so the fake Lead also reads the `[[sleep:…]]` directive in it: keep it short.
       const task = { agent_type: "generalist", title: "Rename the module", task: "[[sleep:1200]] Rename it.", acceptance: ["The task is done."] };
       const called = await s.cli("call", "lead-1", "delegate_agent", JSON.stringify(task));
       assert.equal(called.code, 0, called.err);
@@ -565,7 +565,7 @@ describe("tropero daemon", () => {
       assert.deepEqual([nothing.code, nothing.err], [1, 'error: No session is halted.\n"tropero status" shows every session.']);
       assert.deepEqual(s.log.filter((line) => line.startsWith("the user halted") || line.startsWith("the user resumed")), ["the user halted lead-1 (1 agent(s) stopped)", "the user resumed lead-1"]);
 
-      // Dừng tất cả cũng dừng thứ chưa mở: lệnh nói điều đó, và "resume --all" gỡ nó kể cả khi từng phiên đã được cho chạy lại.
+      // Halting everything also halts what is not open yet: the command says so, and "resume --all" clears it even when each session was resumed one by one.
       const all = await s.cli("halt", "--all");
       assert.ok(all.out.endsWith('\nUntil "tropero resume --all", no trigger with --auto opens a session or writes to one: its events are held, and "tropero inbox" says so.'), all.out);
       for (const seat of ["lead-1", "chief-1"]) assert.equal((await s.cli("resume", seat)).code, 0);
@@ -609,7 +609,7 @@ describe("tropero daemon", () => {
   it("stops a tree at its token limit, puts it in the user's inbox, and lets the user raise the limit from the CLI", async () => {
     const s = await sandbox();
     try {
-      // Lời của người không được chép xuống, để chỉ thị `[[tokens:…]]` gửi cho Lead không lọt vào lời giao của agent.
+      // The person's words are not copied down, so the `[[tokens:…]]` directive sent to the Lead does not leak into the agent's brief.
       await s.start(0, { orchestrator: { ...TUNING.orchestrator, limits: { treeMaxTokens: 20_000, intentMaxChars: 0 } } });
       await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
       assert.equal((await s.cli("budget", "lead-1")).out, "lead-1 and its agents have used 0 of 20k tokens.");
@@ -666,7 +666,7 @@ describe("tropero daemon", () => {
   });
 
   it("shows what all sessions used today against the daily limit, refuses a new Lead at the limit, and lets the user allow more for today from the CLI", async () => {
-    // Trần đếm theo ngày của máy và daemon chạy bằng đồng hồ thật: ca này không được vắt qua nửa đêm.
+    // The cap counts by the machine's date and the daemon runs on the real clock: this case must not straddle midnight.
     const now = new Date();
     const toMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime() - now.getTime();
     if (toMidnight < 30_000) await sleep(toMidnight + 1_000);
@@ -730,7 +730,7 @@ describe("tropero daemon", () => {
     const s = await sandbox();
     try {
       const notified = path.join(s.home, "notified.txt");
-      // Quãng leo thang rút xuống vài chục mili giây: ca này không chờ 30 phút thật.
+      // Escalation shortened to tens of milliseconds: this case does not wait 30 real minutes.
       await s.start(0, {
         orchestrator: { ...TUNING.orchestrator, sweepMs: 25, limits: { questionRemindAfterMs: [], questionEscalateAfterMs: 40, humanRepeatMs: 3_600_000 } },
         notifyCommand: `printf '%s|%s|%s|%s|%s|%s' "$TROPERO_EVENT" "$TROPERO_SESSION" "$TROPERO_TREE" "$TROPERO_OWNER" "$TROPERO_TEXT" "$TROPERO_NEXT" > '${notified}'`,
@@ -840,7 +840,7 @@ describe("tropero daemon", () => {
       await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
       const mcp = await s.mcpFor("fake_1");
       await mcp.callTool({ name: "delegate_agent", arguments: { agent_type: "scout", acceptance: ["The task is done."], title: "Outlive", task: "[[sleep:400]] Do the work." } });
-      // Báo cáo nằm trong sổ cái trước khi daemon tắt; lượt của agent kết thúc trong lúc daemon không chạy.
+      // The report is in the ledger before the daemon stops; the agent's turn ends while the daemon is down.
       const agent = await s.mcpFor("fake_2");
       await s.report(agent, "fake_2", "SURVIVED the restart.");
       await agent.close();
@@ -853,7 +853,7 @@ describe("tropero daemon", () => {
       const delivered = async () =>
         (await s.host.readTranscript(asHostSessionId("fake_1"))).filter((entry) => entry.role === "user" && entry.turnId !== null && entry.text.includes("SURVIVED")).length;
       await until(async () => (await delivered()) === 1, "the result is delivered after the restart");
-      // Cùng kết nối MCP cũ vẫn dùng được: endpoint không giữ phiên.
+      // The same old MCP connection still works: the endpoint keeps no session.
       assert.match(textOf(await mcp.callTool({ name: "list_agents", arguments: {} })), /scout-1|No agents/);
       await sleep(80);
       assert.equal(await delivered(), 1);
@@ -870,7 +870,7 @@ describe("tropero daemon", () => {
       await assert.rejects(s.start(), (error: unknown) => isTroperoError(error) && /Another tropero daemon is already running/.test(error.message));
       await first.close();
 
-      // Giả lập daemon chết đột ngột: lease còn hạn nhưng tiến trình giữ nó không còn.
+      // Simulates a sudden daemon death: the lease has not expired but the process holding it is gone.
       const ledger = Ledger.open(path.join(s.home, "ledger.db"));
       assert.equal(ledger.acquireLease("daemon", "pid:999999999:dead", 60_000), true);
       ledger.close();
@@ -891,7 +891,7 @@ describe("tropero daemon", () => {
       t.mock.timers.tick(10_000);
       assert.deepEqual(fatal, [], "renewing its own lease is not a loss");
 
-      // Một tiến trình khác (còn sống) đã lấy lease, ví dụ sau khi máy ngủ quá hạn lease.
+      // Another live process took the lease, for example after the machine slept past it.
       assert.equal(daemon.ledger.releaseLease("daemon", daemon.ledger.leaseHolder("daemon") as string), true);
       assert.equal(daemon.ledger.acquireLease("daemon", `pid:${process.ppid}:other`, 60_000), true);
       t.mock.timers.tick(10_000);
@@ -968,7 +968,7 @@ describe("tropero daemon", () => {
       ]);
       assert.ok(added.out.includes("\n       Payload URL   the address at which your tunnel exposes http://127.0.0.1:6810/hooks/issues\n       Content type  application/json\n       Secret        the secret above\n"), added.out);
       assert.ok(added.out.includes(`--repo=acme/shop --events=issues,issue_comment --url=http://127.0.0.1:6810/hooks/issues --secret=<the secret>`), added.out);
-      // Bí mật nằm trong đúng một file, chỉ chủ của nó đọc được; khai báo và lệnh liệt kê không mang nó.
+      // The secret is in exactly one file, readable only by its owner; the declaration and the list command do not carry it.
       assert.equal(statSync(path.join(s.home, "trigger-secrets.json")).mode & 0o777, 0o600);
       assert.deepEqual(JSON.parse(readFileSync(path.join(s.home, "trigger-secrets.json"), "utf8")), { issues: secret });
       assert.ok(!readFileSync(path.join(s.home, "triggers.json"), "utf8").includes(secret));
@@ -988,7 +988,7 @@ describe("tropero daemon", () => {
         "Its secret and its address (http://127.0.0.1:6810/hooks/issues) are unchanged.",
       ]);
       assert.deepEqual(JSON.parse(readFileSync(path.join(s.home, "trigger-secrets.json"), "utf8")), { issues: secret });
-      // Đổi repo hay thêm loại sự kiện thì webhook cũng phải đổi: lệnh nói điều đó, vì tropero không sửa được webhook.
+      // Changing the repository or adding event types means the webhook must change too: the command says so, since tropero cannot change the webhook.
       const moved = await s.cli("trigger", "add", "issues", "--replace", "--repo", "acme/site", "--on", "issues.opened,issue_comment,pull_request");
       assert.deepEqual(moved.out.split("\n").slice(-4), [
         "Its secret and its address (http://127.0.0.1:6810/hooks/issues) are unchanged.",
@@ -1029,7 +1029,7 @@ describe("tropero daemon", () => {
       assert.equal((JSON.parse(readFileSync(path.join(s.home, "triggers.json"), "utf8")) as { sources: unknown[] }).sources.length, 1);
 
       writeFileSync(secrets, kept);
-      // Một lệnh chết giữa chừng để lại khoá: khoá cũ không chặn lệnh sau.
+      // A command that died midway left a lock: an old lock does not block the next command.
       const lock = path.join(s.home, "triggers.json.lock");
       writeFileSync(lock, "");
       utimesSync(lock, new Date(Date.now() - 5 * 60_000), new Date(Date.now() - 5 * 60_000));
@@ -1050,7 +1050,7 @@ describe("tropero daemon", () => {
       const add = (name: string) => s.cli("trigger", "add", name, "--repo", "acme/shop", "--project", repo, "--on", "issues", "--say", "Reproduce each new issue.", "--provider", "fake/model");
       assert.equal((await add("issues")).code, 0);
       const secrets = path.join(s.home, "trigger-secrets.json");
-      // Người sửa tay và để lại một bí mật 15 ký tự.
+      // The person edits by hand and leaves a 15-character secret.
       writeFileSync(secrets, JSON.stringify({ issues: "fifteen-chars-x" }));
       assert.equal((await add("pulls")).code, 0);
       const now = JSON.parse(readFileSync(secrets, "utf8")) as Record<string, string>;
@@ -1099,9 +1099,9 @@ describe("tropero daemon", () => {
       assert.deepEqual((await s.cli("approve", "1")).out, `Approved item 1. Opened manager-1, a Manager in ${repo} on fake/model, with your standing instruction and the event.`);
       const listed = (await s.cli("trigger", "list")).out;
       assert.ok(listed.includes("\n  Today:       1 passed the checks (1 passed on to a Manager, 0 put to you, 0 not acted on yet), 0 held\n  Next event:  goes to manager-1\n  Deliveries since the daemon started: 1 refused (bad signature), 1 refused (too large), 1 waiting, 1 duplicate\n"), listed);
-      // Manager bị đóng khi một sự kiện gửi cho nó chưa được đọc: lệnh đóng kể tên sự kiện và nói nó không tự đi tiếp.
+      // The Manager is closed while an event sent to it is unread: the close command names the event and says it will not go on by itself.
       assert.equal((await s.cli("halt", "manager-1")).code, 0);
-      // Cùng các byte dưới một id khác là một bản chép lại; một issue khác thì là một sự kiện mới.
+      // The same bytes under another id are a replay; another issue is a new event.
       assert.deepEqual(await post(body, sign(body), "d-2"), [200, { result: "duplicate" }]);
       const next = body.replace('"Login fails"', '"Signup fails"');
       assert.deepEqual(await post(next, sign(next), "d-2"), [202, { result: "waiting" }]);
@@ -1116,10 +1116,10 @@ describe("tropero daemon", () => {
         closed,
       );
       assert.deepEqual(s.log.filter((line) => line.startsWith("trigger ")), ["trigger issues: waiting", "trigger issues: waiting"]);
-      // Chữ của sự kiện do người ngoài viết: nó không vào log của daemon.
+      // The event's text was written by an outsider: it does not go into the daemon's log.
       assert.ok(!s.log.join("\n").includes(secret) && !s.log.join("\n").includes("Login fails"), s.log.join("\n"));
 
-      // Bên gửi bỏ dở giữa chừng: không có gì để trả lời, không phải lỗi của daemon, và daemon vẫn nghe.
+      // The sender gives up midway: nothing to answer, not the daemon's fault, and the daemon still listens.
       const before = s.log.length;
       await new Promise<void>((resolve) => {
         const socket = net.connect(daemon.info.port, "127.0.0.1", () => {
@@ -1129,7 +1129,7 @@ describe("tropero daemon", () => {
       });
       await sleep(100);
       assert.deepEqual(s.log.slice(before), []);
-      // Một bí mật rỗng do sửa tay không phải là bí mật: chữ ký bằng khoá rỗng không qua.
+      // An empty secret left by a hand edit is not a secret: a signature made with an empty key does not pass.
       writeFileSync(path.join(s.home, "trigger-secrets.json"), JSON.stringify({ issues: "" }));
       const forged = `sha256=${createHmac("sha256", "").update(next).digest("hex")}`;
       assert.deepEqual(await post(next, forged, "d-3"), [401, { result: "refused", reason: "no_secret" }]);
@@ -1150,7 +1150,7 @@ describe("tropero daemon", () => {
       const info = JSON.parse(readFileSync(path.join(s.home, "daemon.json"), "utf8")) as { port: number };
       const anonymous = await fetch(`http://127.0.0.1:${info.port}/control/status`);
       assert.equal(anonymous.status, 401);
-      // Một đường dẫn không phân tích được thành URL không được làm chết daemon.
+      // A path that cannot be parsed as a URL must not kill the daemon.
       assert.equal((await fetch(`http://127.0.0.1:${info.port}//`)).status, 400);
       const report = await controlRequest<StatusReport>(s.home, "GET", "status");
       assert.deepEqual(report.host, { name: "fake", version: "0.0.0", connected: true });
@@ -1185,7 +1185,7 @@ describe("tropero prepare, typed by the user", () => {
       );
       assert.deepEqual([made.code, execFileSync("git", ["log", "--format=%s"], { cwd: shop, encoding: "utf8" }).trim(), await trusted(s, shop)], [0, "Start of the repository", true]);
 
-      // Người tự gõ đường dẫn nên một thư mục ẩn là lựa chọn của họ; nhà của tropero và bên trong một `.git` thì không ai được.
+      // The person typed the path, so a hidden directory is their choice; tropero's home and the inside of a `.git` are refused to everyone.
       mkdirSync(path.join(root, ".lab"));
       assert.deepEqual(
         [await s.cli("prepare", path.join(root, ".lab", "shop")), await s.cli("prepare", path.join(s.home, "agents")), await s.cli("prepare", path.join(shop, ".git", "inner"))].map((result) => [result.code, result.err]),
@@ -1196,7 +1196,7 @@ describe("tropero prepare, typed by the user", () => {
         ],
       );
 
-      // Trong một dự án người chưa tin, repo mới không được tin từ đầu: phiên mở ở đó đọc cả chỉ dẫn của thư mục bao quanh.
+      // In a project the person does not trust, a new repository is not trusted from the start: a session opened there also reads the instructions of the enclosing directory.
       const outer = path.join(root, "outer");
       mkdirSync(outer);
       execFileSync("git", ["init", "-q"], { cwd: outer });
@@ -1239,7 +1239,7 @@ describe("tropero prepare, typed by the user", () => {
       );
       assert.deepEqual([readFileSync(path.join(kit, "README.md"), "utf8"), await trusted(s, kit)], ["# Kit\n", false]);
 
-      // Người từng tin một repo khác ở đúng chỗ này rồi xoá nó: lòng tin đó không sang thứ vừa lấy về.
+      // The person once trusted another repository at this exact place and deleted it: that trust does not pass to what was just cloned.
       const again = path.join(root, "again");
       mkdirSync(again);
       execFileSync("git", ["init", "-q"], { cwd: again });
@@ -1276,9 +1276,9 @@ describe("a tropero command and a daemon of another version", () => {
       writeFileSync(file, JSON.stringify({ ...info, version: "0.9.0" }));
       const restart = 'After an upgrade, stop the daemon (Ctrl-C where "tropero serve" runs) and start it again with this tropero; sessions and their work are kept. If two tropero are installed, use the one that started the daemon.';
       assert.deepEqual(await s.cli("status"), { code: 1, out: "", err: `error: The running daemon is tropero 0.9.0, and this command is tropero ${version}.\n${restart}` });
-      // Lệnh in được danh sách khi daemon không chạy cũng không nuốt lời từ chối này.
+      // A command that can print its list without the daemon does not swallow this refusal either.
       assert.deepEqual(await s.cli("trigger", "list"), { code: 1, out: "", err: `error: The running daemon is tropero 0.9.0, and this command is tropero ${version}.\n${restart}` });
-      // Một daemon dựng trước khi có số bản.
+      // A daemon built before there was a version number.
       writeFileSync(file, JSON.stringify({ ...info, version: undefined }));
       assert.deepEqual(await s.cli("lead", "--provider", "fake/model", "Fix the login."), { code: 1, out: "", err: `error: The running daemon is an earlier tropero, and this command is tropero ${version}.\n${restart}` });
       assert.deepEqual(await s.host.listSessions(), [], "nothing was asked of the daemon");
@@ -1286,7 +1286,7 @@ describe("a tropero command and a daemon of another version", () => {
       writeFileSync(file, JSON.stringify(info));
       assert.equal((await s.cli("status")).code, 0);
 
-      // File của một daemon đã chết, mà số tiến trình nay thuộc về một tiến trình khác đang sống: không ai nghe ở cổng đó.
+      // A dead daemon's file whose pid now belongs to another live process: nobody listens on that port.
       writeFileSync(file, JSON.stringify({ ...info, pid: process.pid, port: 1 }));
       assert.deepEqual(await s.cli("budget", "--environment"), { code: 1, out: "", err: 'error: The tropero daemon is not running.\nStart it with "tropero serve".' });
       writeFileSync(file, JSON.stringify(info));

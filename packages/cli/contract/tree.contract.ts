@@ -1,7 +1,6 @@
 /**
- * Điều kiện hoàn thành của G6 trên daemon Paseo thật: cây ba tầng Lead → relay → worker.
- * Lời của người tới tầng thứ ba nguyên văn, dừng một agent là dừng cả cây con của nó, tiếp tục một agent bị dừng giữa lượt,
- * và agent tự mở agent bằng lệnh của Paseo thì chủ của nó được báo.
+ * On a real Paseo daemon, a three-tier tree Lead → relay → worker: the person's words reach the third tier verbatim, stopping an agent
+ * stops its subtree, an agent stopped mid-turn is continued, and an owner is told when its agent opens an agent with Paseo's own command.
  */
 import assert from "node:assert/strict";
 import path from "node:path";
@@ -36,7 +35,7 @@ describe("a three-level tree on a real Paseo daemon", { skip, timeout: 3_000_000
       const worker = await until(async () => (await h.agentsOf(relay.handle as string))[0], "the relay starts an agent of its own", 300_000);
       assert.equal(worker.definition, workerFor(leaf));
 
-      // Lời giao của tầng thứ ba, như chính nó nhận trên host.
+      // The third tier's brief, as it receives it on the host.
       const brief = await until(
         async () => (await h.host.readTranscript(asHostSessionId(worker.hostSessionId), { limit: 50 })).find((entry) => entry.text.includes("<user-messages"))?.text,
         "the third-tier agent has its assignment",
@@ -118,7 +117,7 @@ describe("a three-level tree on a real Paseo daemon", { skip, timeout: 3_000_000
     const stranger = await until(async () => (await h.host.listSessions()).find((session) => session.parentId === agent.hostSessionId), "the agent's own agent exists on the host", 30_000);
     const started = Date.now();
     try {
-      // Chu kỳ đối soát mặc định là năm phút.
+      // The default reconciliation interval is five minutes.
       const alert = await until(async () => (await h.inbox(lead.id)).find((entry) => entry.text.includes('about="untracked_agent"'))?.text, "the owner is told about the untracked agent", 420_000);
       console.log(`[measure] untracked agent reported ${Math.round((Date.now() - started) / 1000)}s after it was seen on the host`);
       assert.match(alert, new RegExp(`<tropero-alert agent="${agent.handle}"[^>]* about="untracked_agent">\\n${agent.handle} started another agent outside tropero \\("${title}"\\)`));
@@ -129,7 +128,7 @@ describe("a three-level tree on a real Paseo daemon", { skip, timeout: 3_000_000
       await h.answer(agent.handle as string, `The word is ${word}.`);
       assert.match(await h.awaitResult(lead.id, agent.handle as string), new RegExp(word));
       assert.equal((await h.inbox(lead.id)).filter((entry) => entry.text.includes('about="untracked_agent"')).length, 1, "reported once");
-      // tropero dừng phiên của agent đã xong; Paseo dừng luôn agent mà phiên đó tự mở.
+      // tropero stops the finished agent's session; Paseo also stops the agent that session opened.
       await until(async () => (await h.host.getSession(stranger.id).catch(() => null))?.archived !== false, "the host stops the untracked agent along with the agent that started it", 60_000);
     } finally {
       await h.host.terminate(stranger.id).catch(() => {});
@@ -148,7 +147,7 @@ describe("a three-level tree on a real Paseo daemon", { skip, timeout: 3_000_000
         .all();
       for (const row of rows) console.log(`[measure] ${JSON.stringify(row)}`);
       assert.ok(rows.length > 0);
-      // Agent hỏi chủ khi lời giao không có gì mâu thuẫn là lỗi câu chữ của lời giao.
+      // An agent asking its owner when the brief has no contradiction is a wording fault of the brief.
       const questions = db.prepare("SELECT body FROM notices WHERE kind = 'question'").all().map((row) => String(row.body));
       assert.deepEqual(questions.filter((body) => !body.includes("Proceed?")), [], "no agent stopped to ask about a task that agrees with the user's words");
     } finally {

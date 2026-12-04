@@ -19,8 +19,8 @@ type Handler = (input: unknown, context: { push?: (event: unknown) => void; sign
 type Opening = Record<string, unknown> & { mcpServers: Record<string, { type: string; url: string; headers?: Record<string, string> }>; appendSystemPrompt?: string[] };
 
 /**
- * Nửa server của plugin, nạp từ đúng thư mục `tropero plugin path` in ra, trong một daemon Paseo giả chỉ ghi lại thứ plugin đăng ký.
- * Mọi câu trả lời đi qua schema của chính plugin, như app của Paseo làm trước khi đưa cho màn hình.
+ * The plugin's server half, loaded from exactly the directory `tropero plugin path` prints, in a fake Paseo daemon that only records what the
+ * plugin registers. Every answer goes through the plugin's own schema, as the Paseo app does before handing it to a screen.
  */
 async function plugin(s: Sandbox) {
   const dir = (await s.cli("plugin", "path")).out;
@@ -45,7 +45,7 @@ async function plugin(s: Sandbox) {
       const { contract, handler } = entry(name);
       return (contract.output as Schema).parse(await handler(contract.input.parse(input), {})) as T;
     },
-    /** Một màn hình bắt đầu xem; `stop()`: người rời màn hình. */
+    /** `stop()`: the person leaves the screen. */
     watch: <T>(name: string) => {
       const { contract, handler } = entry(name);
       const events: T[] = [];
@@ -53,7 +53,7 @@ async function plugin(s: Sandbox) {
       void handler(contract.input.parse({}), { push: (event) => void events.push((contract.event as Schema).parse(event) as T), signal: leave.signal });
       return { events, stop: () => leave.abort() };
     },
-    /** Paseo sắp mở một phiên: hook của plugin trả lại lần mở đã đổi, hoặc `undefined` khi nó không đổi gì. */
+    /** Returns the changed open, or `undefined` when the hook changes nothing. */
     opening: (request: Partial<Opening> & { agentId: string; provider: string; cwd: string }) =>
       (hooks.get("agent.open.before") ?? assert.fail("the plugin registered no hook"))(
         { request: { workspaceId: null, reason: "create", purpose: "interactive", title: null, background: false, labels: {}, metadata: {}, tools: [], env: {}, mcpServers: {}, ...request } },
@@ -111,7 +111,7 @@ describe("tropero's Paseo plugin, against a running tropero", () => {
       }, "lead-1 to open in its worktree");
       const p = await plugin(s);
 
-      // Màn hình cây: đúng các cây của `tropero status`, mỗi nút kèm phiên host để app mở được nó.
+      // The tree screen: exactly the trees of `tropero status`, each node with its host session so the app can open it.
       const first = p.watch<Trees>("tree.watch");
       await until(() => first.events.length > 0, "the tree screen gets its first picture");
       const shown = first.events[0] as Extract<Trees, { ok: true }>;
@@ -126,7 +126,7 @@ describe("tropero's Paseo plugin, against a running tropero", () => {
       );
       assert.equal(shown.waiting, 0);
 
-      // Hai mục chờ người: một mục duyệt phải gõ lại tên nhánh, và một câu hỏi.
+      // Two items waiting for the person: an approval that needs the branch name retyped, and a question.
       writeFileSync(path.join(worktree, "notes.txt"), "what I found\n");
       await s.host.waitForTurn(asHostSessionId(session), 2_000);
       await s.cli("close", "lead-1");
@@ -147,7 +147,7 @@ describe("tropero's Paseo plugin, against a running tropero", () => {
       assert.match(items[0]?.what ?? "", /^Removing the worktree of lead-1 would delete files that exist nowhere else/);
       assert.match(items[1]?.text ?? "", /Staging or production first\?/);
 
-      // Duyệt mà chưa gõ lại tên nhánh: tropero từ chối, và plugin đưa đúng câu đó.
+      // Approving without retyping the branch name: tropero refuses, and the plugin passes on exactly that sentence.
       assert.deepEqual(await p.rpc("inbox.decide", { id: 1, approve: true }), {
         ok: false,
         said: `Approving item 1 deletes files that exist nowhere else. Repeat the branch name to confirm. tropero approve 1 ${branch}`,
@@ -159,7 +159,7 @@ describe("tropero's Paseo plugin, against a running tropero", () => {
 
       const asking = (await p.rpc<{ items: Array<{ key: string; act: { kind: string } | null }> }>("inbox.list")).items.find((item) => item.act?.kind === "answer");
       assert.ok(asking, "the Manager's question is in the list");
-      // Câu hỏi người đang đọc đã đóng ở nơi khác: lời này không rơi vào một câu hỏi họ chưa đọc.
+      // The question the person is reading was closed elsewhere: this answer does not land on a question they have not read.
       assert.deepEqual(await p.rpc("inbox.answer", { agent: "manager-1", answer: "Staging first.", item: "ask:0" }), {
         ok: false,
         said: 'The question of manager-1 that you were reading is closed, so your answer was not sent. manager-1 has another question open: read it in "tropero inbox" before you answer.',
@@ -168,7 +168,7 @@ describe("tropero's Paseo plugin, against a running tropero", () => {
       await until(async () => (await s.received("fake_1")).some((text) => text.includes("<user-answer>\nStaging first.\n</user-answer>")), "the answer reaches the Manager in the user's words");
       assert.deepEqual(await p.rpc("inbox.list"), { ok: true, items: [] });
 
-      // Người rời màn hình cây rồi quay lại: bức tranh được đọc lại từ tropero, không lấy bản cũ.
+      // The person leaves the tree screen and comes back: the picture is read again from tropero, not the old copy.
       first.stop();
       const second = p.watch<Trees>("tree.watch");
       await until(() => second.events.length > 0, "the tree screen gets a fresh picture");
@@ -204,23 +204,23 @@ describe("tropero's Paseo plugin, against a running tropero", () => {
       assert.ok(s.log.some((line) => line.startsWith("lead-1 is a session the user opened themself in ")), s.log.join("\n"));
       await client.close();
 
-      // Mở lại cùng phiên: cấu hình y hệt, nên Paseo không coi phiên là đã đổi.
+      // The same session opened again: the same configuration, so Paseo does not treat the session as changed.
       assert.deepEqual((await p.opening({ agentId: hand.id, provider: "fake", cwd: s.home, reason: "resume" }))?.mcpServers.tropero, server);
 
-      // Phiên tropero tự mở đã mang server tên `tropero`: hook không đụng tới nó.
+      // A session tropero opened itself already carries a server named `tropero`: the hook leaves it alone.
       await s.cli("lead", "--provider", "fake/model", "--cwd", path.dirname(s.home));
       const own = s.host.specOf(asHostSessionId("fake_2"));
       assert.ok(own?.mcpServers?.tropero, "tropero gave its own Lead its tools");
       assert.equal(await p.opening({ agentId: "fake_2", provider: "fake", cwd: own.cwd, labels: own.labels ?? {}, mcpServers: own.mcpServers as Opening["mcpServers"] }), undefined);
 
-      // Tropero dừng: mọi phiên mở như chưa có plugin, và màn hình nói vì sao nó trống.
+      // tropero stops: every session opens as without the plugin, and the screen says why it is empty.
       await daemon.close();
       const later = await s.host.createSession({ provider: "fake/model", cwd: s.home });
       assert.equal(await p.opening({ agentId: later.id, provider: "fake", cwd: s.home }), undefined);
       assert.deepEqual(await p.rpc("inbox.list"), { ok: false, why: notRunning(s.home) });
       assert.deepEqual(await p.rpc("inbox.answer", { agent: "lead-1", answer: "Yes.", item: "notice:1" }), { ok: false, said: notRunning(s.home) });
 
-      // Tropero chạy mà không bật việc gắn (mặc định của daemon trong kiểm thử): không phiên nào được gắn.
+      // tropero runs without attaching turned on (the daemon's default in tests): no session is attached.
       const off = await sandbox();
       try {
         await off.start();
@@ -238,7 +238,7 @@ describe("tropero's Paseo plugin, against a running tropero", () => {
   it("gives a session it attached the same token after a restart of tropero, from a key that only the user can read and that is not in the ledger", async () => {
     const s = await sandbox();
     try {
-      // Thư mục dữ liệu có sẵn, mở cho người khác đọc: tropero đóng nó lại.
+      // An existing data directory, open for others to read: tropero closes it.
       chmodSync(s.home, 0o755);
       const first = await s.start(0, { attach: ["fake"] });
       const p = await plugin(s);

@@ -1,10 +1,9 @@
 /**
- * Điều kiện hoàn thành của G11 trên Paseo thật, phần thư liên máy (D111–D113): hai tropero trên hai daemon Paseo, chỉ daemon thứ
- * nhất đã đăng ký daemon thứ hai. Hai Lead thật tự tìm nhau, hỏi và trả lời; rồi thư đi cả hai chiều đúng một lần, kể cả khi
- * daemon thứ hai bị dừng giữa chừng.
+ * On real Paseo, mail between machines (D111-D113): two troperos on two Paseo daemons, and only the first daemon has registered the second.
+ * Two real Leads find each other, ask and answer; then mail goes both ways exactly once, also when the second daemon is stopped midway.
  *
- * Cần thêm: `TROPERO_PASEO_PEER_URL` (daemon thứ hai, đã được daemon của `TROPERO_PASEO_URL` đăng ký bằng `paseo host add`) và
- * `TROPERO_PASEO_PEER_HOME` (thư mục nhà của nó, để dừng và bật lại).
+ * Also needs `TROPERO_PASEO_PEER_URL` (the second daemon, registered on the `TROPERO_PASEO_URL` daemon with `paseo host add`) and
+ * `TROPERO_PASEO_PEER_HOME` (its home directory, to stop and start it).
  */
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -20,16 +19,16 @@ const MINUTE = 60_000;
 
 type Harness = ReturnType<typeof createHarness>;
 const paseoDaemon = (command: "stop" | "start") => promisify(execFile)(paseoBin, ["daemon", command, "--home", peerHome as string], { timeout: 120_000 });
-/** Tên ghế ở máy kia như một ghế ở đây thấy nó, ví dụ `lead-1@beta`; chờ tới khi vòng quét của hai bên đã thấy nhau. */
+/** For example `lead-1@beta`; waits until both sides' sweeps have seen each other. */
 const farPeer = (h: Harness, seat: string, handle: string) =>
   until(async () => new RegExp(`\\b${handle}@[A-Za-z0-9._-]+`).exec((await h.call(seat, "list_peers")).text)?.[0], `${seat} to see ${handle} on the other machine`, 3 * MINUTE);
-/** Chờ một thư tới nơi rồi chờ thêm, để một lần giao thứ hai (nếu có) kịp lộ ra. */
+/** Then waits longer, so a second delivery (if any) has time to show. */
 async function arrivesOnce(h: Harness, seat: HostSessionId, from: string, code: string, timeoutMs = 3 * MINUTE): Promise<void> {
   await until(async () => (await h.mailFrom(seat, from)).some((body) => body.includes(code)), `${code} from ${from} to be read`, timeoutMs);
   await sleep(15_000);
   assert.equal((await h.mailFrom(seat, from)).filter((body) => body.includes(code)).length, 1, `${code} is read exactly once`);
 }
-/** Lead thật tự gọi `message_peer`: tool này không gọi thay được từ dòng lệnh, vì thư mang tên của ghế gửi. */
+/** The real Lead calls `message_peer` itself: it cannot be called for it from the command line, because mail carries the sending seat's name. */
 const write = (h: Harness, seat: HostSessionId, peer: string, message: string) => h.instruct(seat, `Call the message_peer tool once, with peer "${peer}" and message "${message}".`);
 
 describe(
@@ -77,7 +76,7 @@ describe(
         3 * MINUTE,
       );
       console.log(`[measure] far mail between real Leads: ${here.handle} sees ${peer}, ${there.handle} sees ${back}; question ${JSON.stringify(asked.slice(0, 120))}; answer ${JSON.stringify(answer.slice(0, 120))}; told the user ${JSON.stringify(said.slice(0, 80))}; ${Math.round((Date.now() - began) / 1000)} s`);
-      // Mỗi bên thấy bên kia dưới tên của máy đó, không dưới tên máy của hệ điều hành.
+      // Each side sees the other under that machine's name, not the operating system's host name.
       assert.match(back, /@alpha$/);
       const block = (await a.inbox(here.id)).map((entry) => entry.text).find((text) => text.includes(word)) ?? "";
       assert.match(block, new RegExp(`<seat-message from="${peer}" role="[^"]+" relation="a peer, on another machine" sent="[^"]+">`));
@@ -97,7 +96,7 @@ describe(
       await write(b, there.id, back, `The second parcel is ${second}.`);
       await arrivesOnce(a, here.id, peer, second);
 
-      // Daemon thứ hai dừng: thư nằm chờ ở máy gửi, người thấy nó trong `tropero status`, và không gì mất.
+      // The second daemon stops: mail waits on the sending machine, the person sees it in `tropero status`, and nothing is lost.
       await paseoDaemon("stop");
       await write(a, here.id, peer, `The third parcel is ${third}.`);
       await until(async () => /1 message waiting for it/.test((await a.cli("status")).out), "tropero status on the first machine to show the waiting message", 2 * MINUTE);

@@ -1,7 +1,6 @@
 /**
- * Điều kiện hoàn thành của G11 trên Paseo thật, phần trigger (D114, D115): một lần giao có chữ ký tới cửa HTTP của tropero mở
- * một Manager thật; Manager đó làm theo lời dặn thường trực của người, không theo lệnh nằm trong văn bản của sự kiện; sự kiện
- * kế tiếp tới chính Manager đó.
+ * On real Paseo, triggers (D114, D115): a signed delivery to tropero's HTTP door opens a real Manager; that Manager follows the person's
+ * standing instruction, not instructions inside the event's text; the next event reaches the same Manager.
  */
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";

@@ -1,7 +1,6 @@
 /**
- * Điều kiện hoàn thành của G3 trên daemon Paseo thật, với tropero chạy thành tiến trình riêng.
- * Dùng cùng biến môi trường với `packages/host-paseo/contract/paseo.contract.ts`.
- * Provider đầu tiên trong `TROPERO_PASEO_PROVIDERS` làm Lead; mỗi provider có một định nghĩa `worker-<tên>`.
+ * On a real Paseo daemon with tropero as its own process. Same environment variables as `packages/host-paseo/contract/paseo.contract.ts`.
+ * The first provider of `TROPERO_PASEO_PROVIDERS` is the Lead; each provider has a `worker-<name>` definition.
  */
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -30,7 +29,7 @@ describe("delegation on a real Paseo daemon", { skip, timeout: 900_000 }, () => 
     const extra = `EXTRA-${nonce()}`;
     const tasks = [
       ...providers.map((provider, i) => ({ agent: workerFor(provider), title: `Echo ${i + 1}`, task: echoTask(25, words[i] as string) })),
-      // Agent thứ ba kiểm luôn việc nó không có tool uỷ thác.
+      // The third agent also checks that it has no delegation tool.
       {
         agent: workerFor(providers[0] as string),
         title: "Echo extra",
@@ -44,7 +43,7 @@ describe("delegation on a real Paseo daemon", { skip, timeout: 900_000 }, () => 
     assert.equal(working.length, tasks.length, "every delegation created an agent");
     assert.deepEqual([...new Set(working.map((session) => family(session.provider)))].sort(), [...new Set(providers.map(family))].sort());
 
-    // Trò chuyện với Lead trong lúc các agent còn đang làm.
+    // Talk to the Lead while the agents still work.
     const chat = `STILL-HERE-${nonce()}`;
     await host.deliver(lead, { messageId: `chat-${chat}`, text: `Reply with exactly ${chat} and nothing else. Do not call any tool.`, behavior: "queue" });
     await until(async () => (await host.readTranscript(lead, { limit: 100 })).some((entry) => entry.role === "assistant" && entry.text.includes(chat)), "the lead answers a chat message", 90_000);
@@ -54,23 +53,23 @@ describe("delegation on a real Paseo daemon", { skip, timeout: 900_000 }, () => 
     await until(async () => (await status()).sessions.every((session) => session.role !== "agent"), "the agents are cleaned up", 120_000);
     await sleep(20_000);
     for (const word of [...words, extra]) assert.equal(await delivered(lead, word), 1, `${word} is delivered exactly once`);
-    // Agent hay giải thích vì sao nó không báo HAS-DELEGATE, nên chỉ xét từ đứng đầu báo cáo.
+    // Agents tend to explain why they do not report HAS-DELEGATE, so only the start of the report is checked.
     assert.ok(!(await inbox(lead)).some((entry) => /<agent-result [^>]*>\n\W*HAS-DELEGATE/.test(entry.text)), "an agent has no delegation tool");
     const final = await status();
     assert.equal(final.unconfirmedMessages, 0);
-    // Mọi agent ở đây có tool của tropero: kết quả chỉ có thể tới qua `report_result`.
+    // Every agent here has tropero's tools: a result can only arrive through `report_result`.
     for (const block of (await inbox(lead)).flatMap((entry) => entry.text.match(/<agent-result [^>]*>/g) ?? [])) assert.match(block, /status="completed" ref="result:[\w-]+#\d+">/);
     console.log(`[measure] report reminders needed for ${tasks.length} tasks: ${final.counters.nudges}`);
   });
 
   const piProvider = providers.find((provider) => family(provider) === "pi");
 
-  // D109: Pi mặc định không khai tool MCP cho model; room của Pi khai server của tropero với `exposure: "direct"`.
+  // D109: Pi does not declare MCP tools to the model by default; Pi's room declares tropero's server with `exposure: "direct"`.
   it("a Pi agent has tropero's tools declared to it: it reports its result by calling the tool itself, not through a code-mode script", { skip: piProvider ? false : "needs a Pi provider" }, async () => {
     const word = `DIRECT-${nonce()}`;
     const lead = await openLead(delegateInstruction([{ agent: workerFor(piProvider as string), title: "Report directly", task: echoTask(8, word) }]));
     const agent = await until(async () => (await status()).sessions.find((session) => session.role === "agent" && family(session.provider) === "pi"), "the Pi agent exists", 180_000);
-    // Phiên bị dọn sau khi kết quả tới: giữ lần đọc transcript cuối cùng còn đọc được.
+    // The session is cleaned up after the result arrives: keep the last transcript that could still be read.
     let tools: string[] = [];
     const read = async () => {
       const entries = await host.readTranscript(asHostSessionId(agent.hostSessionId), { limit: 200 }).catch(() => null);

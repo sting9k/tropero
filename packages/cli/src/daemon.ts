@@ -20,44 +20,35 @@ import { VERSION } from "./version.ts";
 
 const LEASE_KEY = "daemon";
 const LEASE_TTL_MS = 30_000;
-/** Thân của một lời gọi điều khiển không bao giờ cần lớn hơn chừng này. */
 const CONTROL_BODY_MAX = 1024 * 1024;
 const WATCHDOG_MS = 60_000;
 
 export interface DaemonOptions {
-  /** Thư mục dữ liệu: sổ cái `ledger.db` và `daemon.json`. */
   home: string;
   host: HostAdapter;
-  /** Cổng của MCP và API điều khiển. `0`: để hệ điều hành chọn (chỉ dùng cho kiểm thử). */
   port?: number;
   log?: (line: string) => void;
   orchestrator?: Pick<OrchestratorOptions, "onUnsupported" | "limits" | "coalesceMs" | "sweepMs" | "debounceMs" | "retentionMs" | "expireAfterMs" | "healthEveryMs" | "modelChoices" | "candidates" | "peers" | "remote">;
   outbox?: { deliverTimeoutMs?: number; resendGraceMs?: number; confirmGraceMs?: number };
-  /** Provider và chế độ của Lead mà tropero mở thay một Manager (G9) hay một Chief (G10). */
   lead?: OrchestratorOptions["lead"];
-  /** Provider mà phiên người tự mở trong app của host được gắn tool (D121), ví dụ `["claude"]`. Bỏ trống: không phiên nào. */
   attach?: readonly string[];
-  /** `false`: agent chạy với cấu hình của máy thay vì trong room. Mặc định: room ở `<home>/rooms`. */
   rooms?: Rooms | false;
   /**
-   * Lệnh shell chạy mỗi khi một mục vào hàng chờ của người (hoặc vẫn nằm đó sau một quãng nữa), ví dụ để bắn thông báo ra màn hình.
-   * Chi tiết nằm trong biến môi trường: `TROPERO_EVENT` (`question`, `alert`, `budget`, `renew`, `approval`, `ask`, `trigger`), `TROPERO_SUBJECT`, `TROPERO_SESSION`, `TROPERO_TREE`,
+   * Shell command run when an item enters the person's queue (or is still there after a while). Details are in environment variables:
+   * `TROPERO_EVENT` (`question`, `alert`, `budget`, `renew`, `approval`, `ask`, `trigger`), `TROPERO_SUBJECT`, `TROPERO_SESSION`, `TROPERO_TREE`,
    * `TROPERO_OWNER`, `TROPERO_TITLE`, `TROPERO_WHAT`, `TROPERO_TEXT`, `TROPERO_NEXT`, `TROPERO_WAITING_SECONDS`.
    */
   notifyCommand?: string | null;
-  /** Bộ nhớ thường trú vượt mức này thì tiến trình tự dừng có trật tự, để bộ giám sát khởi động lại thay vì bị hệ điều hành giết. */
+  /** Above this resident memory the process stops in order, so the supervisor restarts it before the operating system kills it. */
   maxRssMb?: number;
-  /** Tiến trình không nên chạy tiếp (mất lease, quá bộ nhớ). Người gọi đóng daemon và thoát với mã lỗi. */
   onFatal?: (reason: string) => void;
 }
 
-/** Nội dung `<home>/daemon.json`: cách CLI tìm và xác thực với daemon đang chạy. */
 export interface DaemonInfo {
   pid: number;
   port: number;
   adminToken: string;
   startedAt: number;
-  /** Bản tropero của daemon: một lệnh của bản khác không nói chuyện với nó (D125). */
   version: string;
 }
 
@@ -71,25 +62,17 @@ export interface Daemon {
 export interface StatusReport {
   pid: number;
   host: { name: string; version: string | null; connected: boolean };
-  /** Mỗi cây một mục: phiên gốc và các agent còn mở của nó, cha trước con. */
   trees: TreeView[];
-  /** Các phiên còn mở, dạng phẳng: cùng dữ liệu với `trees`, tiện cho script. */
   sessions: Array<{ handle: string; role: string; definition: string | null; provider: string; owner: string | null; state: string; hostSessionId: string }>;
   openRequests: number;
   unconfirmedMessages: number;
   uptimeMs: number;
   memory: { rssMb: number; heapUsedMb: number };
-  /** Mọi câu hỏi và cảnh báo đang mở, cùng các cây gần chạm hoặc đã chạm trần token; mục cần người đứng trước. */
   inbox: InboxItem[];
-  /** Số đo nội bộ: kích thước các bảng trong bộ nhớ, số dòng sổ cái, thời gian một vòng xử lý. */
   counters: Record<string, number>;
-  /** Vì sao Manager trên máy này không giao được việc cho Lead; `null`: giao được. */
   workOff: string | null;
-  /** Việc các Manager đã giao và chưa kết thúc, theo dự án. */
   work: ProjectWorkView[];
-  /** Mức dùng hôm nay của cả môi trường so với trần ngày (D107). */
   day: DayBudgetView;
-  /** Đường sang tropero ở các máy khác (D111). */
   remote: RemoteLinks;
 }
 
@@ -104,7 +87,7 @@ function pidAlive(pid: number): boolean {
   }
 }
 
-/** Mỗi sổ cái chỉ có một daemon. Lease của tiến trình đã chết thì được lấy lại ngay. */
+/** One daemon per ledger. The lease of a dead process is taken back at once. */
 function acquireDaemonLease(ledger: Ledger, holder: string): void {
   if (ledger.acquireLease(LEASE_KEY, holder, LEASE_TTL_MS)) return;
   const current = ledger.leaseHolder(LEASE_KEY);
@@ -136,18 +119,18 @@ async function readBody(req: http.IncomingMessage): Promise<unknown> {
 
 const megabytes = (bytes: number) => Math.round(bytes / 1024 / 1024);
 
-/** Văn bản của agent đặt vào biến môi trường: bỏ NUL (làm `spawn` ném lỗi) và cắt ngắn, vì môi trường có trần kích thước. */
+/** Agent text put into an environment variable: NUL makes `spawn` throw, and the environment has a size limit. */
 const envText = (text: string) => text.replaceAll("\0", "").slice(0, 4_000);
 
 const describeWait = (ms: number) => (ms < 90_000 ? `${Math.round(ms / 1000)}s` : ms < 90 * 60_000 ? `${Math.round(ms / 60_000)}m` : `${Math.round(ms / 3_600_000)}h`);
 
 /**
- * Tiến trình tropero: nối sổ cái với host, chạy bộ điều phối, và mở một cổng HTTP cục bộ cho
- * `/mcp` (agent gọi tool), `/control/*` (CLI điều khiển) và `/hooks/<tên nguồn>` (trigger từ ngoài, D114).
+ * The tropero process: ties the ledger to the host, runs the orchestrator, and opens a local HTTP port for `/mcp` (agents' tools),
+ * `/control/*` (the command line) and `/hooks/<source name>` (triggers, D114).
  */
 /**
- * Khoá suy ra token của phiên mở tay (D121): một file chỉ người chủ đọc được, sinh ở lần chạy đầu. Nó không nằm trong sổ cái,
- * nên một bản chép của sổ cái không cho ai một token nào (D126).
+ * The key that derives hand-opened sessions' tokens (D121): a file only the owner can read, created on first run. It is not in the ledger,
+ * so a copy of the ledger gives nobody a token (D126).
  */
 function attachSecret(home: string): string {
   const file = path.join(home, "attach-secret");
@@ -155,7 +138,6 @@ function attachSecret(home: string): string {
     const kept = readFileSync(file, "utf8").trim();
     if (kept !== "") return kept;
   } catch {
-    // Chưa có file: lần chạy đầu.
   }
   const secret = randomBytes(32).toString("base64url");
   writeFileSync(file, `${secret}\n`, { mode: 0o600 });
@@ -164,12 +146,12 @@ function attachSecret(home: string): string {
 
 export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const log = options.log ?? (() => {});
-  // Thư mục dữ liệu giữ lời của người, kết quả của agent và các khoá: chỉ người chủ vào được (D126).
+  // The data directory holds the person's words, agents' results and keys: only its owner may enter it (D126).
   mkdirSync(options.home, { recursive: true, mode: 0o700 });
   try {
     chmodSync(options.home, 0o700);
   } catch (error) {
-    // Thư mục của người khác (ví dụ `TROPERO_HOME=/tmp`): không chạy ở nơi không khoá được.
+    // Someone else's directory (for example `TROPERO_HOME=/tmp`): do not run where it cannot be locked.
     throw new TroperoError({
       category: "invalid_request",
       operation: "daemon.start",
@@ -215,7 +197,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }),
     );
     const port = (server.address() as AddressInfo).port;
-    // URL của MCP nằm trong cấu hình của mọi phiên đã tạo: đổi cổng thì phiên cũ mất tool.
+    // The MCP URL is in the configuration of every session already created: a new port would cut them off from their tools.
     const previousPort = ledger.getConfig("daemon.port");
     if (previousPort && previousPort !== String(port)) {
       log(`warning: the port changed from ${previousPort} to ${port}; sessions created earlier can no longer reach their tools`);
@@ -226,13 +208,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const rooms = options.rooms === false ? null : (options.rooms ?? new Rooms({ home: options.home, mcp: { name: MCP_SERVER_NAME, url: mcpUrl } }));
     if (!rooms) log("rooms are off: agents run with this machine's own agent configuration");
     for (const room of (await rooms?.all()) ?? []) {
-      // Playbook (D37) là skill của tropero trong room: ghi lại ở mỗi lần khởi động, để bản đi kèm mã luôn là bản agent nạp.
+      // Playbooks (D37) are tropero's skills in the room: written at every start, so the version shipped with the code is the one agents load.
       const playbooks = installPlaybooks(path.join(room.dir, "skills"), { modelOverrides: (options.orchestrator?.modelChoices ?? []).length > 0 });
       log(`room ${room.provider}: ${room.dir} (login: ${room.login}; playbooks: ${playbooks.join(", ")})`);
       if (room.login === "missing") for (const note of room.notes) log(`warning: ${note}`);
     }
 
-    // Giao việc cho Lead cần `git merge-tree --write-tree` (D81): Git cũ hơn thì cả tầng đó tắt, thay vì hỏng giữa một lần tích hợp.
+    // Giving Leads work needs `git merge-tree --write-tree` (D81): with an older Git that tier is off rather than failing mid-integration.
     const found = await gitVersion();
     const workOff = found?.supported ? null : `Git ${MIN_GIT.join(".")} or newer is needed, and this machine has ${found ? found.raw : "no git that runs"}`;
     if (workOff !== null) log(`warning: Managers cannot give work to Leads: ${workOff}`);
@@ -258,7 +240,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       triggers: {
         sources: () => {
           const sources = triggerFiles.sources();
-          // File khai báo hỏng thì không nguồn nào chạy: nói một lần cho mỗi lần hỏng.
+          // A broken declaration file means no source runs: say so once per breakage.
           if (triggerFiles.problem !== triggerProblem && (triggerProblem = triggerFiles.problem) !== null) log(`warning: ${triggerProblem}`);
           return sources;
         },
@@ -274,12 +256,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       ...options.orchestrator,
     });
 
-    /** Một mục không còn cấp nào bên dưới xử lý được: ghi ra log và chạy lệnh thông báo của người dùng, nếu có. */
     const needsHuman = (item: InboxItem): void => {
-      // Mục về một sự kiện từ ngoài mang chữ của sự kiện đó: log chỉ ghi nó là gì, người đọc phần còn lại trong `tropero inbox`.
+      // An item about an outside event carries that event's text: the log says only what it is; the person reads the rest in `tropero inbox`.
       const outside = item.kind === "trigger" || (item.kind === "approval" && item.subject === "trigger");
       const text = outside ? '"tropero inbox" shows it' : item.text.replaceAll(/\s+/g, " ").slice(0, 200);
-      // Mục của cả cây vừa xảy ra: không có quãng chờ nào đáng nêu.
+      // An item about a whole tree just happened: no wait worth naming.
       const waited = item.kind === "question" || item.kind === "alert" ? `, for ${describeWait(item.waitingMs)}` : "";
       log(`needs you: ${item.what}${waited}: ${text} (next: ${item.next[0] ?? "tropero inbox"})`);
       if (!options.notifyCommand) return;
@@ -336,15 +317,15 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       };
     };
     /**
-     * Cửa nhận trigger (D114). Không cần token: thứ xác thực một lần giao là chữ ký trên thân của nó. Thân được đọc thô, vì chữ ký
-     * tính trên đúng các byte đã gửi; quá trần thì phần còn lại bị bỏ mà không giữ trong bộ nhớ.
+     * The trigger door (D114). No token: a delivery is authenticated by the signature on its body. The body is read raw, because the signature
+     * covers exactly the bytes sent; past the cap the rest is dropped without being kept in memory.
      */
     const hook = async (req: http.IncomingMessage, res: http.ServerResponse, name: string): Promise<void> => {
       if (req.method !== "POST") return void res.writeHead(405, { allow: "POST" }).end();
       const header = (key: string) => (typeof req.headers[key] === "string" ? (req.headers[key] as string) : undefined);
       const chunks: Buffer[] = [];
       let size = 0;
-      // Tên lạ hoặc không có chữ ký: câu trả lời đã rõ, nên thân không được gom vào bộ nhớ.
+      // Unknown name or no signature: the answer is already known, so the body is not collected in memory.
       const heard = orchestrator.hasTrigger(name) && header("x-hub-signature-256") !== undefined;
       try {
         for await (const chunk of req) {
@@ -353,7 +334,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           else chunks.length = 0;
         }
       } catch {
-        // Bên gửi bỏ dở: không có gì để trả lời, và không phải lỗi của tiến trình này.
+        // The sender gave up: nothing to answer, and not this process's fault.
         return void res.destroy();
       }
       const reply = orchestrator.receiveTrigger({
@@ -363,7 +344,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         signature: header("x-hub-signature-256"),
         body: size > TRIGGER_BODY_MAX ? null : Buffer.concat(chunks),
       });
-      // Lần giao bị từ chối hay bị bỏ qua chỉ để lại một bộ đếm; thứ đã vào sổ cái thì có một dòng log, không kèm chữ nào của thân.
+      // A refused or ignored delivery leaves only a counter; one taken into the ledger gets a log line with none of the body's text.
       if (reply.result === "taken" || reply.result === "waiting" || reply.result === "held") {
         log(`trigger ${name}: ${reply.result}${reply.reason ? ` (${reply.reason})` : ""}`);
       }
@@ -427,7 +408,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             role: body.role as SeatRole,
             provider: body.provider,
             cwd: body.cwd,
-            // Giá trị lạ do `openSeat` từ chối.
+            // `openSeat` refuses an unknown value.
             ...(body.mode !== undefined ? { mode: body.mode as LeadMode } : {}),
             ...(typeof body.prompt === "string" && body.prompt !== "" ? { prompt: body.prompt } : {}),
             ...(typeof body.title === "string" && body.title !== "" ? { title: body.title } : {}),
@@ -514,7 +495,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
     };
     server.on("request", (req, res) => {
-      // Đường dẫn do bên gọi đặt: một URL hỏng (ví dụ `//`) không được làm chết tiến trình.
+      // The caller chose the path: a malformed URL (for example `//`) must not kill the process.
       let url: URL;
       try {
         url = new URL(req.url ?? "/", "http://localhost");
@@ -540,7 +521,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       options.onFatal?.(reason);
     };
     const renew = setInterval(() => {
-      // Mất lease nghĩa là một daemon khác đang ghi cùng sổ cái: chạy tiếp sẽ giao tin trùng.
+      // A lost lease means another daemon writes the same ledger: going on would deliver messages twice.
       try {
         if (!ledger.acquireLease(LEASE_KEY, holder, LEASE_TTL_MS)) giveUp("lost the daemon lease to another process");
       } catch (error) {
@@ -560,7 +541,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
 
     await runtime.start();
     orchestrator.start();
-    // Model người cho phép chọn mà host không chạy được: nói ngay, thay vì để Lead vấp phải giữa việc.
+    // A model the person allowed that the host cannot run: say so now, rather than let a Lead trip on it mid-work.
     for (const { model, reason } of await orchestrator.unusableModelChoices()) log(`warning: model ${model} in delegate.models cannot be used: ${reason}`);
     closers.push(() => {
       orchestrator.stop();
@@ -568,7 +549,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     });
 
     const info: DaemonInfo = { pid: process.pid, port, adminToken, startedAt: Date.now(), version: VERSION };
-    // Ghi qua file tạm: lệnh và plugin đọc file này bất cứ lúc nào, và không bao giờ thấy một nửa.
+    // Written through a temporary file: commands and the plugin read it at any time and must never see half of it.
     writeFileSync(`${infoFile(options.home)}.tmp`, `${JSON.stringify(info, null, 2)}\n`, { mode: 0o600 });
     renameSync(`${infoFile(options.home)}.tmp`, infoFile(options.home));
     closers.push(() => rmSync(infoFile(options.home), { force: true }));
@@ -581,12 +562,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   }
 }
 
-/** Daemon không chạy. Một lệnh làm được việc của nó mà không cần daemon thì nhận ra đúng lỗi này bằng `isNotRunning`. */
+/** A command that can do its work without the daemon recognises exactly this error with `isNotRunning`. */
 const NOT_RUNNING = "The tropero daemon is not running.";
 const notRunning = () => new TroperoError({ category: "host_unavailable", operation: "daemon.connect", message: NOT_RUNNING, nextAction: 'Start it with "tropero serve".' });
 export const isNotRunning = (error: unknown): boolean => isTroperoError(error) && error.message === NOT_RUNNING;
 
-/** Đọc `daemon.json` và kiểm tra tiến trình còn sống. */
 export function readDaemonInfo(home: string): DaemonInfo {
   let info: DaemonInfo;
   try {
@@ -595,7 +575,7 @@ export function readDaemonInfo(home: string): DaemonInfo {
     info = { pid: 0, port: 0, adminToken: "", startedAt: 0, version: VERSION };
   }
   if (!info.pid || !pidAlive(info.pid)) throw notRunning();
-  // Sau một lần nâng cấp, daemon cũ còn chạy: nó có thể lặng lẽ bỏ qua điều một lệnh mới gửi. Không nói chuyện nửa chừng.
+  // After an upgrade the old daemon may still run and silently ignore what a new command sends. No half-understood conversation.
   if (info.version !== VERSION) {
     throw new TroperoError({
       category: "host_unavailable",
@@ -607,7 +587,6 @@ export function readDaemonInfo(home: string): DaemonInfo {
   return info;
 }
 
-/** Gọi API điều khiển của daemon đang chạy. */
 export async function controlRequest<T>(home: string, method: "GET" | "POST", route: string, body?: unknown): Promise<T> {
   const info = readDaemonInfo(home);
   const response = await fetch(`http://127.0.0.1:${info.port}/control/${route}`, {
@@ -615,7 +594,7 @@ export async function controlRequest<T>(home: string, method: "GET" | "POST", ro
     headers: { authorization: `Bearer ${info.adminToken}`, "content-type": "application/json" },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   }).catch(() => {
-    // File của một daemon đã chết còn nằm lại, và số tiến trình của nó nay thuộc về một tiến trình khác: cổng không ai nghe.
+    // A dead daemon's file is still there, and its pid now belongs to another process: nobody listens on the port.
     throw notRunning();
   });
   const payload = (await response.json()) as { error?: { message?: string; category?: string; nextAction?: string | null } };

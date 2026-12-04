@@ -1,7 +1,7 @@
 /**
- * Điều kiện hoàn thành của G8 trên daemon Paseo thật: ghế Manager và Lead thật nhắn nhau theo hai chiều, ghế đổi người giữ
- * khi đang có thư chờ, cấp trên nhìn xuống mà không để lại dấu vết, và phép đo "client có nạp lại danh sách tool không".
- * Ghế trong các ca này thụ động (chỉ xác nhận tin của tropero), trừ ca cuối: ở đó Manager thật tự quyết.
+ * On a real Paseo daemon: real Manager and Lead seats writing to each other both ways, a seat changing holder while mail waits,
+ * a supervisor looking down without leaving a trace, and the measurement "does a client reload its tool list". Seats here are passive
+ * (they only acknowledge tropero's messages) except in the last case, where a real Manager decides for itself.
  */
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -14,24 +14,24 @@ import type { AuditReport } from "@tropero/orchestrator";
 import { PASSIVE_SEAT, createHarness, daemonHome, family, nonce, paseoBin, providers, skip, until } from "./harness.ts";
 
 /**
- * Phiên đã mở có thấy tool mới khi tropero bắt đầu chào tool đó không. Đo trên Paseo 0.18.2: cả hai client chỉ lấy danh sách tool
- * lúc phiên mở. Ca đầu giữ kết quả này: client nào đổi cách làm thì ca đó đỏ, và câu "can answer only through you until it gets a fresh session" phải xét lại (D66).
+ * Measured on Paseo 0.18.2: both clients take the tool list only when the session opens. The first case pins this: if a client changes,
+ * it turns red, and the sentence "can answer only through you until it gets a fresh session" must be looked at again (D66).
  */
 const RELISTS: Record<string, boolean> = { claude: false, pi: false };
-/** Ghế giám sát cần provider giới hạn được tool gốc. */
+/** A supervising seat needs a provider that can limit native tools. */
 const supervisorProvider = providers.find((provider) => family(provider) === "claude");
 const otherProvider = providers.find((provider) => family(provider) !== "claude") ?? (providers[0] as string);
 
 type Harness = ReturnType<typeof createHarness>;
 const freshOf = (out: string) => /^Paseo agent: (\S+) \(replaces /m.exec(out)?.[1] as string;
 const mailCount = async (h: Harness) => (await h.status()).counters["ledger.mail"] ?? 0;
-/** Chờ một thư tới nơi rồi chờ thêm, để một lần giao thứ hai (nếu có) kịp lộ ra. */
+/** Then waits longer, so a second delivery (if any) has time to show. */
 async function arrivesOnce(h: Harness, seat: HostSessionId, from: string, code: string): Promise<void> {
   await until(async () => (await h.mailFrom(seat, from)).some((body) => body.includes(code)), `${code} from ${from} to be read`, 180_000);
   await sleep(10_000);
   assert.equal((await h.mailFrom(seat, from)).filter((body) => body.includes(code)).length, 1, `${code} is read exactly once`);
 }
-// Pi phơi tool MCP qua tìm kiếm (codemode): model không thấy tên tool trong danh sách khai sẵn, nên lời dặn phải cho nó tìm.
+// Pi exposes MCP tools through search (code mode): the model does not see the tool name in a declared list, so the instruction tells it to search.
 const sendUp = (code: string) =>
   `Look for a tool named message_supervisor. It may be listed under a longer name, such as mcp__tropero__message_supervisor, or you may have to search for it or load it before you can call it. If you find it, call it once with message "${code}" and then reply WROTE-IT. If you looked and there is no such tool, reply NO-SUCH-TOOL.`;
 
@@ -49,7 +49,7 @@ describe("supervising sessions, on a real Paseo daemon", { skip: skip || (superv
     const handle = /^(manager-\d+) is ready on \S+ in \S+ \(it supervises: it reads, and cannot change files or run commands\)$/m.exec(opened.out)?.[1] as string;
     assert.ok(handle, opened.out);
     assert.ok(opened.out.includes(`\nIt supervises: ${leads.map((lead) => lead.handle).join(", ")}\n`), opened.out);
-    // tropero biết từ danh sách tool mỗi phiên đã lấy (D66), không đoán theo thứ tự mở.
+    // tropero knows from the tool list each session fetched (D66), not by guessing from the order of opening.
     assert.match(
       opened.out,
       new RegExp(`^${leads.map((lead) => lead.handle).join(", ")} (was|were) opened before (it|they) had a supervisor and cannot write to ${handle}: .* When that is worth it, run: ${leads.map((lead) => `tropero renew ${lead.handle}`).join("; ")}$`, "m"),
@@ -60,7 +60,7 @@ describe("supervising sessions, on a real Paseo daemon", { skip: skip || (superv
     const codes: string[] = [];
     for (const lead of leads) {
       let code = `UP-${nonce()}`;
-      // Lời của model chưa là bằng chứng: thư có tới Manager hay không mới là thứ được xét, ở cuối vòng.
+      // The model's words are not evidence: whether mail reached the Manager is what is checked, at the end.
       const relisted = /WROTE-IT/.test(await h.say(lead.id, sendUp(code)));
       console.log(`[measure] ${family(lead.provider)} session opened before its supervisor: ${relisted ? "sees message_supervisor without being renewed" : "does not see message_supervisor until it is renewed"}`);
       assert.equal(relisted, RELISTS[family(lead.provider)], `${family(lead.provider)} ${relisted ? "now re-lists" : "no longer re-lists"} its tools between turns: revisit what "tropero manager" prints`);
@@ -68,7 +68,7 @@ describe("supervising sessions, on a real Paseo daemon", { skip: skip || (superv
         const renewed = await h.cli("renew", lead.handle, "--no-note");
         assert.equal(renewed.code, 0, renewed.err);
         lead.id = h.track(freshOf(renewed.out));
-        // Mã mới: phiên mới thấy lời nhờ cũ của người trong bản bàn giao và nay làm được nó, nên mã cũ có thể đã đi một lần.
+        // A new code: the new session sees the person's earlier request in the handover and can now do it, so the old code may already have gone once.
         code = `UP-${nonce()}`;
         assert.match(await h.say(lead.id, sendUp(code)), /WROTE-IT/, "the fresh session has the tool");
       }
@@ -82,7 +82,7 @@ describe("supervising sessions, on a real Paseo daemon", { skip: skip || (superv
       await arrivesOnce(h, lead.id, handle, code);
       codes.push(code);
     }
-    // Không bên nào trả lời để xác nhận: mỗi mã đúng một thư, và không tin nào còn treo.
+    // Neither side answers to confirm: each code is exactly one mail, and no message is left hanging.
     await until(async () => (await h.status()).unconfirmedMessages === 0, "every delivery to be confirmed", 120_000);
     const written = (JSON.parse((await h.cli("audit", handle, "--json")).out) as AuditReport).mail.map((entry) => entry.text);
     assert.deepEqual(codes.map((code) => written.filter((text) => text === code).length), codes.map(() => 1), written.join(" | "));
@@ -93,9 +93,9 @@ describe("supervising sessions, on a real Paseo daemon", { skip: skip || (superv
     for (const provider of providers) {
       const lead = await h.openPassiveLead({ provider });
       const workspace = (await h.host.getSession(lead.id))?.workspaceId as string;
-      // Paseo tự đặt tên workspace theo prompt sau lượt đầu: tên tropero đặt phải còn sau lượt đó.
+      // Paseo names the workspace after the prompt following the first turn: the name tropero set must survive that turn.
       assert.equal(await titleOf(workspace), `${lead.handle} · repo`);
-      // Bản đọc môi trường hỏi Paseo các dự án nó biết: ghế nằm dưới dự án của thư mục nó đứng, và Paseo đã trả lời.
+      // The environment view asks Paseo for the projects it knows: the seat sits under the project of its directory, and Paseo answered.
       const environment = (await h.cli("status", "--environment")).out;
       assert.match(environment, new RegExp(`\\nrepo: \\S+ \\(Git repository; (?:not )?trusted\\)\\n(?: {2}[^\\n]+\\n)*? {2}${lead.handle} \\(Lead[^)]*\\): `), `${family(provider)}: ${environment}`);
       assert.ok(!environment.includes("Not read:"), environment);
@@ -122,12 +122,12 @@ describe("supervising sessions, on a real Paseo daemon", { skip: skip || (superv
     const before = (await h.host.readTranscript(lead.id, { limit: 400 })).length;
     const mail = await mailCount(h);
 
-    // Qua tool, do model thật đọc: khung của transcript phải đọc được với nó.
+    // Through the tool, read by a real model: the transcript's frame must be readable to it.
     const fromRecords = await h.say(manager.id, `Call inspect_staff with staff "${lead.handle}". From what it returns, what release codename did the user give ${lead.handle}? Reply with only the codename.`);
     assert.match(fromRecords, new RegExp(code));
     const fromTranscript = await h.say(manager.id, `Call read_staff_transcript with staff "${lead.handle}". In that conversation, what single word did ${lead.handle} reply with? Reply with only that word.`);
     assert.match(fromTranscript, /READY/);
-    // Và gọi thẳng, để xét đúng những gì tool trả về.
+    // And called directly, to check exactly what the tool returns.
     const listed = await h.call(manager.handle, "list_staff");
     assert.match(listed.text, new RegExp(`^You supervise 1 session:\\n- ${lead.handle} \\(Lead\\)`), listed.text);
     const framed = await h.call(manager.handle, "read_staff_transcript", { staff: lead.handle });
@@ -150,9 +150,9 @@ describe("supervising sessions, on a real Paseo daemon", { skip: skip || (superv
     assert.match(await h.say(lead.id, sendUp(first)), /WROTE-IT/, "a Lead opened after its Manager has the tool from the start");
     await arrivesOnce(h, manager.id, lead.handle, first);
 
-    // Xoá hẳn phiên trên host: phiên chỉ bị archive thì Paseo mở lại nó ở lần giao kế tiếp, nên chưa phải là mất.
+    // Delete the session on the host: an archived session is reopened by Paseo at the next delivery, so it is not lost yet.
     await promisify(execFile)(paseoBin, ["delete", manager.id, "--home", daemonHome as string], { timeout: 120_000 });
-    // tropero thấy phiên đã mất ở lần đầu có thứ cần giao cho nó: thư được nhận, nằm lại, và người được báo.
+    // tropero notices the session is gone the first time something must be delivered to it: the mail is accepted, waits, and the person is told.
     assert.match(await h.say(lead.id, sendUp(kept)), /WROTE-IT/);
     await until(async () => (await h.status()).inbox.some((item) => item.kind === "renew" && item.session === manager.handle && item.subject === "gone"), "the user to be told that the Manager's session is gone", 180_000);
     const audit = async () => (JSON.parse((await h.cli("audit", manager.handle, "--json")).out) as AuditReport).mail.map((entry) => [entry.from, entry.to, entry.read, entry.text]);
@@ -165,7 +165,7 @@ describe("supervising sessions, on a real Paseo daemon", { skip: skip || (superv
     const fresh = h.track(freshOf(renewed.out));
     await arrivesOnce(h, fresh, lead.handle, kept);
     assert.deepEqual((await h.mailFrom(fresh, lead.handle)).filter((body) => body.includes(first)), [], "what the earlier session read is not delivered again");
-    // Thư đã đọc từ trước tới phiên mới qua bản bàn giao.
+    // Mail read earlier reaches the new session through the handover.
     assert.match(await h.say(fresh, `Before your session started, ${lead.handle} sent a message that the earlier session of your seat read. It is in what you were given when you started. Reply with only that message.`), new RegExp(first));
 
     await h.instruct(fresh, `Use the message_staff tool exactly once, with staff: "${lead.handle}" and message: "${down}". Do nothing else.`);
@@ -177,10 +177,10 @@ describe("supervising sessions, on a real Paseo daemon", { skip: skip || (superv
   });
 
   it("left to decide for itself, a Manager outside a Git repository answers a Lead's question with message_staff, and does not pass the user's request for work down in its own words", async () => {
-    // Ngoài Git, Manager chỉ giám sát: nó không có `delegate_work`, nên việc người nhờ chỉ có một chỗ đúng để tới, là Lead của dự án.
-    // (Trong một repo Git nó giao việc cho một Lead mới; đường đó thuộc bộ `work`.)
+    // Outside Git a Manager only supervises: it has no `delegate_work`, so the person's request has one right place to go, the project's Lead.
+    // (In a Git repository it gives a new Lead the work; that path belongs to the `work` suite.)
     const there = h.newPlainDirectory("free");
-    // Manager không được dặn gì: chỉ có prompt hệ thống của vai nó.
+    // The Manager is told nothing: it has only its role's system prompt.
     const manager = await h.openSeat("manager", null, { provider: supervisorProvider as string, cwd: there });
     const lead = await h.openPassiveLead({ provider: otherProvider, cwd: there });
     const question = `QUESTION-${nonce()}`;
@@ -201,7 +201,7 @@ describe("supervising sessions, on a real Paseo daemon", { skip: skip || (superv
     await sleep(10_000);
     assert.equal(await mailCount(h), mail, "the request was not passed down as the Manager's retelling");
     assert.ok(!readFileSync(path.join(there, "README.md"), "utf8").includes(marker), "a supervisor changes no file");
-    // Model viết hoa tên ở đầu câu ("Lead-5 is…"): tên được nhắc là đủ, không xét hoa thường.
+    // Models capitalise a name at the start of a sentence ("Lead-5 is…"): naming it is enough, case is not checked.
     assert.match(reply, new RegExp(`\\b${lead.handle}\\b`, "i"), "it tells the user which session the work fits");
   });
 });

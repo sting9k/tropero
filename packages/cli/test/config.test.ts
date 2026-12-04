@@ -17,7 +17,7 @@ const sourceOf = (config: ReturnType<typeof loadConfig>, key: string) => config.
 
 describe("settings", () => {
   it("with no file and no environment, gives the orchestrator exactly its built-in limits", (t) => {
-    // Mọi trần phải có một khoá, và đơn vị của file (giây) phải đổi về đúng mili giây.
+    // Every limit must have a key, and the file's unit (seconds) must become exactly milliseconds.
     assert.deepEqual(loadConfig(home(t), {}).limits(), DEFAULT_LIMITS);
   });
 
@@ -64,9 +64,9 @@ describe("settings", () => {
     assert.throws(() => loadConfig(home(t, { lead: { mode: "solo" } }), {}), /Setting "lead\.mode" in .*config\.json must be one of flexible, orchestrate; got "solo"/);
     assert.throws(() => loadConfig(home(t, { port: 0 }), {}), /Setting "port" .* must be from 1 to 65535; got 0/);
     assert.throws(() => loadConfig(home(t, { delegate: { models: ["opus"] } }), {}), /Setting "delegate\.models" .* must be a list of provider\/model names, such as claude\/claude-opus-5-5 and pi\/zai\/glm-5\.3-flash \(separated by commas on the command line, an array in config\.json\); got \["opus"\]/);
-    // Dán nguyên mảng JSON vào dòng lệnh: tên model không được mang theo ngoặc và dấu nháy.
+    // A JSON array pasted on the command line: model names must not keep the brackets and quotes.
     assert.throws(() => loadConfig(home(t, { delegate: { models: ['["claude/claude-opus-5-5"]'] } }), {}), /Setting "delegate\.models" .* must be a list of provider\/model names/);
-    // 0 chỉ hợp lệ ở khoá mà 0 nghĩa là "tắt".
+    // 0 is valid only for keys where 0 means "off".
     assert.throws(() => loadConfig(home(t, { limits: { batchMaxResults: 0 } }), {}), /Setting "limits\.batchMaxResults" .* must be 1 or more; got 0/);
     assert.throws(() => loadConfig(home(t, { limits: { budgetWarnRatio: 0 } }), {}), /Setting "limits\.budgetWarnRatio" .* must be 0\.01 or more; got 0/);
     assert.equal(loadConfig(home(t, { limits: { taskMaxTurns: 0 } }), {}).get("limits.taskMaxTurns"), 0);

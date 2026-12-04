@@ -1,9 +1,9 @@
 /**
- * Điều kiện hoàn thành của G10 trên daemon Paseo thật: một Chief thật dựng một dự án từ số không (xin tạo repo, người duyệt, mở một
- * Manager), Manager thật giao việc cho một Lead thật, rồi `tropero halt --all` dừng cả cây và `tropero resume --all` cho chạy lại.
- * Ca thứ hai đo thời gian dừng một cây có agent đang chạy lệnh shell, trên mọi provider.
- * Các phiên thật chỉ có prompt của vai mình và lời của người. Chỗ nào một phiên không tự đi tiếp trong hạn thì bộ kiểm nhắc đúng
- * một câu như người sẽ nhắc, và in `[measure]`: đó là chỗ câu chữ còn yếu. Trạng thái trong Git và trong sổ cái thì luôn xét cứng.
+ * On a real Paseo daemon: a real Chief builds a project from nothing (asks for a repository, the person approves, it opens a Manager),
+ * that Manager gives a real Lead work, then `tropero halt --all` stops the whole tree and `tropero resume --all` lets it run again.
+ * The second case times the halt of a tree whose agents run shell commands, on every provider.
+ * Real sessions get only their role's prompt and the person's words. Where one does not move on in time, the suite nudges it with exactly one
+ * sentence a person would say and prints `[measure]`: that marks weak wording. Git and ledger state are always checked strictly.
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -14,7 +14,7 @@ import { asHostSessionId, sleep, type HostSessionId } from "@tropero/core";
 import { git, type TranscriptEntry } from "@tropero/host";
 import { createHarness, family, nonce, providers, skip, until, workerFor } from "./harness.ts";
 
-/** Ghế giám sát và Lead nhận việc cần provider giới hạn được tool gốc và có tool của tropero. */
+/** Supervising seats and Leads given work need a provider that can limit native tools and has tropero's tools. */
 const claude = providers.find((provider) => family(provider) === "claude");
 const MINUTE = 60_000;
 const HALT_NOTICE = "The user halted this session on";
@@ -28,7 +28,7 @@ const shown = (dir: string, spec: string) => {
     return null;
   }
 };
-/** Số tiến trình trên máy có dòng lệnh chứa `needle`. `pgrep` thoát với mã 1 khi không thấy gì. */
+/** `pgrep` exits 1 when nothing matches. */
 const processes = (needle: string) => {
   try {
     return execFileSync("pgrep", ["-f", needle], { encoding: "utf8" }).split("\n").filter(Boolean).length;
@@ -36,7 +36,7 @@ const processes = (needle: string) => {
     return 0;
   }
 };
-/** Mọi tin của tropero trong một phiên, kể cả tin đang chờ lượt: lời mở của một ghế là mục đầu. */
+/** Includes messages still waiting for a turn: a seat's opening prompt is the first entry. */
 const fromTropero = async (h: Harness, session: HostSessionId): Promise<TranscriptEntry[]> => (await h.host.readTranscript(session, { limit: 400 })).filter((entry) => entry.text.startsWith("[tropero]"));
 
 describe("a Chief and many projects, on a real Paseo daemon", { skip: skip || (claude ? false : "needs a Claude provider for the Chief, the Manager and its Lead"), timeout: 5_400_000 }, () => {
@@ -45,8 +45,8 @@ describe("a Chief and many projects, on a real Paseo daemon", { skip: skip || (c
   after(() => h.stop({ measure: true }));
 
   it("a real Chief sets up a project from nothing: the user approves the repository, the Manager the Chief opens and the Lead that Manager gives the work to both read the user's words unchanged, and the whole tree halts and runs again", async () => {
-    // Ngoài thư mục của bộ kiểm: nó tên `.tropero-test`, và tropero không dựng repo trong một thư mục có tên bắt đầu bằng dấu
-    // chấm theo lời xin của một phiên (D101).
+    // Outside the suite's directory: it is named `.tropero-test`, and tropero refuses to build a repository a session asked for under a
+    // directory whose name starts with a dot (D101).
     const there = path.join(realpathSync(h.newPlainDirectory("chief")), "bakery");
     const word = `LOAF-${nonce()}`;
     const wish = `Add the file parts/loaf.txt whose only line is ${word}, and bring it into main.`;
@@ -54,7 +54,7 @@ describe("a Chief and many projects, on a real Paseo daemon", { skip: skip || (c
     const began = Date.now();
     const nudged: string[] = [];
     const tell = (session: HostSessionId, text: string) => h.host.deliver(session, { messageId: `tell-${nonce()}`, text, behavior: "queue" });
-    /** Chờ một mốc; quá hạn thì nhắc một câu như người sẽ nhắc, ghi lại, rồi chờ thêm một lần nữa. */
+    /** Waits for a milestone; past the time, nudges once as a person would, records it, and waits once more. */
     const stage = async <T>(probe: () => Promise<T | false | null | undefined>, what: string, timeoutMs: number, nudge: () => Promise<unknown>): Promise<T> => {
       try {
         return await until(probe, what, timeoutMs);
@@ -67,7 +67,7 @@ describe("a Chief and many projects, on a real Paseo daemon", { skip: skip || (c
 
     await tell(chief.id, `I am starting a new project. It has no folder yet: I want a new Git repository at ${there}, and a Manager to run the project. The first piece of work there is this. ${wish}`);
 
-    // Chief không tạo được gì: nó xin, và người đọc đúng việc sẽ được làm rồi mới duyệt.
+    // The Chief creates nothing: it asks, and the person reads exactly what will be done before approving.
     const item = await stage(
       async () => (await h.status()).inbox.find((entry) => entry.kind === "approval" && entry.subject === "prepare_repository"),
       "the Chief to ask for the repository",
@@ -82,7 +82,7 @@ describe("a Chief and many projects, on a real Paseo daemon", { skip: skip || (c
     assert.match(approved.out, /A new Git repository is at /);
     const start = git(there, ["rev-parse", "main"]);
 
-    // Chief mở một Manager ở đó. Lời mở của Manager có nguyên văn lời người đã nói với Chief.
+    // The Chief opens a Manager there. The Manager's opening carries the person's words to the Chief verbatim.
     const manager = await stage(
       async () => (await h.status()).sessions.find((session) => session.role === "manager"),
       "the Chief to open a Manager",
@@ -95,7 +95,7 @@ describe("a Chief and many projects, on a real Paseo daemon", { skip: skip || (c
     assert.match(opening, new RegExp(`\`${chief.handle}\`, the Chief, opened you for something the user asked it for`));
     assert.ok(opening.includes(wish), `the Manager reads the user's own sentence: ${opening}`);
 
-    // Manager đó giao việc cho một Lead trong một worktree; Lead đọc cùng câu đó, kèm nhãn nói người đã nói với ai.
+    // That Manager gives a Lead work in a worktree; the Lead reads the same words, labelled with who the person was talking to.
     const lead = await stage(
       async () => (await h.status()).sessions.find((session) => session.role === "lead" && session.state !== "closed"),
       "the Manager to give the work to a Lead",
@@ -108,7 +108,7 @@ describe("a Chief and many projects, on a real Paseo daemon", { skip: skip || (c
     assert.match(brief, new RegExp(`said to ${chief.handle}`));
     console.log(`[measure] chief: repository, Manager and Lead after ${Math.round((Date.now() - began) / 1000)} s; reminders so far ${JSON.stringify(nudged)}`);
 
-    // Dừng cả cây trong lúc Lead đang làm. Không gì bị xoá, và không phiên nào còn lượt đang chạy.
+    // Halt the whole tree while the Lead works. Nothing is deleted, and no session has a turn running.
     const seats = [chief.handle, manager.handle, lead.handle];
     const ids = [chief.id, managerId, leadId];
     const work = (await h.status()).work.flatMap((project) => project.work);
@@ -121,13 +121,13 @@ describe("a Chief and many projects, on a real Paseo daemon", { skip: skip || (c
     await until(async () => (await Promise.all(ids.map((id) => h.host.getSession(id)))).every((session) => session?.status !== "running"), "no halted session to be in a turn", MINUTE);
     assert.ok(existsSync((work[0] as { path: string }).path), "the Lead's worktree is kept");
     assert.notEqual(git(there, ["for-each-ref", "--format=%(refname)", "refs/heads/tropero"]), "", "the Lead's branch is kept");
-    // Cây đứng yên: không lượt nào mở lại, và chưa ghế nào được kể gì.
+    // The tree stands still: no turn opens again, and no seat has been told anything yet.
     await sleep(20_000);
     for (const id of ids) assert.notEqual((await h.host.getSession(id))?.status, "running", "nothing runs while halted");
     for (const id of ids) assert.equal((await fromTropero(h, id)).filter((entry) => entry.text.includes(HALT_NOTICE)).length, 0, "a halted session is told nothing until it is resumed");
     console.log(`[measure] chief: "tropero halt --all" on a tree of 3 sessions returned after ${haltMs} ms: ${halted.out.trim().split("\n").join(" | ")}`);
 
-    // Cho chạy lại: mỗi ghế đọc đúng một tin nói điều đã xảy ra, rồi việc đi tiếp tới main.
+    // Resume: each seat reads exactly one message saying what happened, then the work goes on to main.
     const resumed = await h.cli("resume", "--all");
     assert.equal(resumed.code, 0, resumed.err);
     assert.match(resumed.out, new RegExp(`^Resumed ${seats.join(", ")}\\.`));
@@ -149,7 +149,7 @@ describe("a Chief and many projects, on a real Paseo daemon", { skip: skip || (c
 
   it("halting a Lead whose agents are running shell commands stops those commands on every provider, and after the resume the Lead reads once that it was halted and which agents were stopped", async () => {
     const lead = await h.openPassiveLead({ provider: claude as string });
-    // Mỗi lệnh `sleep` có một thời lượng riêng, để tìm đúng tiến trình của nó trên máy.
+    // Each `sleep` gets its own duration, to find exactly its process on the machine.
     const naps = providers.map((_, index) => `${600 + index}.${String(Math.floor(Math.random() * 9000) + 1000)}`);
     const agents: string[] = [];
     for (const [index, provider] of providers.entries()) {
@@ -170,7 +170,7 @@ describe("a Chief and many projects, on a real Paseo daemon", { skip: skip || (c
     for (const session of sessions) assert.notEqual((await h.host.getSession(session))?.status, "running");
     console.log(`[measure] halt: a Lead with ${agents.length} agents in a shell command (${providers.map(family).join(", ")}): the command returned after ${haltMs} ms, every shell command was dead ${deadMs} ms after it began`);
 
-    // Tool của ghế bị dừng bị từ chối, kể cả khi người gọi thay nó.
+    // A halted seat's tools are refused, even when the person calls them for it.
     const refused = await h.cli("call", lead.handle, "list_agents");
     assert.notEqual(refused.code, 0, refused.out);
     assert.match(refused.err + refused.out, /halted/);

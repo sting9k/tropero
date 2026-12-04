@@ -3,22 +3,19 @@ import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, re
 import path from "node:path";
 import { GITHUB_EVENTS, type TriggerSource } from "@tropero/orchestrator";
 
-/** Lời dặn thường trực dài nhất: nó đi cùng mọi tin về một sự kiện và mọi việc Manager giao. */
+/** It travels with every message about an event and every task a Manager gives from it. */
 const SAY_MAX = 4_000;
 export const DEFAULT_PER_DAY = 20;
 export const DEFAULT_TOKENS_PER_DAY = 20_000_000;
 
-/** Bí mật ngắn hơn chừng này không được coi là bí mật: một chuỗi rỗng do sửa tay sẽ cho mọi chữ ký bằng khoá rỗng đi qua. */
+/** A shorter secret is not a secret: an empty string left by a hand edit would let every signature made with an empty key through. */
 const SECRET_MIN = 16;
-/** Khoá của hai file khi một lệnh đang sửa chúng; khoá cũ hơn chừng này là của một lệnh đã chết. */
+/** A lock older than this belongs to a command that died. */
 const LOCK_STALE_MS = 30_000;
 
 const invalid = (message: string) => new Error(message);
 
-/**
- * Kiểm một khai báo nguồn, từ dòng lệnh hay từ file người sửa tay, và trả về dạng chuẩn. Ném lỗi nói đúng trường sai.
- * Ví dụ `on: ["issues.opened", "issue_comment"]`: mở issue, và mọi hành động trên bình luận.
- */
+/** For example `on: ["issues.opened", "issue_comment"]`: an opened issue, and every action on a comment. */
 export function checkSource(input: Record<string, unknown>): TriggerSource {
   const text = (key: string) => (typeof input[key] === "string" ? (input[key] as string).trim() : "");
   const list = (key: string) => (Array.isArray(input[key]) ? (input[key] as unknown[]).filter((entry): entry is string => typeof entry === "string").map((entry) => entry.trim()) : []);
@@ -51,9 +48,8 @@ export function checkSource(input: Record<string, unknown>): TriggerSource {
 }
 
 /**
- * Các nguồn trigger người đã khai (`<home>/triggers.json`) và bí mật của chúng (`<home>/trigger-secrets.json`, quyền `0600`).
- * Hai file tách nhau để khai báo in ra được mà không bao giờ chạm vào bí mật. Daemon đọc lại khi file đổi, nên một nguồn mới có
- * hiệu lực ngay.
+ * `<home>/triggers.json` and `<home>/trigger-secrets.json` (mode `0600`). Two files, so the declaration can be printed without ever touching
+ * a secret. The daemon rereads them when they change, so a new source takes effect at once.
  */
 export class TriggerFiles {
   private readonly file: string;
@@ -91,19 +87,18 @@ export class TriggerFiles {
     return (this.cached = { stamp, sources, problem });
   }
 
-  /** Các nguồn đang có hiệu lực. File hỏng thì không nguồn nào có hiệu lực, và `problem` nói vì sao. */
+  /** A broken file means no source is active, and `problem` says why. */
   sources(): TriggerSource[] {
     return this.load().sources;
   }
 
-  /** Vì sao không nguồn nào chạy được, hoặc không lệnh nào sửa được hai file: một trong hai file hỏng. `null`: cả hai đọc được. */
   get problem(): string | null {
     return this.load().problem ?? this.readSecrets().problem;
   }
 
   /**
-   * File bí mật hỏng không được đọc như file rỗng: lệnh kế sẽ ghi đè nó và xoá bí mật của mọi nguồn. Mọi mục là chuỗi được giữ
-   * nguyên, kể cả mục quá ngắn để dùng: lệnh sửa một nguồn không xoá mục của nguồn khác.
+   * A broken secrets file is not read as empty: the next command would overwrite it and delete every source's secret. Every string entry is kept,
+   * even one too short to use: changing one source does not delete another's entry.
    */
   private readSecrets(): { secrets: Record<string, string>; problem: string | null } {
     if (!existsSync(this.secretsFile)) return { secrets: {}, problem: null };
@@ -123,13 +118,12 @@ export class TriggerFiles {
     return this.readSecrets().secrets;
   }
 
-  /** Bí mật dùng được của một nguồn. `null`: không có, hoặc quá ngắn để là một bí mật. */
+  /** `null`: none, or too short to be a secret. */
   secretOf(name: string): string | null {
     const secret = this.secrets()[name];
     return secret !== undefined && secret.length >= SECRET_MIN ? secret : null;
   }
 
-  /** File đang giữ các bí mật, để chỉ người tới đúng chỗ. */
   get secretsPath(): string {
     return this.secretsFile;
   }
@@ -143,14 +137,14 @@ export class TriggerFiles {
   }
 
   /**
-   * Thêm một nguồn và sinh bí mật của nó; trả về bí mật để in ra đúng một lần. `replace`: đổi khai báo của nguồn đã có và giữ bí
-   * mật cũ (trả về `null`), để người không phải khai lại webhook khi chỉ nới một trần.
+   * Returns the secret to print exactly once. `replace`: changes an existing source and keeps its secret (returns `null`),
+   * so the person need not set up the webhook again just to raise a cap.
    */
   add(source: TriggerSource, options: { replace: boolean }): string | null {
     return this.locked(() => this.addLocked(source, options));
   }
 
-  /** Đọc, sửa rồi ghi hai file dưới một khoá: hai lệnh chạy cùng lúc không ghi đè khai báo hay bí mật của nhau. */
+  /** Read, change and write both files under one lock: two commands at once do not overwrite each other's declarations or secrets. */
   private locked<T>(work: () => T): T {
     const lock = `${this.file}.lock`;
     mkdirSync(path.dirname(lock), { recursive: true });
@@ -168,7 +162,7 @@ export class TriggerFiles {
       }
     }
     try {
-      // Khoá đã cầm: đọc lại từ đĩa, không dùng bản đã nhớ từ trước khi chờ.
+      // Lock held: read from disk again, not the copy remembered before waiting.
       this.cached = null;
       return work();
     } finally {
@@ -185,13 +179,12 @@ export class TriggerFiles {
     if (!known && options.replace) throw invalid(`No trigger is called "${source.name}", so there is nothing to replace. Run the command without --replace to add it.`);
     const secrets = this.secrets();
     const secret = known && secrets[source.name] !== undefined ? null : randomBytes(32).toString("hex");
-    // Bí mật trước, khai báo sau: một nguồn có khai báo mà chưa có bí mật sẽ từ chối mọi lần giao.
+    // Secret first, declaration second: a source with a declaration and no secret refuses every delivery.
     if (secret !== null) this.write(this.secretsFile, { ...secrets, [source.name]: secret }, 0o600);
     this.write(this.file, { sources: [...sources.filter((entry) => entry.name !== source.name), source].sort((a, b) => a.name.localeCompare(b.name)) }, 0o644);
     return secret;
   }
 
-  /** Gỡ một nguồn và bí mật của nó. `false`: không có nguồn nào tên đó. */
   remove(name: string): boolean {
     return this.locked(() => {
       const problem = this.problem;

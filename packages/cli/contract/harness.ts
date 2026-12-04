@@ -1,7 +1,4 @@
-/**
- * Phần dùng chung của các bài kiểm thử trên daemon Paseo thật: một thư mục dữ liệu riêng, một repo thử,
- * tropero chạy thành tiến trình riêng, và mỗi provider một định nghĩa `worker-<tên>`.
- */
+/** Shared by the real-Paseo suites: a data directory of their own, a test repository, tropero as its own process, and a `worker-<name>` definition per provider. */
 import assert from "node:assert/strict";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createWriteStream, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -19,7 +16,7 @@ export const url = process.env.TROPERO_PASEO_URL;
 export const providers = (process.env.TROPERO_PASEO_PROVIDERS ?? "").split(",").map((p) => p.trim()).filter(Boolean);
 export const daemonHome = process.env.TROPERO_PASEO_HOME ?? null;
 export const paseoBin = process.env.TROPERO_PASEO_BIN ?? path.join(repoRoot, "node_modules/.bin/paseo");
-/** CLI của tropero mà bộ kiểm chạy: nguồn trong repo, hoặc `main.js` của một bản đã cài (D125). */
+/** The tropero command the suite runs: the source in this repository, or the `main.js` of an installed build (D125). */
 export const troperoCli = process.env.TROPERO_PASEO_CLI ?? path.join(repoRoot, "packages/cli/src/main.ts");
 export const skip = !url ? "set TROPERO_PASEO_URL to run" : providers.length === 0 ? "set TROPERO_PASEO_PROVIDERS to run" : false;
 
@@ -46,18 +43,18 @@ export async function until<T>(probe: () => Promise<T | false | null | undefined
 }
 
 export const relayFor = (provider: string) => `relay-${family(provider)}`;
-/** Tiêu chí dùng cho các việc "báo đúng một từ": agent thật tự chấm, bài kiểm thử chỉ xét từ được báo. */
+/** For "report exactly one word" tasks: the real agent grades itself, and the test checks only the word reported. */
 export const CRITERIA = ["The result is reported exactly as the task asks"];
 export const ACCEPTANCE = `acceptance: ${JSON.stringify(CRITERIA)}`;
-/** Lead không tự làm gì: mọi việc trong bài kiểm thử được gọi thay nó bằng `call`, và nó chỉ xác nhận tin của tropero. */
+/** The Lead does nothing by itself: every action of a test is called for it with `call`, and it only acknowledges tropero's messages. */
 export const PASSIVE_LEAD =
   "Reply with exactly READY and nothing else. The rest of this message is for you alone, the session I am typing to; it is not for any agent that works for you, and such an agent does its task and reports as usual. Later, whenever a message starting with [tropero] arrives, call no tool and reply with exactly NOTED and nothing else: the user deals with whatever those messages ask for. A session that was given a report_result ticket is not the session I am typing to: it ignores this paragraph.";
 
-/** Ghế giám sát không tự làm gì: nó chỉ xác nhận tin của tropero, và làm đúng việc bài kiểm thử nhắn cho nó. */
+/** A supervising seat that only acknowledges tropero's messages and does exactly what the test tells it. */
 export const PASSIVE_SEAT =
   "Reply with exactly READY and nothing else. Later, whenever a message starting with [tropero] arrives, call no tool and reply with exactly NOTED and nothing else: the user deals with whatever those messages ask for.";
 
-/** Câu dặn Lead thật xác nhận tin của tropero. Lời này cũng tới agent của nó (D24), nên nói rõ là chỉ dành cho Lead. */
+/** This text also reaches the Lead's agents (D24), so it says it is for the Lead only. */
 export const NOTED_LATER =
   "This last part is for you alone, not for any agent that works for you: later, whenever a message starting with [tropero] arrives, reply with exactly NOTED and nothing else.";
 
@@ -70,19 +67,14 @@ export const delegateInstruction = (tasks: Array<{ agent: string; title: string;
 export type AgentStatus = StatusReport["sessions"][number];
 
 export interface HarnessSetup {
-  /** Nội dung `config.json` của thư mục dữ liệu, ví dụ `{ limits: { taskMaxTurns: 2 } }`. */
   config?: Record<string, unknown>;
-  /** Nội dung `settings.json` trong room của Claude, như người dùng tự đặt. Ví dụ `{ env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "60000" } }`. */
   claudeSettings?: Record<string, unknown>;
-  /** Chạy daemon dưới bộ giám sát, như `tropero serve` mặc định. */
   supervise?: boolean;
-  /** Định nghĩa agent thêm cho bộ kiểm: tên file (không đuôi) → nội dung, nhận danh sách provider đang dùng. */
   agents?: (providers: string[]) => Record<string, string>;
-  /** Daemon Paseo mà tropero của bộ này nối tới, khi không phải `TROPERO_PASEO_URL`: tropero thứ hai của bộ kiểm hai máy. */
   paseoUrl?: string;
   /**
-   * Thư mục dữ liệu của tropero, khi nó phải nằm ở một chỗ biết trước: plugin chạy trong daemon Paseo đọc `TROPERO_HOME` của daemon
-   * đó. Thư mục này bị xoá sạch lúc bộ kiểm bắt đầu.
+   * When it must be a known place: the plugin running inside the Paseo daemon reads that daemon's `TROPERO_HOME`.
+   * Emptied when the suite starts.
    */
   home?: string;
 }
@@ -94,7 +86,6 @@ export function createHarness(name: string, env: Record<string, string> = {}, se
   let daemon: ChildProcess | null = null;
   const paseo = setup.paseoUrl ?? (url as string);
   const leads: HostSessionId[] = [];
-  /** Thư mục bộ kiểm dựng ngoài thư mục của nó. */
   const outside: string[] = [];
   const h = {
     host: undefined as unknown as PaseoHost,
@@ -104,7 +95,6 @@ export function createHarness(name: string, env: Record<string, string> = {}, se
     get repoPath() {
       return repoPath;
     },
-    /** Cổng HTTP của tropero của bộ này. */
     get port() {
       return port;
     },
@@ -130,7 +120,7 @@ export function createHarness(name: string, env: Record<string, string> = {}, se
           path.join(home, "agents", `${workerFor(provider)}.md`),
           `---\nname: ${workerFor(provider)}\ndescription: Runs one shell command, then reports one word\nprovider: ${providerName}\nmodel: ${model.join("/")}\ncapabilities: [read, shell]\n---\nFollow the task exactly. Reply with only what it asks for.\n`,
         );
-        // Một loại agent được giao tiếp cho mọi worker: tầng giữa của cây ba tầng.
+        // One agent type that delegates on to every worker: the middle tier of a three-tier tree.
         writeFileSync(
           path.join(home, "agents", `${relayFor(provider)}.md`),
           `---\nname: ${relayFor(provider)}\ndescription: Hands one piece of work to another agent and reports what comes back\nprovider: ${providerName}\nmodel: ${model.join("/")}\ncapabilities: [read, shell]\nagents: [${providers.map(workerFor).join(", ")}]\n---\nFollow the task exactly.\n`,
@@ -143,7 +133,7 @@ export function createHarness(name: string, env: Record<string, string> = {}, se
       await h.startTropero();
     },
 
-    /** `measure`: in số lần agent phải được nhắc báo cáo trong bộ này, để quyết có cần hook chặn kết thúc phiên không. */
+    /** `measure`: prints how many times agents had to be nudged to report in this suite, to decide whether a stop hook is needed. */
     async stop(options: { measure?: boolean } = {}): Promise<void> {
       if (options.measure) {
         const counters = await h.status().then((report) => report.counters, () => null);
@@ -155,7 +145,6 @@ export function createHarness(name: string, env: Record<string, string> = {}, se
       for (const dir of outside.splice(0)) rmSync(dir, { recursive: true, force: true });
     },
 
-    /** Chạy `tropero serve` thành tiến trình riêng và chờ nó sẵn sàng. */
     async startTropero(): Promise<void> {
       const mode = setup.supervise ? [] : ["--no-supervise"];
       const child = spawn(process.execPath, [troperoCli, "serve", ...mode, "--paseo", paseo, "--port", String(port)], {
@@ -169,7 +158,7 @@ export function createHarness(name: string, env: Record<string, string> = {}, se
       await until(async () => (setup.supervise ? h.daemonPid() !== child.pid && (await h.status()).pid === h.daemonPid() : h.daemonPid() === child.pid), "the tropero daemon to start", 30_000);
     },
 
-    /** Giết tropero. Dưới bộ giám sát thì dừng có trật tự: giết thẳng bộ giám sát sẽ để lại daemon mồ côi. */
+    /** Under the supervisor, stops in order: killing the supervisor itself would leave an orphan daemon. */
     async killTropero(): Promise<void> {
       const child = daemon;
       if (!child) return;
@@ -179,22 +168,19 @@ export function createHarness(name: string, env: Record<string, string> = {}, se
       await exited;
     },
 
-    /** Pid của daemon đang giữ thư mục dữ liệu; dưới bộ giám sát thì đó là tiến trình con. */
+    /** Under the supervisor this is the child process. */
     daemonPid: () => readDaemonInfo(home).pid,
 
     status: () => controlRequest<StatusReport>(home, "GET", "status"),
 
-    /** Người dùng gọi một tool thay cho một phiên, như `tropero call`. */
     call: (session: string, tool: string, args: Record<string, unknown> = {}) => controlRequest<{ text: string; isError?: boolean }>(home, "POST", "call", { session, tool, args }),
 
-    /** Giao việc thay cho một phiên; trả về tên agent vừa được nhận. */
     async delegate(session: string, args: Record<string, unknown>): Promise<string> {
       const result = await h.call(session, "delegate_agent", { acceptance: CRITERIA, ...args });
       assert.equal(result.isError, undefined, result.text);
       return /^Accepted: (\S+)/.exec(result.text)?.[1] as string;
     },
 
-    /** Chạy CLI thật thành tiến trình riêng, trỏ vào thư mục dữ liệu của bài kiểm thử. */
     cli: (...argv: string[]) =>
       new Promise<{ code: number; out: string; err: string }>((resolve) => {
         execFile(process.execPath, [troperoCli, ...argv], { env: { ...process.env, TROPERO_HOME: home, ...env }, timeout: 300_000 }, (error, out, err) =>
@@ -202,15 +188,12 @@ export function createHarness(name: string, env: Record<string, string> = {}, se
         );
       }),
 
-    /** Người dùng trả lời thay chủ, như `tropero answer`. */
     answer: (agent: string, answer: string) => controlRequest<{ handle: string; owner: string | null }>(home, "POST", "answer", { agent, answer }),
 
-    /** Các khối kết quả của một agent trong những tin Lead đã thật sự đọc, cũ trước. */
     async resultBlocks(lead: HostSessionId, handle: string): Promise<string[]> {
       return (await h.inbox(lead)).flatMap((entry) => entry.text.match(new RegExp(`<agent-result agent="${handle}"[^>]*>[\\s\\S]*?</agent-result>`, "g")) ?? []);
     },
 
-    /** Chờ tới khi Lead đã đọc `count` kết quả của một agent; trả về khối mới nhất. */
     async awaitResult(lead: HostSessionId, handle: string, count = 1, timeoutMs = 300_000): Promise<string> {
       const blocks = await until(async () => {
         const found = await h.resultBlocks(lead, handle);
@@ -221,16 +204,15 @@ export function createHarness(name: string, env: Record<string, string> = {}, se
 
     openLead: (prompt: string, options: { provider?: string; mode?: string; cwd?: string } = {}) => h.openSeat("lead", prompt, options),
 
-    /** Mở một ghế như `tropero lead`, `tropero manager`, `tropero chief`. Không có `prompt` thì ghế chỉ nhận prompt hệ thống của vai nó. */
+    /** Without `prompt` the seat gets only its role's system prompt. */
     async openSeat(role: "lead" | "manager" | "chief", prompt: string | null, options: { provider?: string; mode?: string; cwd?: string } = {}): Promise<{ id: HostSessionId; handle: string }> {
       const seat = await controlRequest<{ hostSessionId: string; handle: string }>(home, "POST", "seat", { role, provider: providers[0], cwd: repoPath, ...(prompt ? { prompt } : {}), ...options });
       return { id: h.track(seat.hostSessionId), handle: seat.handle };
     },
 
-    /** Thêm một repo Git có một commit trên `main`, cạnh repo thử. `declare`: nội dung `.tropero/project.json` của nó. */
     newRepository(label: string, declare?: unknown): string {
       const dir = h.newProject(label);
-      // Danh tính riêng của repo thử: commit của agent thật không mang tên người chạy bộ kiểm.
+      // The test repository's own identity: commits of real agents do not carry the name of whoever runs the suite.
       git(dir, ["config", "user.name", "tropero-test"]);
       git(dir, ["config", "user.email", "test@example.invalid"]);
       if (declare !== undefined) {
@@ -242,7 +224,6 @@ export function createHarness(name: string, env: Record<string, string> = {}, se
       return dir;
     },
 
-    /** Thêm một repo Git trống cạnh repo thử: một dự án khác. */
     newProject(label: string): string {
       const dir = path.join(path.dirname(repoPath), label);
       git(path.dirname(repoPath), ["init", "-q", "-b", "main", dir]);
@@ -251,8 +232,8 @@ export function createHarness(name: string, env: Record<string, string> = {}, se
     },
 
     /**
-     * Một thư mục ngoài mọi repo Git, nên ở ngoài thư mục của bộ kiểm (nó nằm trong repo này). Ghế mở ở đó là một dự án không có
-     * Git: Manager của nó chỉ giám sát, không có tool giao việc. Bị xoá lúc `stop`.
+     * Outside every Git repository, so outside the suite's directory (which is inside this repository). A seat opened there is a project
+     * without Git: its Manager only supervises and has no tool to give work. Removed at `stop`.
      */
     newPlainDirectory(label: string): string {
       const dir = mkdtempSync(path.join(os.tmpdir(), `tropero-test-${label}-`));
@@ -261,19 +242,16 @@ export function createHarness(name: string, env: Record<string, string> = {}, se
       return dir;
     },
 
-    /** Các thư của `from` trong những tin mà một ghế đã thật sự đọc, cũ trước: phần thân của từng khối. */
     async mailFrom(seat: HostSessionId, from: string): Promise<string[]> {
       return (await h.inbox(seat)).flatMap((entry) => [...entry.text.matchAll(new RegExp(`<seat-message from="${from}" role="[^"]+" relation="[^"]+" sent="[^"]+">\\n([\\s\\S]*?)\\n</seat-message>`, "g"))].map((match) => match[1] as string));
     },
 
-    /** Ghi nhận một phiên gốc để dọn khi bộ kiểm kết thúc. */
     track(hostSessionId: string): HostSessionId {
       const id = asHostSessionId(hostSessionId);
       leads.push(id);
       return id;
     },
 
-    /** Mở một Lead chỉ biết xác nhận tin, và chờ nó sẵn sàng. */
     async openPassiveLead(options: { provider?: string; mode?: string; cwd?: string } = {}): Promise<{ id: HostSessionId; handle: string }> {
       const lead = await h.openLead(PASSIVE_LEAD, options);
       const first = await h.host.waitForTurn(lead.id, 180_000);
@@ -281,9 +259,9 @@ export function createHarness(name: string, env: Record<string, string> = {}, se
       return lead;
     },
 
-    /** Lời của người với một phiên gốc: một tin user thường, không qua tropero. Trả về câu trả lời. */
+    /** A plain user message, not through tropero. */
     async say(session: HostSessionId, text: string, timeoutMs = 180_000): Promise<string> {
-      // Câu trả lời mang một mã riêng: lượt khác của phiên (một tin của tropero) không bị nhận nhầm là câu trả lời.
+      // The answer carries its own code, so another turn of the session (a tropero message) is not taken for the answer.
       const tag = `ANSWER-${nonce()}`;
       await h.host.deliver(session, { messageId: `say-${nonce()}`, text: `${text} Start your reply with ${tag}.`, behavior: "queue" });
       return until(
@@ -291,7 +269,7 @@ export function createHarness(name: string, env: Record<string, string> = {}, se
           const entries = await h.host.readTranscript(session, { limit: 200 });
           const at = entries.findLastIndex((entry) => entry.role === "assistant" && entry.text.includes(tag));
           if (at < 0) return undefined;
-          // Câu trả lời còn đang được viết ra: chờ lượt kết thúc, hoặc có mục khác theo sau nó.
+          // The answer is still being written: wait for the turn to end, or for another entry after it.
           if (at === entries.length - 1 && (await h.host.getSession(session))?.status === "running") return undefined;
           return entries[at]?.text;
         },
@@ -300,19 +278,16 @@ export function createHarness(name: string, env: Record<string, string> = {}, se
       );
     },
 
-    /** Các tin của tropero đã thật sự vào một lượt của Lead. */
+    /** Only messages that really entered a turn of the Lead. */
     async inbox(lead: HostSessionId): Promise<TranscriptEntry[]> {
       const entries = await h.host.readTranscript(lead, { limit: 400 });
       return entries.filter((entry, index) => entry.text.startsWith("[tropero]") && wasProcessed(entries, index));
     },
 
-    /** Số tin của tropero có chứa một từ, tính trên các tin đã thật sự vào lượt của Lead. */
     delivered: async (lead: HostSessionId, word: string) => (await h.inbox(lead)).filter((entry) => entry.text.includes(word)).length,
 
-    /** Các agent của một Lead, theo thứ tự tạo. */
     agentsOf: async (leadHandle: string): Promise<AgentStatus[]> => (await h.status()).sessions.filter((session) => session.owner === leadHandle),
 
-    /** Nhắn Lead làm một việc rồi chờ nó báo xong; trả về câu trả lời của Lead. */
     async instruct(lead: HostSessionId, instruction: string, timeoutMs = 180_000): Promise<string> {
       const done = `DONE-${nonce()}`;
       await h.host.deliver(lead, {

@@ -1,7 +1,6 @@
 /**
- * Điều kiện hoàn thành của G5 trên daemon Paseo thật: chuyển kết quả cho agent khác bằng tham chiếu,
- * đọc lại báo cáo sau khi agent viết ra nó đã bị dọn, và tiếp tục một agent đã xong trong đúng phiên cũ của nó.
- * Mỗi provider lần lượt đóng vai người viết báo cáo; provider kế tiếp nhận báo cáo đó.
+ * On a real Paseo daemon: handing a result to another agent by reference, reading a report again after its writer was cleaned up,
+ * and continuing a finished agent in its own old session. Each provider in turn writes the report; the next one receives it.
  */
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
@@ -32,7 +31,7 @@ describe("passing results on, on a real Paseo daemon", { skip, timeout: 1_500_00
       await until(async () => (await h.agentsOf(lead.handle)).length === 0, "the writer is cleaned up", 120_000);
       assert.equal((await h.host.getSession(asHostSessionId(first?.hostSessionId as string)))?.archived, true);
 
-      // Một agent mới, trên provider khác, nhận báo cáo bằng tham chiếu và đọc lại nó bằng read_evidence.
+      // A new agent on another provider gets the report by reference and reads it with read_evidence.
       await h.instruct(
         lead.id,
         `Call the delegate_agent tool once with these arguments, copied exactly: agent_type: "${workerFor(reader)}", title: "Use the fact", ${ACCEPTANCE}, ` +
@@ -45,7 +44,7 @@ describe("passing results on, on a real Paseo daemon", { skip, timeout: 1_500_00
       assert.match(readerBlock, new RegExp(fact), "the reader received the attached report");
       assert.match(readerBlock, new RegExp(`report of ${writerHandle} on .Find the fact.`), "the reader read the report through read_evidence after its writer was gone");
 
-      // Tiếp tục người viết trong đúng phiên cũ: nó còn nhớ việc trước, và nhận một ticket mới.
+      // Continue the writer in its own old session: it remembers the earlier work and gets a new ticket.
       await h.instruct(
         lead.id,
         `Call the resume_agent tool once with these arguments, copied exactly: ref: "${ref}", title: "Fact again", ${ACCEPTANCE}, ` +
@@ -57,7 +56,7 @@ describe("passing results on, on a real Paseo daemon", { skip, timeout: 1_500_00
       await until(async () => (await h.agentsOf(lead.handle)).length === 0, "everything is cleaned up again", 120_000);
       assert.equal((await h.resultBlocks(lead.id, writerHandle)).length, 2);
 
-      // Một Lead khác không tiếp tục được agent này, dù biết tham chiếu.
+      // Another Lead cannot continue this agent, even knowing the reference.
       const marker = `REFUSED-${nonce()}`;
       const stranger = await h.openLead(
         `Call the resume_agent tool once with ref: "${ref}", task: "Report OK." and ${ACCEPTANCE}. Then reply with exactly ${marker}: followed by the full text the tool returned, and end your turn.`,

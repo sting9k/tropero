@@ -1,7 +1,7 @@
 /**
- * Điều kiện hoàn thành của G7 trên daemon Paseo thật: người điều khiển cây từ dòng lệnh, chế độ của Lead, đổi phiên,
- * chọn model, trần của cây và của nhiệm vụ, gửi lại lời giao sau khi nén, bộ giám sát, và tin bị cắt giữa lượt đọc.
- * Việc giao do bài kiểm thử gọi thay Lead (`tropero call`), trừ khi chính việc Lead gọi tool là thứ đang được kiểm.
+ * On a real Paseo daemon: the person driving a tree from the command line, Lead modes, renewal, model choice, tree and task caps,
+ * resending the brief after compaction, the supervisor, and a message cut off mid-read. Delegation is called for the Lead by the test
+ * (`tropero call`), except where the Lead calling the tool is what is tested.
  */
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -47,7 +47,7 @@ describe("the user at the command line, on a real Paseo daemon", { skip, timeout
     assert.ok((await h.delivered(lead.id, "The user took those actions from the command line, in your place.")) >= 1);
     await until(async () => (await h.agentsOf(lead.handle)).length === 0 && (await h.status()).unconfirmedMessages === 0, "the tree is quiet", 120_000);
 
-    // Mức dùng của cây là tổng của từng phiên, kể cả lượt của chính Lead.
+    // A tree's usage is the sum of its sessions, the Lead's own turns included.
     const tree = await treeOf(h, lead.handle);
     assert.deepEqual(tree.nodes.map((node) => node.handle), [lead.handle, ...agents]);
     assert.deepEqual(tree.total.turns, tree.nodes.reduce((sum, node) => sum + node.turns, 0));
@@ -56,7 +56,7 @@ describe("the user at the command line, on a real Paseo daemon", { skip, timeout
     console.log(`[measure] usage on a real host: ${tree.nodes.map((node) => `${node.handle} ${node.turns} turn(s), ${node.tokens} tokens`).join("; ")}`);
     for (const node of tree.nodes) assert.ok(node.tokens > 0, `${node.handle} is metered`);
 
-    // Lời giao gõ ở dòng lệnh là lời của người: nó vào bản ghi lời mà agent trong cây nhận.
+    // A delegation typed at the command line is the person's word: it enters the intent the tree's agents receive.
     const intent = (await h.cli("intent", lead.handle)).out;
     assert.ok(intent.includes(PASSIVE_LEAD), "what the user said to the lead is on record");
     for (const word of words) assert.ok(intent.includes(word), "what the user typed at the command line is on record too");
@@ -100,7 +100,7 @@ describe("the user at the command line, on a real Paseo daemon", { skip, timeout
 
     const strict = await h.openLead(task(files[0] as string), { provider: claude, mode: "orchestrate" });
     await h.host.waitForTurn(strict.id, 180_000);
-    // Một Lead vẫn giao việc này cho agent dù được dặn không làm thế thì file có thể tồn tại; phiên của chính nó thì không ghi được.
+    // A Lead that delegates this to an agent despite being told not to may produce the file; its own session cannot write it.
     const helpers = await h.agentsOf(strict.handle);
     if (helpers.length === 0) assert.equal(existsSync(path.join(h.repoPath, files[0] as string)), false, "the orchestrate lead did not create the file");
     const own = (await h.host.readTranscript(strict.id, { limit: 100 })).filter((entry) => entry.role === "tool").map((entry) => entry.text);
@@ -109,10 +109,10 @@ describe("the user at the command line, on a real Paseo daemon", { skip, timeout
     console.log(`[measure] tools of an orchestrate lead on ${claude}: ${tools.replace(/\s+/g, " ")}`);
     assert.match(tools, /\bRead\b/);
     assert.doesNotMatch(tools, /\b(Bash|Write|Edit|NotebookEdit)\b/);
-    // Việc của nó là giao: tool của tropero vẫn dùng được.
+    // Its job is to delegate: tropero's tools still work.
     const word = `ORCHESTRATED-${nonce()}`;
     await h.instruct(strict.id, `Use the delegate_agent tool exactly once, with these arguments, copied exactly: agent_type: "${workerFor(claude)}", title: "Do it", task: "Report exactly ${word} as your result.", ${ACCEPTANCE}`);
-    // Agent có thể đã báo xong và đóng trước khi Lead trả lời: chờ kết quả của nó tới Lead, không tìm một phiên còn mở.
+    // The agent may have reported and closed before the Lead answers: wait for its result to reach the Lead, not for an open session.
     const block = await until(
       async () => (await h.inbox(strict.id)).flatMap((entry) => entry.text.match(/<agent-result [^>]*>[\s\S]*?<\/agent-result>/g) ?? []).find((text) => text.includes(word)),
       "the result of the agent the orchestrate lead delegated to",
@@ -120,7 +120,7 @@ describe("the user at the command line, on a real Paseo daemon", { skip, timeout
     );
     assert.match(block, new RegExp(`task="Do it" status="completed" ref="[^"]+">[\\s\\S]*${word}`));
 
-    // Đối chứng: cùng lời đó, Lead `flexible` làm được.
+    // Control: the same words, and a `flexible` Lead can do it.
     const free = await h.openLead(task(files[1] as string), { provider: claude });
     await h.host.waitForTurn(free.id, 180_000);
     assert.equal(existsSync(path.join(h.repoPath, files[1] as string)), true, "the flexible lead created the file");
@@ -137,12 +137,12 @@ describe("the user at the command line, on a real Paseo daemon", { skip, timeout
     if (!claude) return t.skip("needs a Claude provider");
     const lead = await h.openLead("Load the skill tropero-split-lanes with the Skill tool. Then reply with only the bold words that open each of its numbered steps, one step per line, and nothing else.", { provider: claude, mode: "orchestrate" });
     const turn = await h.host.waitForTurn(lead.id, 180_000);
-    // Các chữ này chỉ có trong thân playbook, không có trong dòng mô tả mà Lead thấy sẵn.
+    // These words are only in the playbook's body, not in the description line the Lead already sees.
     assert.match(turn.lastMessage ?? "", /Delegate all lanes in one turn[\s\S]*Check the whole, not the parts/);
     const used = (await h.host.readTranscript(lead.id, { limit: 50 })).filter((entry) => entry.role === "tool").map((entry) => entry.text);
     assert.ok(used.some((name) => name.includes("Skill")), `the lead used the Skill tool (it used: ${used.join(", ")})`);
 
-    // D49: playbook nằm trong room, nên agent không giao việc mà có nhóm `skills` cũng thấy chúng.
+    // D49: playbooks live in the room, so an agent that does not delegate but has the `skills` group sees them too.
     const [name, ...model] = claude.split("/");
     writeFileSync(path.join(h.home, "agents", "skilled.md"), `---\nname: skilled\ndescription: Reads and may load skills\nprovider: ${name}\nmodel: ${model.join("/")}\ncapabilities: [read, skills]\n---\nFollow the task exactly.\n`);
     const passive = await h.openPassiveLead({ provider: claude });
@@ -160,7 +160,7 @@ describe("the user at the command line, on a real Paseo daemon", { skip, timeout
     const agent = await h.delegate(lead.handle, { agent_type: workerFor(providers.at(-1) as string), title: "Slow", task: hold(75, word) });
     await until(async () => (await h.agentsOf(lead.handle))[0]?.state === "working", "the agent is working", 60_000);
 
-    // Không xin bản bàn giao của phiên cũ: dữ kiện chỉ còn một đường tới phiên mới, là sổ cái của tropero.
+    // No handover note from the old session: the facts reach the new session only through tropero's ledger.
     const renewed = await h.cli("renew", lead.handle, "--no-note");
     assert.equal(renewed.code, 0, renewed.err);
     assert.match(renewed.out, new RegExp(`^${lead.handle} continues in a fresh session on \\S+ \\(flexible\\); this is its session 2\\.$`, "m"));
@@ -175,7 +175,7 @@ describe("the user at the command line, on a real Paseo daemon", { skip, timeout
     await sleep(15_000);
     assert.equal((await h.resultBlocks(fresh, agent)).length, 1, "the result arrived once");
 
-    // Lần đổi phiên thứ hai có xin bản bàn giao: phiên thật viết được một bản, và dữ kiện vẫn tới phiên thứ ba.
+    // The second renewal asks for a note: a real session can write one, and the facts still reach the third session.
     const again = await h.cli("renew", lead.handle);
     assert.equal(again.code, 0, again.err);
     assert.match(again.out, /this is its session 3\.$/m);
@@ -220,7 +220,7 @@ describe("choosing a model for one agent, on a real Paseo daemon", { skip: skip 
     assert.match(await refusal({ model: providers[0], thinking: "ultra-deep" }), new RegExp(`Model ${literal(providers[0] as string)} has no reasoning level "ultra-deep" \\(it has`));
     assert.deepEqual(await h.agentsOf(lead.handle), []);
 
-    // Mức suy luận lấy từ chính host: giá trị hợp lệ khác nhau theo provider và model.
+    // Reasoning levels come from the host itself: valid values differ by provider and model.
     const chosen = providers
       .map((provider) => [provider, family(provider), provider.slice(provider.indexOf("/") + 1)] as const)
       .map(async ([provider, name, model]) => ({ provider, levels: (await h.host.listModels(name)).find((entry) => entry.id === model || entry.aliases.includes(model))?.thinking ?? [] }));
@@ -246,7 +246,7 @@ describe("the token limit of a tree, on a real Paseo daemon", { skip, timeout: 1
     await until(async () => (await h.agentsOf(lead.handle)).length === 0 && (await h.status()).unconfirmedMessages === 0, "the tree is quiet", 120_000);
     const used = (await treeOf(h, lead.handle)).budget.used;
 
-    // Trần đặt sát mức đã dùng, qua file cấu hình: daemon đọc nó lúc khởi động lại.
+    // The cap is set just above what was used, through the configuration file: the daemon reads it when it restarts.
     const set = await h.cli("config", "set", "limits.treeMaxTokens", String(used + 1));
     assert.equal(set.code, 0, set.err);
     await h.killTropero();
@@ -257,7 +257,7 @@ describe("the token limit of a tree, on a real Paseo daemon", { skip, timeout: 1
     for (const [i, provider] of providers.entries()) slow.push(await h.delegate(lead.handle, { agent_type: workerFor(provider), title: `Slow ${i + 1}`, task: hold(300, never[i] as string) }));
     await until(async () => (await h.agentsOf(lead.handle)).every((agent) => agent.state === "working"), "the slow agents are working", 90_000);
     const sessions = await h.agentsOf(lead.handle);
-    // Một việc ngắn kết thúc: mức dùng của nó đưa cây qua trần trong lúc các agent kia còn chạy.
+    // A short task ends: its usage takes the tree over the cap while the other agents still run.
     const quick = await h.delegate(lead.handle, { agent_type: workerFor(providers[0] as string), title: "Quick", task: hold(3, `QUICK-${nonce()}`) });
 
     for (const [i, agent] of slow.entries()) {
@@ -308,7 +308,7 @@ describe("the turn limit of a task, on a real Paseo daemon", { skip, timeout: 1_
         }),
       );
     }
-    // Lượt thứ nhất kết thúc bằng một câu hỏi: agent đang chờ thì không bị dừng vì trần.
+    // The first turn ends with a question: an agent waiting for an answer is not stopped by the cap.
     await until(async () => (await h.agentsOf(lead.handle)).every((agent) => agent.state === "blocked"), "every agent is paused on its question", 180_000);
     await sleep(15_000);
     assert.deepEqual((await h.agentsOf(lead.handle)).map((agent) => agent.state), providers.map(() => "blocked"), "an agent waiting for an answer is not stopped at the limit");
@@ -333,9 +333,9 @@ describe("the turn limit of a task, on a real Paseo daemon", { skip, timeout: 1_
 });
 
 describe("an agent whose context is compacted, on a real Paseo daemon", { skip: skip || (claude ? false : "needs a Claude provider"), timeout: 1_200_000 }, () => {
-  // Claude Code tự nén khi context gần đầy cửa sổ này: 60 000 token thì vài lần đọc file là tới.
-  // Lời của người không được chép cho agent ở ca này (B21), như ở ca thang câu hỏi: lời dặn Lead "thấy tin [tropero] thì chỉ trả lời NOTED"
-  // tới agent theo D24, và agent Claude Haiku đã trả lời NOTED cho chính lời giao của nó. Ca này đo việc nén context, không đo D24.
+  // Claude Code compacts itself when context nears this window: at 60 000 tokens a few file reads reach it.
+  // The person's words are not copied to the agent in this case (B21), as in the question ladder: the Lead's instruction "on a [tropero]
+  // message only answer NOTED" reaches the agent by D24, and a Claude Haiku agent answered NOTED to its own brief. This case measures compaction, not D24.
   const h = createHarness("compaction", {}, { config: { limits: { intentMaxChars: 0 } }, claudeSettings: { env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "60000" } } });
   before(() => h.start());
   after(() => h.stop({ measure: true }));
@@ -375,7 +375,7 @@ describe("tropero serve under its supervisor, on a real Paseo daemon", { skip, t
     const agents: string[] = [];
     for (const [i, provider] of providers.entries()) agents.push(await h.delegate(lead.handle, { agent_type: workerFor(provider), title: `Survive ${i + 1}`, task: hold(40, words[i] as string) }));
     await until(async () => (await h.agentsOf(lead.handle)).every((agent) => agent.state === "working"), "the agents are working", 90_000);
-    // Pi nối tới tool của tropero lúc tiến trình của nó khởi động và chỉ thử lại trong hơn một giây: chờ cho mọi agent nối xong.
+    // Pi connects to tropero's tools when its process starts and retries for just over a second: wait until every agent is connected.
     await sleep(10_000);
 
     const killed = h.daemonPid();
@@ -400,7 +400,7 @@ describe("a lead whose turn the agent host cuts short, on a real Paseo daemon", 
 
   it("is given the result it was reading again, exactly once, with a line saying so", async () => {
     const word = `CUT-${nonce()}`;
-    // Lượt đọc kết quả của Lead đủ dài để host khởi động lại ngay giữa lượt.
+    // The Lead's turn that reads the results is long enough for the host to restart in the middle of it.
     const lead = await h.openLead(
       "Reply with exactly READY and nothing else. The rest of this message is for you alone, the session I am typing to, not for any agent that works for you. Later, whenever a message starting with [tropero] arrives, first run the shell command `sleep 60` and wait for it to finish, then reply with exactly NOTED and nothing else.",
     );
@@ -418,7 +418,7 @@ describe("a lead whose turn the agent host cuts short, on a real Paseo daemon", 
     console.log(`[measure] how a real host reports the cut turn: ${/reading the message below \((.+?)\), so tropero/.exec(copies[1]?.text ?? "")?.[1]}`);
     assert.ok(copies[1]?.text.includes(word));
 
-    // Lượt đọc lại chạy trọn; không có lần giao thứ ba, và không ai bị khuyên đổi phiên.
+    // The re-read turn runs to the end; no third delivery, and nobody is advised to renew.
     await until(async () => (await h.host.getSession(lead.id))?.status === "idle" && (await h.status()).unconfirmedMessages === 0, "the lead finishes reading", 240_000);
     await sleep(20_000);
     assert.equal((await h.resultBlocks(lead.id, agent)).length, 2);

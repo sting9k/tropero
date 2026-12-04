@@ -1,11 +1,11 @@
 /**
- * Lượt chạy dài trên Paseo thật trước phát hành (D124): tropero chạy liên tục, cứ vài phút một việc nhỏ cho một agent thật, mỗi
- * giờ một lần đổi phiên của Lead và một lần dừng rồi cho chạy lại. Đo RSS của daemon và kích thước sổ cái theo thời gian.
+ * The long real run before a release (D124): tropero runs continuously, a small task for a real agent every few minutes, and every hour
+ * a renewal of the Lead and a halt and resume. Measures the daemon's RSS and the ledger's size over time.
  *
- * Không nằm trong `npm run test:paseo`: chạy tay, mất hàng giờ, tốn quota thật.
+ * Not part of `npm run test:paseo`: run by hand, it takes hours and real quota.
  *   TROPERO_PASEO_URL=… TROPERO_PASEO_PROVIDERS=… TROPERO_SOAK_MINUTES=180 node packages/cli/contract/soak.ts
- * `TROPERO_SOAK_EVERY_SECONDS` (240): quãng giữa hai việc. `TROPERO_SOAK_OUT`: file nhận mỗi mẫu một dòng JSON.
- * Thoát với mã 1 khi một điều kiện của D124 không đạt.
+ * `TROPERO_SOAK_EVERY_SECONDS` (240): time between two tasks. `TROPERO_SOAK_OUT`: file that gets one JSON line per sample.
+ * Exits 1 when a condition of D124 is not met.
  */
 import { appendFileSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
@@ -16,9 +16,9 @@ const MINUTE = 60_000;
 const minutes = Number(process.env.TROPERO_SOAK_MINUTES ?? 180);
 const everyMs = Number(process.env.TROPERO_SOAK_EVERY_SECONDS ?? 240) * 1000;
 const out = process.env.TROPERO_SOAK_OUT ?? null;
-/** RSS được so với mốc này: sau 15 phút đầu, hoặc sau một phần năm của một lượt ngắn. */
+/** RSS is compared with this mark: after the first 15 minutes, or after a fifth of a short run. */
 const baselineAt = Math.min(15 * MINUTE, (minutes * MINUTE) / 5);
-/** RSS cuối không vượt mốc quá chừng này (D124). */
+/** The final RSS may not exceed the mark by more than this (D124). */
 const RSS_GROWTH_MAX = 1.25;
 
 if (skip) {
@@ -35,7 +35,7 @@ interface Sample {
   rssMb: number;
   heapMb: number;
   ledgerKb: number;
-  /** Chỗ các dòng của sổ cái đang chiếm: không tính trang trống và file WAL, hai thứ làm kích thước file nhảy theo nhịp dọn. */
+  /** Without free pages and the WAL file, which make the file size jump with each clean-up. */
   usedKb: number;
   given: number;
   done: number;
@@ -54,7 +54,6 @@ const started = Date.now();
 const until = started + minutes * MINUTE;
 const elapsed = () => Math.round((Date.now() - started) / MINUTE);
 let lead = await h.openPassiveLead();
-/** Phiên host hiện tại của Lead: nó đổi sau mỗi lần `tropero renew`. */
 const leadSession = async () => {
   const id = (await h.status()).sessions.find((session) => session.handle === lead.handle)?.hostSessionId;
   return id ? asHostSessionId(id) : null;
@@ -76,7 +75,7 @@ try {
         problem(`task ${given.length + 1} was not accepted: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
-    // Việc xong khi kết quả của nó đã vào một lượt của Lead; quá 10 phút mà chưa thì là một việc không có kết cục.
+    // A task is done when its result entered a turn of the Lead; not within 10 minutes, it is a task with no outcome.
     const current = await leadSession();
     for (const task of given.filter((entry) => !entry.done)) {
       const blocks = current ? await h.resultBlocks(current, task.agent).catch(() => []) : [];
@@ -88,7 +87,7 @@ try {
     }
     if (Date.now() >= nextHourly && given.every((entry) => entry.done)) {
       nextHourly += 60 * MINUTE;
-      // Mỗi giờ: dừng mọi phiên rồi cho chạy lại, và đổi phiên của Lead. Kết quả cũ nằm ở phiên cũ, nên chỉ làm khi không việc nào dở.
+      // Every hour: halt everything and resume, and renew the Lead. Old results are in the old session, so only when no task is in progress.
       for (const argv of [["halt", "--all"], ["resume", "--all"], ["renew", lead.handle]]) {
         const done = await h.cli(...argv);
         if (done.code !== 0) problem(`tropero ${argv.join(" ")} failed: ${done.err.trim()}`);
@@ -117,7 +116,7 @@ try {
     await sleep(5_000);
   }
 
-  // Chờ các việc cuối, rồi xét ba điều kiện của D124.
+  // Wait for the last tasks, then check the three conditions of D124.
   const deadline = Date.now() + 10 * MINUTE;
   while (given.some((entry) => !entry.done) && Date.now() < deadline) {
     const current = await leadSession();

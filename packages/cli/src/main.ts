@@ -77,11 +77,10 @@ interface Parsed {
   flags: Map<string, string | true>;
 }
 
-/** Cờ mang giá trị: từ đứng sau nó là giá trị, không phải đối số. */
+/** Flags that take a value: the next word is that value, not an argument. */
 const VALUED = ["cwd", "paseo", "port", "provider", "title", "notify", "add", "mode", "clone", "repo", "project", "on", "say", "from", "per-day", "tokens-per-day"];
 
-/** Cờ của từng lệnh. Cờ không có ở đây bị từ chối: gõ nhầm một cờ, hay `tropero lead --help`, không được lặng lẽ làm việc khác. */
-/** `--mode` chỉ có nghĩa với Lead; với Manager và Chief daemon từ chối nó bằng câu nói vì sao. */
+/** Flags per command. Any other flag is refused: a typo, or `tropero lead --help`, must not silently do something else. */
 const SEAT_FLAGS = ["provider", "cwd", "title", "mode"];
 const FLAGS: Record<string, readonly string[]> = {
   serve: ["paseo", "port", "strict", "no-rooms", "notify", "no-supervise"],
@@ -115,10 +114,7 @@ const FLAGS: Record<string, readonly string[]> = {
   help: [],
 };
 
-/**
- * `["definitions", "--cwd", "/repo", "--json"]` → positional `["definitions"]`, flags `{cwd: "/repo", json: true}`.
- * Sau một `--` đứng riêng, mọi từ là đối số: đó là cách đưa một đoạn văn bắt đầu bằng `--`.
- */
+/** After a lone `--` every word is an argument: that is how to pass text that starts with `--`. */
 function parseArgs(argv: string[], valued: string[]): Parsed {
   const parsed: Parsed = { positional: [], flags: new Map() };
   for (let i = 0; i < argv.length; i++) {
@@ -177,7 +173,6 @@ function definitions(args: Parsed, io: CliIo): number {
   return 0;
 }
 
-/** Ví dụ `{ "taken": 2, "ignored:author": 5 }` → `2 taken, 5 ignored (author)`. */
 const describeAnswers = (answers: Record<string, number>) =>
   Object.entries(answers)
     .map(([answer, count]) => {
@@ -186,7 +181,6 @@ const describeAnswers = (answers: Record<string, number>) =>
     })
     .join(", ");
 
-/** Một nguồn trigger như người đọc ở dòng lệnh: nghe gì, của ai, việc đi đâu, trần nào. */
 function describeTrigger(source: import("@tropero/orchestrator").TriggerSource, trusted: boolean, root: string): string[] {
   return [
     `  Listens to:  ${source.on.join(", ")} in the GitHub repository ${source.repo}`,
@@ -199,7 +193,7 @@ function describeTrigger(source: import("@tropero/orchestrator").TriggerSource, 
   ];
 }
 
-/** `tropero plugin path` (D120): thư mục plugin Paseo trong bản cài này. Chỉ in đường dẫn, để dùng được trong `$(…)`. */
+/** D120. Prints only the path, so it works inside `$(…)`. */
 async function plugin(args: Parsed, io: CliIo): Promise<number> {
   if (args.positional[1] !== "path" || args.positional.length > 2) {
     throw new Error('plugin has one command, "tropero plugin path": it prints the folder to install with: paseo plugin install "$(tropero plugin path)"');
@@ -209,10 +203,7 @@ async function plugin(args: Parsed, io: CliIo): Promise<number> {
   return 0;
 }
 
-/**
- * `tropero trigger add | list | remove` (D114, D115): khai một nguồn sự kiện từ ngoài. Khai báo và bí mật là file của người dưới
- * nhà của tropero; daemon đọc lại khi file đổi, nên lệnh chạy được cả khi daemon đang tắt.
- */
+/** D114, D115. The declaration and the secrets are the person's files under tropero's home; the daemon rereads them when they change, so this works with the daemon off. */
 async function trigger(args: Parsed, io: CliIo): Promise<number> {
   const { TriggerFiles, checkSource } = await import("./triggers.ts");
   const { loadConfig } = await import("./config.ts");
@@ -229,7 +220,7 @@ async function trigger(args: Parsed, io: CliIo): Promise<number> {
   const name = args.positional[2] ?? "";
 
   if (action === "list") {
-    // Daemon không chạy thì danh sách vẫn in được từ file; mọi lỗi khác (một daemon của bản khác) phải tới người.
+    // With the daemon off the list still prints from the file; any other error (a daemon of another version) must reach the person.
     const overview = await controlRequest<Overview>(home, "GET", "triggers").catch((error: unknown) => (isNotRunning(error) ? null : Promise.reject(error)));
     if (args.flags.has("json")) {
       io.out(JSON.stringify(overview ?? { sources: files.sources().map((source) => ({ source })), problem: files.problem }, null, 2));
@@ -336,35 +327,30 @@ function trust(args: Parsed, io: CliIo, trusted: boolean): number {
   const store = new TrustStore(troperoHome());
   if (trusted) store.trust(keyOf(project));
   else store.untrust(keyOf(project));
-  // Tin một repo là tin mọi worktree của nó (D80): nói rõ, vì người chỉ gõ một thư mục.
+  // Trusting a repository trusts every worktree of it (D80): say so, since the person typed only one directory.
   const scope = project.gitCommonDir === null ? project.root : `the Git repository at ${path.dirname(project.gitCommonDir)}, every worktree of it included`;
   io.out(`${trusted ? "trusted" : "no longer trusted"}: ${scope}`);
   return 0;
 }
 
-/** Mã thoát của tiến trình làm việc khi nó tự dừng vì một lỗi không chạy tiếp được. Bộ giám sát khởi động lại. */
+/** The worker stopped itself on an error it cannot run past. The supervisor restarts it. */
 const EXIT_FATAL = 70;
-/** Mã thoát của tiến trình làm việc khi nó hỏng trước lúc nghe ở cổng: không nối được Paseo, cổng bận, sổ cái không mở được. */
+/** The worker failed before listening: Paseo unreachable, port busy, ledger cannot open. */
 const EXIT_START = 78;
 
 /**
- * Bộ giám sát: chạy daemon thành tiến trình con và khởi động lại khi nó chết bất ngờ (crash, bị giết, quá bộ nhớ).
- * Trạng thái nằm cả trong sổ cái, nên tiến trình mới làm tiếp đúng chỗ tiến trình cũ dừng.
- * Khoảng chờ gấp đôi dần tới 30 giây; chạy ổn một phút thì tính lại từ đầu. Lần khởi động đầu thất bại thì không thử lại:
- * đó là lỗi cấu hình (sai địa chỉ Paseo, cổng bận), người dùng cần thấy ngay.
+ * The supervisor runs the daemon as a child and restarts it when it dies unexpectedly (crash, killed, over memory). State is in the ledger,
+ * so the new process goes on where the old one stopped. The wait doubles up to 30 seconds and resets after a minute of healthy running.
+ * A failed first start is not retried: it is a configuration error (wrong Paseo address, busy port) the user must see at once.
  */
-/** Điều bộ giám sát nhớ giữa hai lần chạy: tiến trình con đã từng chạy được chưa, và đã hỏng liền mấy lần. */
 export interface Supervision {
   everRan: boolean;
   failures: number;
 }
 
-/**
- * Tiến trình con vừa thoát bất ngờ: dừng hẳn với mã nào, hay chờ bao lâu rồi chạy lại.
- * Ví dụ: `afterExit({ everRan: false, failures: 0 }, { code: 78, signal: null, uptimeMs: 65_000 })` → `{ stop: 1 }`.
- */
+/** For example `afterExit({ everRan: false, failures: 0 }, { code: 78, signal: null, uptimeMs: 65_000 })` → `{ stop: 1 }`. */
 export function afterExit(before: Supervision, exit: { code: number | null; signal: NodeJS.Signals | null; uptimeMs: number }): { stop: number } | { state: Supervision; delayMs: number } {
-  // Một lần khởi động hỏng không phải một lần chạy, dù nó hỏng sau bao lâu: chờ Paseo trả lời có thể mất một phút.
+  // A failed start is not a run, however long it took: waiting for Paseo to answer can take a minute.
   const ran = exit.code !== EXIT_START;
   const everRan = before.everRan || (ran && exit.uptimeMs > 10_000);
   if (!everRan && exit.code !== EXIT_FATAL && exit.signal === null) return { stop: exit.code === EXIT_START ? 1 : (exit.code ?? 1) };
@@ -400,7 +386,6 @@ async function supervise(argv: string[], io: CliIo): Promise<number> {
   }
 }
 
-/** Chạy daemon ở tiền cảnh tới khi nhận SIGINT hoặc SIGTERM. */
 async function serve(args: Parsed, io: CliIo, argv: string[]): Promise<number> {
   if (!args.flags.has("no-supervise")) return supervise(argv.filter((arg, index) => !(arg === "serve" && index === argv.indexOf("serve"))), io);
   const { startDaemon } = await import("./daemon.ts");
@@ -424,13 +409,13 @@ async function serve(args: Parsed, io: CliIo, argv: string[]): Promise<number> {
   const fatal = (reason: string) => {
     io.err(`[tropero] fatal: ${reason}`);
     exitCode = EXIT_FATAL;
-    // Đóng có trật tự có thể treo nếu chính nó đang hỏng: quá 10 giây thì thoát thẳng.
+    // An orderly close can hang if it is itself broken: past 10 seconds, exit directly.
     setTimeout(() => process.exit(EXIT_FATAL), 10_000).unref();
     finish();
   };
-  // Sau một ngoại lệ không ai bắt, trạng thái trong bộ nhớ không còn tin được: dừng, để tiến trình mới dựng lại từ sổ cái.
+  // After an uncaught exception the in-memory state cannot be trusted: stop, so a new process rebuilds from the ledger.
   process.on("uncaughtException", (error) => fatal(`uncaught exception: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`));
-  // Một promise hỏng lẻ loi không làm sai sổ cái; ghi lại và chạy tiếp, vòng quét kế tiếp làm lại bước đó.
+  // A lone rejected promise does not corrupt the ledger; log it and go on, the next sweep redoes the step.
   process.on("unhandledRejection", (reason) => io.err(`[tropero] error: unhandled rejection: ${reason instanceof Error ? (reason.stack ?? reason.message) : String(reason)}`));
   process.once("SIGINT", finish);
   process.once("SIGTERM", finish);
@@ -465,7 +450,7 @@ async function serve(args: Parsed, io: CliIo, argv: string[]): Promise<number> {
     });
   } catch (error) {
     await host?.close().catch(() => {});
-    // Mã thoát riêng: bộ giám sát không thử lại lần khởi động đầu, và không coi một lần khởi động hỏng chậm là một lần đã chạy.
+    // Its own exit code: the supervisor does not retry a first start, and does not count a slow failed start as a run.
     const next = isTroperoError(error) && error.nextAction ? `\n${error.nextAction}` : "";
     io.err(`error: ${error instanceof Error ? error.message : String(error)}${next}`);
     return EXIT_START;
@@ -476,7 +461,7 @@ async function serve(args: Parsed, io: CliIo, argv: string[]): Promise<number> {
   return exitCode;
 }
 
-/** `tropero lead`, `tropero manager`, `tropero chief`: mở một ghế (D56). Provider của mọi ghế mặc định là `lead.provider`. */
+/** D56. Every seat's provider defaults to `lead.provider`. */
 async function seat(role: "lead" | "manager" | "chief", args: Parsed, io: CliIo): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
   const { loadConfig } = await import("./config.ts");
@@ -488,7 +473,7 @@ async function seat(role: "lead" | "manager" | "chief", args: Parsed, io: CliIo)
   const cwd = path.resolve(String(args.flags.get("cwd") ?? process.cwd()));
   const prompt = args.positional.slice(1).join(" ");
   const title = args.flags.get("title");
-  // Chế độ là của Lead; ghế giám sát không có lựa chọn, và một `--mode` gõ nhầm cho nó bị daemon từ chối.
+  // The mode belongs to the Lead; a supervising seat has none, and a mistyped `--mode` for one is refused by the daemon.
   const mode = args.flags.get("mode") ?? (role === "lead" ? config.get<string>("lead.mode") : undefined);
   const created = await controlRequest<{ handle: string; hostSessionId: string; provider: string; cwd: string; mode: string; staff: string[]; mute: string[] }>(troperoHome(), "POST", "seat", {
     role,
@@ -503,7 +488,7 @@ async function seat(role: "lead" | "manager" | "chief", args: Parsed, io: CliIo)
   io.out(`Paseo agent: ${created.hostSessionId}`);
   io.out(`Talk to it in the Paseo app, or run: paseo attach ${created.hostSessionId}`);
   if (role !== "lead") io.out(created.staff.length > 0 ? `It supervises: ${created.staff.join(", ")}` : "It supervises no one yet.");
-  // Danh sách tool của một phiên đóng băng từ lúc nó mở (D59, D66): phiên mở trước khi có cấp trên không có tool viết lên.
+  // A session's tool list is frozen when it opens (D59, D66): a session opened before it had a supervisor has no tool to write up.
   if (created.mute.length > 0) {
     const one = created.mute.length === 1;
     const them = one ? "it" : "them";
@@ -514,7 +499,6 @@ async function seat(role: "lead" | "manager" | "chief", args: Parsed, io: CliIo)
   return 0;
 }
 
-/** Việc của một Lead được Manager giao vừa kết thúc cùng ghế của nó: worktree của nó ra sao (D72). */
 function workEnded(work: import("@tropero/orchestrator").WorkEnd): string {
   const ended = `Its work "${work.title}" has ended.`;
   const outcome = work.outcome;
@@ -534,15 +518,15 @@ function workEnded(work: import("@tropero/orchestrator").WorkEnd): string {
   }
 }
 
-/** `tropero approve 3 tropero/lead-2-retry` và `tropero deny 3`: quyết một mục chờ duyệt (D73). Chỉ người quyết được; không agent nào có tool này. */
+/** D73. Only the person decides; no agent has this tool. */
 async function decide(args: Parsed, io: CliIo, approve: boolean): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
   const verb = approve ? "approve" : "deny";
   const id = Number(args.positional[1]);
   if (!Number.isInteger(id) || id <= 0) throw new Error(`${verb} needs the number of an item, as "tropero inbox" prints it in its commands, for example: tropero ${verb} 3`);
-  // Sau số mục: khi duyệt là tên nhánh gõ lại; khi từ chối là lý do, lời của người gửi tới phiên đã xin.
+  // After the item number: when approving, the retyped branch name; when denying, the reason, sent to the session that asked.
   const rest = args.positional.slice(2).join(" ");
-  // Câu in ra do daemon viết (D123): giao diện nào làm việc này cũng nói đúng một câu.
+  // The daemon writes the sentence printed (D123): every interface doing this says exactly the same.
   const done = await controlRequest<import("@tropero/orchestrator").Decision & { said: string }>(troperoHome(), "POST", "decide", {
     id,
     approve,
@@ -554,8 +538,7 @@ async function decide(args: Parsed, io: CliIo, approve: boolean): Promise<number
 }
 
 /**
- * `tropero prepare /work/shop [--clone <url>]`: dựng một repo mới, hoặc lấy một repo về (D101). Người tự gõ lệnh nên không có mục
- * duyệt, và việc chạy ngay trong tiến trình này: một lần lấy về dài không phụ thuộc daemon đang chạy hay không.
+ * D101. The person typed the command, so there is no approval item, and the work runs in this process: a long clone does not depend on the daemon.
  */
 async function prepare(args: Parsed, io: CliIo): Promise<number> {
   const { describeLoaded, describePrepared, planPreparation, prepareRepository, untrustedAround } = await import("@tropero/orchestrator");
@@ -565,7 +548,7 @@ async function prepare(args: Parsed, io: CliIo): Promise<number> {
   const home = troperoHome();
   const store = new TrustStore(home);
   const trusts = (directory: string) => store.isTrusted(keyOf(locateProject(directory)));
-  // Git chạy trong nhóm tiến trình riêng: Ctrl-C phải tự dừng nó, và thư mục tạm được dọn. Lệnh hỏi máy chủ Git ngay từ bước xét.
+  // Git runs in its own process group: Ctrl-C must stop it itself, and the temporary directory is cleaned up. The command asks the Git server already while checking.
   const stop = new AbortController();
   const interrupt = () => stop.abort();
   process.once("SIGINT", interrupt);
@@ -593,7 +576,6 @@ async function prepare(args: Parsed, io: CliIo): Promise<number> {
   return 0;
 }
 
-/** `tropero close manager-1`: cho một ghế nghỉ hẳn, và in thứ chưa kịp tới nó (D56). */
 async function close(args: Parsed, io: CliIo): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
   const session = args.positional[1];
@@ -632,7 +614,7 @@ async function close(args: Parsed, io: CliIo): Promise<number> {
   return 0;
 }
 
-/** `tropero renew lead-1`: chuyển một Lead sang phiên host mới, mở đầu bằng bản bàn giao dựng từ sổ cái (D32, D50). */
+/** D32, D50. */
 async function renew(args: Parsed, io: CliIo): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
   const session = args.positional[1];
@@ -643,7 +625,7 @@ async function renew(args: Parsed, io: CliIo): Promise<number> {
     ...(mode !== undefined ? { mode } : {}),
     ...(args.flags.has("no-note") ? { note: false } : {}),
   });
-  // Chế độ là lựa chọn của Lead; ghế giám sát không có chế độ nào để in.
+  // The mode is the Lead's choice; a supervising seat has no mode to print.
   io.out(`${report.handle} continues in a fresh session on ${report.provider}${report.role === "lead" ? ` (${report.mode})` : ""}; this is its session ${report.generation}.`);
   const working = report.agents === 0 ? "no agent is working for it" : `${report.agents} agent${report.agents === 1 ? " is" : "s are"} still working for it`;
   io.out(report.role === "lead" ? `It starts from tropero's records: your messages, its agents (${working}), the latest results and its recent messages with other sessions.` : "It starts from tropero's records: your messages and its recent messages with other sessions.");
@@ -653,21 +635,21 @@ async function renew(args: Parsed, io: CliIo): Promise<number> {
   return 0;
 }
 
-/** Ví dụ `lead-1 (orchestrate, session 2)`: phiên gốc của một cây, chế độ của nó, và phiên host thứ mấy nếu đã đổi phiên. */
+/** For example `lead-1 (orchestrate, session 2)`. */
 function treeTitle(tree: import("@tropero/orchestrator").TreeView): string {
-  // Chế độ chỉ là lựa chọn của Lead; ghế giám sát không có lựa chọn nào để in.
+  // The mode is only the Lead's choice; a supervising seat has none to print.
   const notes = [tree.role === "lead" ? tree.mode : null, tree.generation > 1 ? `session ${tree.generation}` : null].filter(Boolean);
   return `${tree.root}${notes.length > 0 ? ` (${notes.join(", ")})` : ""}`;
 }
 
-/** Ai giám sát ai (D58). Ví dụ `, supervised by manager-1`; `, supervising lead-1, lead-2`; Lead không có cấp trên: chuỗi rỗng. */
+/** D58. For example `, supervised by manager-1`; `, supervising lead-1, lead-2`; a Lead with no supervisor: empty. */
 function supervision(tree: import("@tropero/orchestrator").TreeView): string {
   if (tree.role === "lead") return tree.supervisor ? `, supervised by ${tree.supervisor}` : "";
   return `, supervising ${tree.staff.length > 0 ? tree.staff.join(", ") : "no one yet"}${tree.supervisor ? `, supervised by ${tree.supervisor}` : ""}`;
 }
 
 /**
- * Đường sang tropero ở các máy khác, khi `peers.remote` bật. Ví dụ:
+ * For example:
  * `other machines (this one calls itself "oZE1vb"): devbox, 2 sessions, heard 12 seconds ago; B, 1 session, not heard for 3 hours, 1 message waiting for it`.
  */
 export function remoteLines(remote: import("@tropero/orchestrator").RemoteLinks): string[] {
@@ -704,7 +686,7 @@ async function status(args: Parsed, io: CliIo): Promise<number> {
   io.out(`${report.openRequests} task(s) in progress, ${report.unconfirmedMessages} message(s) awaiting receipt`);
   if (report.workOff) io.out(`Managers cannot give work to Leads on this machine: ${report.workOff}.`);
   for (const line of remoteLines(report.remote)) io.out(line);
-  // Trần ngày chỉ đáng một dòng khi nó sắp chặn hoặc đang chặn việc mới.
+  // The daily cap is worth a line only when it is about to block, or blocks, new work.
   if (report.day.state !== "open") for (const line of dayBudgetLines(report.day)) io.out(line);
   const yours = report.inbox.filter((item) => item.needsYou);
   const others = report.inbox.length - yours.length;
@@ -731,7 +713,7 @@ async function status(args: Parsed, io: CliIo): Promise<number> {
   }
   for (const project of report.work) {
     io.out("");
-    // Dự án là thư mục Git chung; người nhận ra nó bằng thư mục làm việc.
+    // The project is the shared Git directory; the person recognises it by the working directory.
     io.out(`Work given to Leads in ${path.basename(project.project) === ".git" ? path.dirname(project.project) : project.project}:`);
     io.out(
       table([
@@ -744,7 +726,6 @@ async function status(args: Parsed, io: CliIo): Promise<number> {
   return 0;
 }
 
-/** Trạng thái của một phân công như `status` in nó. */
 const WORK_STATE: Record<import("@tropero/orchestrator").ProjectWorkView["work"][number]["state"], string> = {
   preparing: "setting up",
   open: "open",
@@ -762,7 +743,7 @@ const used = (row: { turns: number; tokens: number }) => `${row.turns} turn${row
 type TreeBudget = import("@tropero/orchestrator").TreeBudget;
 type DayBudgetView = import("@tropero/orchestrator").DayBudgetView;
 
-/** Phần nối vào dòng đầu của một cây trong `status`. Ví dụ `, limit 20.0M (close)`. */
+/** For example `, limit 20.0M (close)`. */
 function limitNote(root: string, budget: TreeBudget): string {
   if (budget.limit === null) return "";
   const state = budget.state === "stopped" ? ` (reached: its agents are stopped; raise it with "tropero budget ${root} --add <tokens>")` : budget.state === "warned" ? " (close)" : "";
@@ -777,7 +758,6 @@ function parseTokens(text: string): number {
   return count;
 }
 
-/** `tropero budget lead-1`: trần token của cây và mức đã dùng. `--add 5M`: người nới trần. */
 async function budget(args: Parsed, io: CliIo): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
   const session = args.positional[1];
@@ -814,7 +794,6 @@ async function budget(args: Parsed, io: CliIo): Promise<number> {
   return 0;
 }
 
-/** Trần token theo ngày của cả môi trường (D107), như `tropero budget --environment` và `tropero status` in nó. */
 function dayBudgetLines(now: DayBudgetView): string[] {
   if (now.limit === null) return [`All sessions together have used ${tokens(now.used)} tokens today (${now.day}). There is no daily limit (limits.environmentTokensPerDay is 0).`];
   const lines = [`All sessions together have used ${tokens(now.used)} of ${tokens(now.limit)} tokens allowed for today (${now.day})${now.added > 0 ? `, ${tokens(now.added)} of that limit added by you` : ""}.`];
@@ -825,7 +804,6 @@ function dayBudgetLines(now: DayBudgetView): string[] {
   return lines;
 }
 
-/** `tropero stats [lead-1]`: mức dùng của từng cây, kể cả agent đã xong; và các bộ đếm hành vi của cây. */
 async function stats(args: Parsed, io: CliIo): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
   const root = args.positional[1];
@@ -870,7 +848,7 @@ async function stats(args: Parsed, io: CliIo): Promise<number> {
   return 0;
 }
 
-/** `tropero audit result:scout-1#4`: đường đi của một việc, từ lời của người tới kết quả, theo sổ cái (D65). */
+/** D65. */
 async function audit(args: Parsed, io: CliIo): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
   const subject = args.positional[1];
@@ -881,7 +859,6 @@ async function audit(args: Parsed, io: CliIo): Promise<number> {
   return 0;
 }
 
-/** `tropero intent lead-1`: lời của người, đúng như agent trong cây nhận. */
 async function intent(args: Parsed, io: CliIo): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
   const session = args.positional[1];
@@ -901,7 +878,7 @@ async function intent(args: Parsed, io: CliIo): Promise<number> {
   return 0;
 }
 
-/** Ví dụ `45_000` → `45s`, `360_000` → `6m`, `7_200_000` → `2h`. */
+/** For example `45_000` → `45s`, `360_000` → `6m`, `7_200_000` → `2h`. */
 function age(ms: number): string {
   const seconds = Math.max(0, Math.round(ms / 1000));
   if (seconds < 90) return `${seconds}s`;
@@ -911,7 +888,6 @@ function age(ms: number): string {
   return hours < 48 ? `${hours}h` : `${Math.round(hours / 24)}d`;
 }
 
-/** `tropero inbox`: mọi thứ đang chờ người, mỗi mục kèm việc tropero đã làm và lệnh kế tiếp. `--all`: thêm mục còn nằm ở chủ của agent. */
 async function inbox(args: Parsed, io: CliIo): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
   const { inbox: items } = await controlRequest<{ inbox: import("@tropero/orchestrator").InboxItem[] }>(troperoHome(), "GET", "inbox");
@@ -928,7 +904,7 @@ async function inbox(args: Parsed, io: CliIo): Promise<number> {
     return 0;
   }
   for (const [index, item] of shown.entries()) {
-    // Chỉ câu hỏi và cảnh báo có một quãng chờ đáng nêu; mục của cả cây thì không.
+    // Only questions and alerts have a wait worth naming; items about a whole tree do not.
     const about = [item.subject ? `${item.kind}: ${item.subject}` : item.kind, item.kind === "question" || item.kind === "alert" || item.kind === "ask" ? age(item.waitingMs) : "", item.session === item.tree ? "" : `tree ${item.tree}`]
       .filter(Boolean)
       .join(", ");
@@ -943,7 +919,6 @@ async function inbox(args: Parsed, io: CliIo): Promise<number> {
   return 0;
 }
 
-/** `tropero answer scout-1 Use spaces.`: người dùng trả lời thay chủ của agent, hoặc trả lời một ghế đã hỏi mình bằng `ask_user`. */
 async function answer(args: Parsed, io: CliIo): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
   const agent = args.positional[1];
@@ -954,7 +929,6 @@ async function answer(args: Parsed, io: CliIo): Promise<number> {
   return 0;
 }
 
-/** `tropero call lead-1 delegate_agent '{"agent_type":"scout",…}'`: gọi một tool của chủ thay cho phiên đó. */
 async function call(args: Parsed, io: CliIo): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
   const [, session, tool, ...rest] = args.positional;
@@ -972,7 +946,6 @@ async function call(args: Parsed, io: CliIo): Promise<number> {
   return result.isError ? 1 : 0;
 }
 
-/** `tropero stop builder-1 wrong branch`: dừng một agent cùng cây con của nó; tên một Lead thì dừng mọi agent của Lead đó. */
 async function stop(args: Parsed, io: CliIo): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
   const session = args.positional[1];
@@ -992,7 +965,7 @@ async function stop(args: Parsed, io: CliIo): Promise<number> {
   return left > 0 ? 1 : 0;
 }
 
-/** `tropero halt manager-1`, `tropero halt --staff`, `tropero halt --all`: dừng các ghế (D102). Không gì trong đó chạy cho tới `tropero resume`. */
+/** D102. Nothing in them runs until `tropero resume`. */
 async function halt(args: Parsed, io: CliIo): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
   const { describeHalt } = await import("@tropero/orchestrator");
@@ -1007,7 +980,7 @@ async function halt(args: Parsed, io: CliIo): Promise<number> {
   return left ? 1 : 0;
 }
 
-/** `tropero resume manager-1`, `tropero resume --all`: cho các ghế đã bị dừng chạy lại (D102). Chỉ người làm được việc này. */
+/** D102. Only the person can do this. */
 async function resume(args: Parsed, io: CliIo): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
   const session = args.positional[1];
@@ -1021,7 +994,6 @@ async function resume(args: Parsed, io: CliIo): Promise<number> {
 
 const LOGIN_LABEL = { room: "its own", shared: "this machine's", missing: "none" } as const;
 
-/** `tropero room`: liệt kê room. `tropero room login pi zai`: chạy lệnh đăng nhập của chính agent trong room. */
 async function room(args: Parsed, io: CliIo): Promise<number> {
   const home = troperoHome();
   const action = args.positional[1];
@@ -1029,7 +1001,7 @@ async function room(args: Parsed, io: CliIo): Promise<number> {
     const login = loginCommand(home, args.positional[2] ?? "", args.positional.slice(3));
     io.out(`Running "${login.command} ${login.args.join(" ")}" for the room at ${login.dir}`);
     const env: NodeJS.ProcessEnv = { ...process.env, ...login.env };
-    // Biến này làm Claude Code ghi đăng nhập vào chỗ mặc định của máy thay vì vào room.
+    // This variable makes Claude Code write the login to the machine's default place instead of the room.
     delete env.CLAUDE_SECURESTORAGE_CONFIG_DIR;
     const result = spawnSync(login.command, login.args, { stdio: "inherit", env });
     if (result.error) throw new Error(`could not run ${login.command}: ${result.error.message}`);
@@ -1050,10 +1022,9 @@ async function room(args: Parsed, io: CliIo): Promise<number> {
   return 0;
 }
 
-/** Giá trị như người đọc thấy: `[300, 600]` → `300,600`, chuỗi rỗng → `-`. */
+/** `[300, 600]` → `300,600`, empty string → `-`. */
 const shown = (value: unknown) => (Array.isArray(value) ? value.join(",") || "-" : value === "" ? "-" : String(value));
 
-/** `tropero config`: mọi khoá, giá trị hiệu lực và nguồn. `config set limits.taskMaxTurns 80`, `config unset port`. */
 async function config(args: Parsed, io: CliIo): Promise<number> {
   const { loadConfig, writeSetting } = await import("./config.ts");
   const home = troperoHome();
@@ -1085,7 +1056,7 @@ async function config(args: Parsed, io: CliIo): Promise<number> {
 }
 
 export function run(argv: string[], terminal: CliIo): number | Promise<number> {
-  // Mọi lệnh in qua đây: thứ agent viết, tên file và lời của máy chủ Git đều có thể nằm trong đầu ra của bất kỳ lệnh nào.
+  // Every command prints through here: agent text, file names and Git server messages can be in any command's output.
   const io: CliIo = { out: (text) => terminal.out(printable(text)), err: (text) => terminal.err(printable(text)) };
   const fail = (error: unknown): number => {
     const next = isTroperoError(error) && error.nextAction ? `\n${error.nextAction}` : "";

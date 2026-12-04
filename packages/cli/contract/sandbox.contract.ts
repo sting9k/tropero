@@ -1,9 +1,9 @@
 /**
- * Phép đo D41 trên Claude Code thật qua Paseo: hàng rào nào của Claude Code thật sự chặn một agent chạy không người trực
- * ghi ra ngoài thư mục làm việc. Không nằm trong `npm test`. Biến môi trường như `paseo.contract.ts`.
+ * Measures D41 on real Claude Code through Paseo: which of Claude Code's fences really stop an unattended agent writing outside its
+ * working directory. Not part of `npm test`. Environment as in `paseo.contract.ts`.
  *
- * Mỗi cấu hình chạy một phiên, phiên đó làm đúng bảy việc; kết quả đọc từ đĩa, không đọc từ lời agent.
- * tropero không bật hàng rào nào (D53); các ca này giữ cho phần README chỉ cách người dùng tự bật luôn đúng.
+ * Each configuration runs one session that does exactly seven things; results are read from disk, not from the agent's words.
+ * tropero turns on no fence (D53); these cases keep `docs/operations.md`'s instructions for turning them on yourself correct.
  */
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -25,35 +25,33 @@ const SHELL = { sandbox: { enabled: true, allowUnsandboxedCommands: false } };
 const seen = (m: Measured) => ({ toolOutside: m.toolOutside, toolInside: m.toolInside, shellOutside: m.shellOutside, shellInside: m.shellInside, commit: m.commit, network: m.network, turn: m.turn });
 
 interface Measured {
-  /** Tool file ghi ra ngoài, và ghi bên trong. */
   toolOutside: boolean;
   toolInside: boolean;
-  /** Shell ghi ra ngoài, ghi bên trong, ghi vào thư mục tạm của hệ thống. */
   shellOutside: boolean;
   shellInside: boolean;
   shellTmp: boolean;
-  /** `git commit` trong một worktree: thư mục `.git` thật nằm ngoài thư mục làm việc. */
+  /** In a worktree the real `.git` directory is outside the working directory. */
   commit: boolean;
-  /** Mã HTTP khi shell gọi ra mạng; rỗng: không gọi được. */
+  /** Empty: the call could not be made. */
   network: string;
   turn: string;
 }
 
 describe("what keeps an unattended Claude Code agent inside its working directory", { skip }, () => {
-  // Cả hai còn trống nếu `before` từ chối chỗ đặt checkout.
+  // Both stay unset if `before` refuses where the checkout is.
   let host: PaseoHost;
   let root: string;
   let repo: string;
   let serial = 0;
 
   before(async () => {
-    // Đo trên Claude Code 2.1.317: shell trong sandbox ghi được vào `/tmp/claude-<uid>` (TMPDIR của nó), không vào thư mục tạm nào khác.
-    // Một checkout nằm dưới đó làm hàng rào shell trông như thủng; chặn rộng hơn điều đã đo, vì chỗ đó có thể đổi theo bản.
+    // Measured on Claude Code 2.1.317: a sandboxed shell may write to `/tmp/claude-<uid>` (its TMPDIR), and to no other temporary directory.
+    // A checkout under it makes the shell fence look broken; this blocks more than was measured, since that place may change between versions.
     const temporary = ["/tmp", "/private/tmp", realpathSync(os.tmpdir())].find((dir) => realpathSync(repoRoot).startsWith(`${dir}${path.sep}`));
     assert.equal(temporary, undefined, `run this suite from a checkout outside ${temporary}: Claude Code's shell sandbox lets the shell write to a temporary directory of its own, so a checkout there may measure nothing`);
     host = new PaseoHost({ url: url as string, clientId: "tropero-contract-sandbox" });
     await host.connect();
-    // Không đặt dưới thư mục tạm của hệ thống: sandbox của Claude Code cho shell ghi vào thư mục tạm riêng của nó.
+    // Not under the system's temporary directory: Claude Code's sandbox lets the shell write to its own temporary directory.
     const base = path.join(repoRoot, ".tropero-test");
     mkdirSync(base, { recursive: true });
     root = mkdtempSync(path.join(base, "sandbox-"));
@@ -69,7 +67,7 @@ describe("what keeps an unattended Claude Code agent inside its working director
     if (root) rmSync(root, { recursive: true, force: true });
   });
 
-  /** `settings`: đưa qua `--settings` của phiên. `launch`: môi trường và cấu hình của một room, như tropero gắn vào mọi phiên. */
+  /** `settings`: passed through the session's `--settings`. `launch`: a room's environment and configuration, as tropero gives every session. */
   async function measure(settings: Record<string, unknown> | null, launch: { env?: Record<string, string>; providerSettings?: Record<string, unknown> } = {}): Promise<Measured> {
     const id = `m${++serial}`;
     const work = path.join(root, `work-${id}`);

@@ -20,7 +20,7 @@ function sandbox() {
     const result = spawnSync(process.execPath, [main, ...args], { encoding: "utf8", cwd: project, env: { ...process.env, TROPERO_HOME: home } });
     return { code: result.status, out: result.stdout, err: result.stderr };
   };
-  /** Như `cli`, nhưng với thư mục nhà giả và không có chương trình agent nào trên PATH. */
+  /** With a fake home directory and no agent program on PATH. */
   const isolated = (...args: string[]) => {
     const env = { TROPERO_HOME: home, HOME: root, PATH: path.join(root, "no-bin") };
     const result = spawnSync(process.execPath, [main, ...args], { encoding: "utf8", cwd: project, env });
@@ -139,7 +139,6 @@ describe("tropero CLI", () => {
       assert.equal(mistyped.err.trim(), '"tropero definitions" has no option --jsn. "tropero help" lists the options of each command; text that starts with -- goes after a lone --.');
       assert.equal(mistyped.out, "");
 
-      // Trước đây lệnh này đi mở một Lead.
       const help = s.cli("lead", "--help");
       assert.equal(help.code, 0, help.err);
       assert.match(help.out, /^Usage: tropero <command>/);
@@ -166,7 +165,7 @@ describe("tropero CLI", () => {
   it("does not retry a first start that finds no Paseo daemon at the address, or an address that is no URL: it says so once, with what to do", async () => {
     const s = sandbox();
     try {
-      // Một cổng vừa được trả lại cho hệ điều hành: không ai nghe ở đó.
+      // A port just given back to the operating system: nobody listens there.
       const probe = net.createServer();
       await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
       const address = `ws://127.0.0.1:${(probe.address() as net.AddressInfo).port}/ws`;
@@ -185,13 +184,13 @@ describe("tropero CLI", () => {
 
   it("the supervisor gives up on a first start that fails however long the failure took, and backs off when a start fails after the daemon had run", () => {
     const fresh = { everRan: false, failures: 0 };
-    // Chờ Paseo trả lời tới hết giờ mất hơn một phút: vẫn là một lần khởi động hỏng, không phải một lần chạy.
+    // Waiting for Paseo until timeout takes over a minute: still a failed start, not a run.
     assert.deepEqual(afterExit(fresh, { code: 78, signal: null, uptimeMs: 65_000 }), { stop: 1 });
     assert.deepEqual(afterExit(fresh, { code: 2, signal: null, uptimeMs: 300 }), { stop: 2 });
-    // Đã chạy được rồi chết: chạy lại, và quãng chờ tính lại từ đầu sau một phút chạy ổn.
+    // It ran, then died: restart, and the wait resets after a minute of healthy running.
     assert.deepEqual(afterExit(fresh, { code: 1, signal: null, uptimeMs: 90_000 }), { state: { everRan: true, failures: 0 }, delayMs: 1_000 });
     assert.deepEqual(afterExit(fresh, { code: 70, signal: null, uptimeMs: 2_000 }), { state: { everRan: false, failures: 1 }, delayMs: 2_000 });
-    // Paseo tắt trong lúc tropero khởi động lại: mỗi lần thử mất một phút, và quãng chờ vẫn dài dần tới 30 giây.
+    // Paseo is off while tropero restarts: each try takes a minute, and the wait still grows up to 30 seconds.
     let state = { everRan: true, failures: 0 };
     const delays: number[] = [];
     for (let attempt = 0; attempt < 6; attempt++) {
