@@ -48,13 +48,13 @@ export function overviewActs(trees: TreeView[], stoppedAll: boolean, day: DayBud
 }
 
 /**
- * What the user can do with one project (D128): any of `trust`, `untrust`, `lead`, `manager`, `chief`. A project has one Manager and
- * there is one Chief, so those are listed only while the place is free. For example a trusted repository with a Manager, while a
- * Chief is open: `["untrust", "lead"]`.
+ * What the user can do with one project (D128): any of `trust`, `untrust`, `lead`, `manager`, `chief`, `types` (read its agent
+ * types). A project has one Manager and there is one Chief, so those are listed only while the place is free. For example a trusted
+ * repository with a Manager, while a Chief is open: `["untrust", "lead", "types"]`.
  */
 export function projectActs(project: Pick<EnvironmentProject, "kind" | "trusted" | "seats">, chief: boolean): string[] {
   if (project.kind === "missing") return [];
-  return [project.trusted ? "untrust" : "trust", "lead", ...(project.seats.some((seat) => seat.role === "manager") ? [] : ["manager"]), ...(chief ? [] : ["chief"])];
+  return [project.trusted ? "untrust" : "trust", "lead", ...(project.seats.some((seat) => seat.role === "manager") ? [] : ["manager"]), ...(chief ? [] : ["chief"]), "types"];
 }
 
 export class Views {

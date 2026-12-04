@@ -6,6 +6,7 @@ This plugin shows what the tropero daemon on this machine knows, inside the Pase
 - **Sessions**: every Lead, Manager and Chief, the agents working for each, their state and tokens. Press a session to open it, or its `...` to renew, halt, resume, close, add tokens, or message and stop an agent.
 - **Projects**: every project, its sessions and work. Trust a project, and open a Lead, the Manager or the Chief in it.
 - **Waiting for you**: what `tropero inbox` lists. Approve or deny what only you can decide, and answer questions that wait for you.
+- **Triggers and rooms**: each trigger with what it took today; change or remove one. The rooms tropero's agents run in.
 - **tropero settings**: every setting, what waits for a restart, and a button that restarts tropero.
 
 A Claude session you open by hand in Paseo also gets tropero's tools, and becomes a Lead the first time it uses one.

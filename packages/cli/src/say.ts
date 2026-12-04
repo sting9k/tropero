@@ -194,3 +194,17 @@ export function saidSeat(created: SeatOpened): string {
   }
   return lines.join("\n");
 }
+
+const LOGIN_LABEL = { room: "its own", shared: "this machine's", missing: "none" } as const;
+
+/** What "tropero room" prints. `command`: how to give the room a login of its own, which runs the agent's own login at the command line. */
+export function roomsShown(rooms: Array<{ provider: string; login: keyof typeof LOGIN_LABEL; dir: string; notes: string[] }>) {
+  return {
+    rooms: rooms.map((room) => ({ provider: room.provider, login: LOGIN_LABEL[room.login], dir: room.dir, notes: room.notes, command: `tropero room login ${room.provider}` })),
+    notes: [
+      "Agents started by tropero use these directories instead of your own agent configuration.",
+      "Anything you put in a room (instructions, settings, skills) applies to every tropero agent of that kind.",
+      'The skills named "tropero-..." in a room are tropero\'s own playbooks: the daemon writes them again at every start.',
+    ],
+  };
+}

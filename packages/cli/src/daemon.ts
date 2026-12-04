@@ -15,8 +15,8 @@ import { Rooms } from "@tropero/rooms";
 import { Runtime } from "@tropero/runtime";
 
 import { DEFAULT_MAX_RSS_MB, DEFAULT_PORT, changedOnScreen, loadConfig, settingsView, type Config } from "./config.ts";
-import { setSetting, setTrust } from "./files.ts";
-import { dayBudgetLines, parseTokens, remoteLines, said, saidClose, saidDayRaised, saidHalt, saidRenew, saidResume, saidSeat, stopLines, treeRaisedLines } from "./say.ts";
+import { definitionsShown, listTriggers, putTrigger, removeTrigger, setSetting, setTrust } from "./files.ts";
+import { dayBudgetLines, parseTokens, remoteLines, roomsShown, said, saidClose, saidDayRaised, saidHalt, saidRenew, saidResume, saidSeat, stopLines, treeRaisedLines } from "./say.ts";
 import { TriggerFiles } from "./triggers.ts";
 import { VERSION } from "./version.ts";
 
@@ -138,6 +138,8 @@ function tokensOf(value: unknown): unknown {
     throw new TroperoError({ category: "invalid_request", operation: "control.budget", message: (error as Error).message });
   }
 }
+
+const TRIGGER_ADD = 'A trigger is added at the command line, which prints its secret once: tropero trigger add <name> --repo <owner/name> --on <event> --say "<your standing instruction>"';
 
 const megabytes = (bytes: number) => Math.round(bytes / 1024 / 1024);
 
@@ -395,7 +397,40 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         if (req.method === "GET" && route === "intent") return send(200, { intent: await orchestrator.intentOf(query.get("session") ?? "") });
         if (req.method === "GET" && route === "audit") return send(200, { audit: orchestrator.auditOf(query.get("subject") ?? "") });
         if (req.method === "GET" && route === "inbox") return send(200, { inbox: orchestrator.inbox() });
-        if (req.method === "GET" && route === "triggers") return send(200, { ...orchestrator.triggerOverview(), problem: triggerFiles.problem });
+        if (req.method === "GET" && route === "triggers") {
+          const overview = { ...orchestrator.triggerOverview(), problem: triggerFiles.problem };
+          return send(200, { ...overview, ...listTriggers(options.home, overview, port), add: TRIGGER_ADD });
+        }
+        if (req.method === "POST" && route === "trigger/change") {
+          const body = (await readBody(req)) as Record<string, unknown>;
+          const text = (key: string) => (typeof body[key] === "string" ? (body[key] as string) : undefined);
+          if (typeof body.name !== "string") throw new TroperoError({ category: "invalid_request", operation: "control.trigger", message: '"name" is required.' });
+          // Only what "tropero trigger add --replace" changes without a new secret: the app has no place to show one (D128).
+          const put = putTrigger(
+            options.home,
+            body.name,
+            { say: text("say"), from: text("from"), perDay: text("perDay"), tokensPerDay: text("tokensPerDay"), auto: typeof body.auto === "boolean" ? body.auto : undefined },
+            { replace: true, cwd: options.home, keepSecret: true, port },
+          );
+          log(`the user changed the trigger ${body.name}`);
+          return send(200, { said: put.lines.join("\n") });
+        }
+        if (req.method === "POST" && route === "trigger/remove") {
+          const body = (await readBody(req)) as { name?: unknown };
+          if (typeof body.name !== "string") throw new TroperoError({ category: "invalid_request", operation: "control.trigger", message: '"name" is required.' });
+          const done = removeTrigger(options.home, body.name);
+          log(`the user removed the trigger ${body.name}`);
+          return send(200, { said: done });
+        }
+        if (req.method === "GET" && route === "rooms") {
+          const listed = roomsShown(await (rooms ?? new Rooms({ home: options.home })).all());
+          return send(200, rooms ? listed : { ...listed, notes: ["Rooms are off (--no-rooms, or the setting rooms): agents run with this machine's own agent configuration.", ...listed.notes] });
+        }
+        if (req.method === "GET" && route === "definitions") {
+          const cwd = query.get("cwd");
+          if (!cwd) throw new TroperoError({ category: "invalid_request", operation: "control.definitions", message: '"cwd" is required.' });
+          return send(200, definitionsShown(options.home, cwd));
+        }
         if (req.method === "POST" && route === "renew") {
           const body = (await readBody(req)) as { session?: unknown; mode?: unknown; note?: unknown };
           if (typeof body.session !== "string") {

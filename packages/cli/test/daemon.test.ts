@@ -141,7 +141,7 @@ describe("tropero daemon", () => {
         return { seat: now.seat, projects: now.projects.map((project) => [project.root, project.trusted, project.seats.map((seat) => seat.handle), project.acts]) };
       };
       const post = (route: string, body: unknown) => controlRequest<{ said: string }>(s.home, "POST", route, body).then((done) => done.said, (error: Error) => `refused: ${error.message}`);
-      assert.deepEqual(await listed(), { seat: { provider: "", mode: "flexible", modes: ["flexible", "orchestrate"] }, projects: [[root, false, ["lead-1"], ["trust", "lead", "manager", "chief"]]] });
+      assert.deepEqual(await listed(), { seat: { provider: "", mode: "flexible", modes: ["flexible", "orchestrate"] }, projects: [[root, false, ["lead-1"], ["trust", "lead", "manager", "chief", "types"]]] });
 
       assert.deepEqual((await controlRequest<Listed>(s.home, "GET", "projects")).acts, ["lead", "manager", "chief", "trust"], "in a folder that is not in the list");
       assert.equal(await post("seat", { role: "manager", cwd: root }), 'refused: A manager needs a provider and a model, for example "claude/claude-sonnet-5-5".');
@@ -153,13 +153,13 @@ describe("tropero daemon", () => {
       assert.match(await post("seat", { role: "lead", cwd: root, provider: " fake/other ", mode: "flexible" }), /^lead-3 is ready on fake\/other in \S+\n/);
       assert.match(await post("seat", { role: "manager", cwd: root }), /^manager-1 is ready on fake\/model in \S+ \(it supervises: it reads, and cannot change files or run commands\)\n(.+\n)+It supervises: lead-1, lead-2, lead-3$/);
       assert.match(await post("seat", { role: "chief", cwd: root }), /^chief-1 is ready /);
-      assert.deepEqual((await listed()).projects, [[root, false, ["chief-1", "manager-1", "lead-1", "lead-2", "lead-3"], ["trust", "lead"]]]);
+      assert.deepEqual((await listed()).projects, [[root, false, ["chief-1", "manager-1", "lead-1", "lead-2", "lead-3"], ["trust", "lead", "types"]]]);
       assert.deepEqual((await controlRequest<Listed>(s.home, "GET", "projects")).acts, ["lead", "manager", "trust"], "there is one Chief");
       assert.equal(await post("seat", { role: "manager", cwd: root }), `refused: manager-1 is already the Manager of this project (the directory ${root}).`);
 
       assert.equal(await post("trust", { dir: root, trusted: true }), `trusted: ${root}`);
       assert.equal((await s.cli("trust", root)).out, `trusted: ${root}`);
-      assert.deepEqual((await listed()).projects, [[root, true, ["chief-1", "manager-1", "lead-1", "lead-2", "lead-3"], ["untrust", "lead"]]]);
+      assert.deepEqual((await listed()).projects, [[root, true, ["chief-1", "manager-1", "lead-1", "lead-2", "lead-3"], ["untrust", "lead", "types"]]]);
       assert.equal(await post("trust", { dir: root, trusted: false }), `no longer trusted: ${root}`);
       assert.equal((await listed()).projects[0]?.[1], false);
       assert.equal(await post("trust", { dir: root }), 'refused: "dir" and true or false in "trusted" are required.');
@@ -1088,6 +1088,80 @@ describe("tropero daemon", () => {
       assert.deepEqual([JSON.parse(readFileSync(path.join(s.home, "triggers.json"), "utf8")), JSON.parse(readFileSync(path.join(s.home, "trigger-secrets.json"), "utf8"))], [{ sources: [] }, {}]);
       assert.equal((await s.cli("trigger", "remove", "issues")).err, 'error: No trigger is called "issues". "tropero trigger list" shows the ones there are.');
       rmSync(repo, { recursive: true, force: true });
+    } finally {
+      await s.cleanup();
+    }
+  });
+
+  it("lists the triggers over the control API in the lines of \"tropero trigger list\" with what can be done with each, changes and removes one in the command line's words, and never makes a secret there", async () => {
+    const s = await sandbox();
+    try {
+      const repo = realpathSync(mkdtempSync(path.join(os.tmpdir(), "tropero-trigger-")));
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
+      const daemon = await s.start();
+      const port = daemon.info.port;
+      await s.cli("trigger", "add", "issues", "--repo", "acme/shop", "--project", repo, "--on", "issues.opened", "--say", "Reproduce it.", "--provider", "fake/model", "--from", "alice");
+      const secrets = () => readFileSync(path.join(s.home, "trigger-secrets.json"), "utf8");
+      const before = secrets();
+      type Listed = { shown: Array<{ name: string; url: string; lines: string[]; form: unknown; acts: string[] }>; notes: string[]; problem: string | null; add: string };
+      const listed = () => controlRequest<Listed>(s.home, "GET", "triggers");
+      const post = (route: string, body: unknown) => controlRequest<{ said: string }>(s.home, "POST", route, body).then((done) => done.said, (error: Error) => `refused: ${error.message}`);
+
+      const first = (await listed()).shown[0];
+      assert.deepEqual([first?.name, first?.url, first?.form, first?.acts], ["issues", `http://127.0.0.1:${port}/hooks/issues`, { say: "Reproduce it.", perDay: "20", tokensPerDay: "20.0M", from: "alice" }, ["auto", "change", "remove"]]);
+      // The same lines as the command prints, which adds the name and the address above them and an empty line below.
+      const printed = (await s.cli("trigger", "list")).out.split("\n");
+      assert.deepEqual(first?.lines, printed.slice(1, printed.indexOf("")));
+      assert.ok(first?.lines.some((line) => line.startsWith("  Today:       0 passed the checks")), "what the running daemon counted is there");
+      assert.match((await listed()).add, /^A trigger is added at the command line, which prints its secret once: tropero trigger add <name> /);
+
+      const changed = await post("trigger/change", { name: "issues", auto: true, perDay: "3", tokensPerDay: "0", from: "" });
+      assert.deepEqual(changed.split("\n").filter((line) => !line.startsWith("  Listens") && !line.startsWith("  Project") && !line.startsWith("  You said") && !line.startsWith("  Manager")), [
+        'Changed the trigger "issues".',
+        "  Written by:  someone GitHub marks as the owner of the repository, a member of the organization that owns it, or a collaborator invited to it",
+        "  Each event:  goes to the project's Manager without asking you (--auto)",
+        "  Limits:      3 events a day",
+        `Its secret and its address (http://127.0.0.1:${port}/hooks/issues) are unchanged.`,
+      ]);
+      assert.deepEqual((await listed()).shown[0]?.acts, ["ask", "change", "remove"]);
+      assert.equal(await post("trigger/change", { name: "issues", perDay: "many" }), "refused: --per-day is a whole number from 1 to 1000: the most events the trigger takes in one day.");
+      assert.match(await post("trigger/change", { name: "pulls", say: "Review it." }), /^refused: No trigger is called "pulls"\. A trigger is added at the command line, which prints its secret once: tropero trigger add pulls /);
+      // A trigger whose secret was lost: the command line would make a new one and print it; the app cannot show it, so nothing is made.
+      writeFileSync(path.join(s.home, "trigger-secrets.json"), "{}", { mode: 0o600 });
+      assert.match(await post("trigger/change", { name: "issues", auto: false }), /^refused: The trigger "issues" has no secret that can be used, and a new one is shown only at the command line\. /);
+      assert.deepEqual([secrets(), (await listed()).shown[0]?.acts], ["{}", ["remove"]]);
+      writeFileSync(path.join(s.home, "trigger-secrets.json"), before, { mode: 0o600 });
+
+      const removed = await post("trigger/remove", { name: "issues" });
+      assert.match(removed, /^Removed the trigger "issues" and its secret\. .*\nRemove the webhook in the repository's settings as well, /);
+      assert.equal(await post("trigger/remove", { name: "issues" }), 'refused: No trigger is called "issues". "tropero trigger list" shows the ones there are.');
+      assert.deepEqual([(await listed()).shown, (await listed()).notes], [[], [(await s.cli("trigger", "list")).out]]);
+      rmSync(repo, { recursive: true, force: true });
+      assert.deepEqual(s.log.filter((line) => line.startsWith("error")), []);
+    } finally {
+      await s.cleanup();
+    }
+  });
+
+  it("shows the rooms and a folder's agent types over the control API as \"tropero room\" and \"tropero definitions\" print them", async () => {
+    const s = await sandbox();
+    try {
+      await s.start();
+      type Rooms = { rooms: Array<{ provider: string; login: string; dir: string; notes: string[]; command: string }>; notes: string[] };
+      const rooms = await controlRequest<Rooms>(s.home, "GET", "rooms");
+      assert.deepEqual(rooms.rooms.map((room) => [room.provider, room.dir, room.command]), [["claude", path.join(s.home, "rooms", "claude"), "tropero room login claude"], ["pi", path.join(s.home, "rooms", "pi"), "tropero room login pi"]]);
+      assert.equal(rooms.notes[0], "Agents started by tropero use these directories instead of your own agent configuration.");
+      assert.ok(rooms.rooms.every((room) => ["its own", "this machine's", "none"].includes(room.login)));
+
+      type Types = { trusted: boolean; rows: string[][]; notes: string[] };
+      const types = await controlRequest<Types>(s.home, "GET", `definitions?cwd=${encodeURIComponent(s.home)}`);
+      const printed = (await s.cli("definitions", "--cwd", s.home)).out.split("\n");
+      assert.ok(types.rows.length > 0 && types.rows.every((row) => row.length === 6));
+      assert.deepEqual(types.rows.map((row) => row[0]), printed.slice(1, 1 + types.rows.length).map((line) => line.split(/\s+/)[0]));
+      assert.deepEqual(types.notes, printed.slice(printed.indexOf("") + 1));
+      assert.equal(types.trusted, false);
+      const none = await controlRequest<Types>(s.home, "GET", "definitions").catch((error: Error) => error.message);
+      assert.equal(none, '"cwd" is required.');
     } finally {
       await s.cleanup();
     }

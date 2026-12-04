@@ -1,12 +1,11 @@
 import { spawn, spawnSync } from "node:child_process";
-import { realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { isTroperoError, printable } from "@tropero/core";
-import { TrustStore, keyOf, loadRoster, locateProject, projectRoot, resolveRosterDirs, troperoHome, type AgentDefinition } from "@tropero/definitions";
+import { TrustStore, keyOf, locateProject, troperoHome } from "@tropero/definitions";
 import { Rooms, loginCommand } from "@tropero/rooms";
 
-import { setSetting, setTrust } from "./files.ts";
-import { age, dayBudgetLines, parseTokens, remoteLines, stopLines, tokens, treeRaisedLines, type Stopped } from "./say.ts";
+import { definitionsShown, listTriggers, putTrigger, removeTrigger, setSetting, setTrust } from "./files.ts";
+import { age, dayBudgetLines, parseTokens, remoteLines, roomsShown, stopLines, tokens, treeRaisedLines, type Stopped } from "./say.ts";
 import { VERSION } from "./version.ts";
 
 const USAGE = `Usage: tropero <command> [options]
@@ -146,53 +145,16 @@ function table(rows: string[][]): string {
   return rows.map((row) => row.map((cell, column) => cell.padEnd(widths[column] ?? 0)).join("  ").trimEnd()).join("\n");
 }
 
-function definitionRow(definition: AgentDefinition): string[] {
-  return [
-    definition.name,
-    definition.enabled ? "yes" : "no",
-    definition.provider ? `${definition.provider}${definition.model ? `/${definition.model}` : ""}` : "(inherit)",
-    definition.capabilities ? definition.capabilities.join(",") || "(none)" : "(all)",
-    definition.agents.join(",") || "-",
-    definition.sources.map((source) => source.layer).join(" < "),
-  ];
-}
-
 function definitions(args: Parsed, io: CliIo): number {
-  const cwd = String(args.flags.get("cwd") ?? process.cwd());
-  const resolved = resolveRosterDirs({ cwd });
-  const roster = loadRoster(resolved.dirs);
-  const list = [...roster.definitions.values()].sort((a, b) => a.name.localeCompare(b.name));
+  const listed = definitionsShown(troperoHome(), String(args.flags.get("cwd") ?? process.cwd()));
   if (args.flags.has("json")) {
-    io.out(JSON.stringify({ project: resolved.project.root, trusted: resolved.trusted, layers: roster.layers, definitions: list }, null, 2));
+    io.out(JSON.stringify({ project: listed.project, trusted: listed.trusted, layers: listed.layers, definitions: listed.definitions }, null, 2));
     return 0;
   }
-  io.out(table([["NAME", "ENABLED", "PROVIDER", "CAPABILITIES", "AGENTS", "LAYERS"], ...list.map(definitionRow)]));
+  io.out(table([["NAME", "ENABLED", "PROVIDER", "CAPABILITIES", "AGENTS", "LAYERS"], ...listed.rows]));
   io.out("");
-  for (const layer of roster.layers) io.out(`${layer.layer}: ${layer.files} file(s) in ${layer.dir}`);
-  if (!resolved.trusted) {
-    io.out(`project and private layers skipped: ${resolved.project.root} is not trusted (run "tropero trust")`);
-  }
+  for (const note of listed.notes) io.out(note);
   return 0;
-}
-
-const describeAnswers = (answers: Record<string, number>) =>
-  Object.entries(answers)
-    .map(([answer, count]) => {
-      const [result, reason] = answer.split(":");
-      return `${count} ${result}${reason ? ` (${reason.replaceAll("_", " ")})` : ""}`;
-    })
-    .join(", ");
-
-function describeTrigger(source: import("@tropero/orchestrator").TriggerSource, trusted: boolean, root: string): string[] {
-  return [
-    `  Listens to:  ${source.on.join(", ")} in the GitHub repository ${source.repo}`,
-    `  Written by:  ${source.from.length > 0 ? source.from.join(", ") : "someone GitHub marks as the owner of the repository, a member of the organization that owns it, or a collaborator invited to it"}`,
-    `  Project:     ${root}${trusted ? "" : ` (not trusted: each event is held until you run "tropero trust ${root}", and an event held before that must be delivered again)`}`,
-    `  You said:    "${source.say}"`,
-    `  Each event:  ${source.auto ? "goes to the project's Manager without asking you (--auto)" : 'waits for your approval in "tropero inbox"'}`,
-    `  Limits:      ${source.perDay} ${source.perDay === 1 ? "event" : "events"} a day${source.tokensPerDay > 0 ? `; ${tokens(source.tokensPerDay)} tokens a day across the project's sessions, counted from the day's first event` : ""}`,
-    `  Manager:     the one open in the project; when none is, tropero opens one on ${source.provider}`,
-  ];
 }
 
 /** D120. Prints only the path, so it works inside `$(…)`. */
@@ -207,17 +169,11 @@ async function plugin(args: Parsed, io: CliIo): Promise<number> {
 
 /** D114, D115. The declaration and the secrets are the user's files under tropero's home; the daemon rereads them when they change, so this works with the daemon off. */
 async function trigger(args: Parsed, io: CliIo): Promise<number> {
-  const { TriggerFiles, checkSource } = await import("./triggers.ts");
+  const { TriggerFiles } = await import("./triggers.ts");
   const { loadConfig } = await import("./config.ts");
   const { controlRequest, isNotRunning } = await import("./daemon.ts");
   type Overview = import("@tropero/orchestrator").TriggerOverview & { problem: string | null };
   const home = troperoHome();
-  const files = new TriggerFiles(home);
-  const trust = new TrustStore(home);
-  const placeOf = (directory: string) => {
-    const project = keyOf(locateProject(directory));
-    return { root: projectRoot(project), trusted: trust.isTrusted(project) };
-  };
   const action = args.positional[1] ?? "list";
   const name = args.positional[2] ?? "";
 
@@ -225,102 +181,57 @@ async function trigger(args: Parsed, io: CliIo): Promise<number> {
     // With the daemon off the list still prints from the file; any other error (a daemon of another version) must reach the user.
     const overview = await controlRequest<Overview>(home, "GET", "triggers").catch((error: unknown) => (isNotRunning(error) ? null : Promise.reject(error)));
     if (args.flags.has("json")) {
+      const files = new TriggerFiles(home);
       io.out(JSON.stringify(overview ?? { sources: files.sources().map((source) => ({ source })), problem: files.problem }, null, 2));
       return 0;
     }
-    if (files.problem) io.err(files.problem);
-    const sources = files.sources();
-    if (sources.length === 0) {
-      if (!files.problem) io.out('No trigger is set up. Add one with: tropero trigger add <name> --repo <owner/name> --on <event> --say "<your standing instruction>"');
-      return files.problem ? 1 : 0;
-    }
-    const port = loadConfig(home).get<number>("port");
-    for (const source of sources) {
-      const place = placeOf(source.project);
-      io.out(`${source.name}  http://127.0.0.1:${port}/hooks/${source.name}`);
-      for (const line of describeTrigger(source, place.trusted, place.root)) io.out(line);
-      if (!files.problem && files.secretOf(source.name) === null) {
-        io.out(`  Secret:      none that can be used in ${files.secretsPath} (missing, or shorter than 16 characters), so every delivery is refused. Run "tropero trigger remove ${source.name}", add the trigger again, and set its new secret in the webhook.`);
-      }
-      const seen = overview?.sources.find((entry) => entry.source.name === source.name);
-      if (seen) {
-        const { today } = seen;
-        const took = today.taken + today.asked + today.acted;
-        io.out(
-          `  Today:       ${took} passed the checks${took > 0 ? ` (${today.acted} passed on to a Manager, ${today.asked} put to you, ${today.taken} not acted on yet)` : ""}, ${today.held} held${seen.tokensToday > 0 ? `; ${tokens(seen.tokensToday)} tokens used in the project since today's first event` : ""}`,
-        );
-        io.out(`  Next event:  ${overview?.stopped && source.auto ? 'is held: you halted every session with "tropero halt --all"; "tropero resume --all" lifts that' : seen.manager ? `goes to ${seen.manager}` : "opens a Manager"}`);
-        io.out(`  Deliveries since the daemon started: ${describeAnswers(seen.answers) || "none"}`);
-      }
+    const listed = listTriggers(home, overview, loadConfig(home).get<number>("port"));
+    if (listed.problem) io.err(listed.problem);
+    for (const entry of listed.shown) {
+      io.out(`${entry.name}  ${entry.url}`);
+      for (const line of entry.lines) io.out(line);
       io.out("");
     }
-    if (!overview) io.out('The daemon is not running: deliveries are refused until "tropero serve" runs.');
-    else if (overview.unknown > 0) io.out(`${overview.unknown} ${overview.unknown === 1 ? "delivery" : "deliveries"} since the daemon started went to an address no trigger has.`);
-    return 0;
+    for (const note of listed.notes) io.out(note);
+    return listed.shown.length === 0 && listed.problem ? 1 : 0;
   }
 
   if (action === "remove") {
-    if (!files.remove(name)) throw new Error(`No trigger is called "${name}". "tropero trigger list" shows the ones there are.`);
-    io.out(`Removed the trigger "${name}" and its secret. Deliveries to its address are refused from now on, and an event from it that still waits in "tropero inbox" is not passed on if you approve it.`);
-    io.out("Remove the webhook in the repository's settings as well, or stop the forwarder: GitHub keeps sending until then.");
+    io.out(removeTrigger(home, name));
     return 0;
   }
 
   if (action !== "add") throw new Error('trigger takes "add", "list" or "remove", for example: tropero trigger list');
   const text = (key: string) => (typeof args.flags.get(key) === "string" ? (args.flags.get(key) as string) : undefined);
-  const listed = (key: string) => text(key)?.split(",").map((entry) => entry.trim()).filter(Boolean);
-  const replace = args.flags.has("replace");
-  const before = replace ? files.sources().find((entry) => entry.name === name) : undefined;
-  const config = loadConfig(home);
-  const directory = path.resolve(text("project") ?? before?.project ?? process.cwd());
-  if (!statSync(directory, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`There is no folder at ${directory}.`);
-  if (locateProject(directory).gitCommonDir === null) {
-    throw new Error(`${directory} is not inside a Git repository. The events of a trigger go to the Manager of a project, and a Manager works by giving each piece of work to a Lead on a branch of its own.`);
-  }
-  const provider = text("provider") ?? before?.provider ?? config.get<string>("lead.provider");
-  if (typeof provider !== "string" || !provider.includes("/")) {
-    throw new Error('trigger add needs --provider <provider/model> for the Manager it opens, for example "--provider claude/claude-sonnet-5-5"; or set it once with: tropero config set lead.provider <provider/model>');
-  }
-  const tokenLimit = text("tokens-per-day");
-  const source = checkSource({
+  const put = putTrigger(
+    home,
     name,
-    repo: text("repo") ?? before?.repo,
-    project: realpathSync(directory),
-    on: listed("on") ?? before?.on,
-    say: text("say") ?? before?.say,
-    from: listed("from") ?? before?.from,
-    auto: args.flags.has("auto") ? true : args.flags.has("no-auto") ? false : (before?.auto ?? false),
-    perDay: text("per-day") === undefined ? before?.perDay : Number(text("per-day")),
-    tokensPerDay: tokenLimit === undefined ? before?.tokensPerDay : tokenLimit.trim() === "0" ? 0 : parseTokens(tokenLimit),
-    provider,
-  });
-  const secret = files.add(source, { replace });
-  const place = placeOf(source.project);
-  const url = `http://127.0.0.1:${config.get<number>("port")}/hooks/${source.name}`;
-  io.out(`${replace ? "Changed" : "Added"} the trigger "${source.name}".`);
-  for (const line of describeTrigger(source, place.trusted, place.root)) io.out(line);
-  const types = (entry: { on: string[] }) => [...new Set(entry.on.map((event) => event.split(".")[0] as string))];
-  if (secret === null) {
-    io.out(`Its secret and its address (${url}) are unchanged.`);
-    if (before && before.repo !== source.repo) io.out(`Add the webhook to ${source.repo}, with the same secret: deliveries from ${before.repo} are ignored from now on.`);
-    const added = before ? types(source).filter((type) => !types(before).includes(type)) : [];
-    if (added.length > 0) io.out(`The webhook must now also send: ${added.join(", ")} (its events in the repository's settings, or --events of your forwarder).`);
-    if (before && (before.say !== source.say || before.repo !== source.repo || before.project !== source.project)) {
-      io.out('An event that arrived before this change is not passed on any more: approving it in "tropero inbox" does nothing. Deliver it again from the repository\'s webhook settings if you still want it.');
-    }
-    return 0;
-  }
+    {
+      project: text("project"),
+      provider: text("provider"),
+      repo: text("repo"),
+      on: text("on"),
+      say: text("say"),
+      from: text("from"),
+      auto: args.flags.has("auto") ? true : args.flags.has("no-auto") ? false : undefined,
+      perDay: text("per-day"),
+      tokensPerDay: text("tokens-per-day"),
+    },
+    { replace: args.flags.has("replace"), cwd: process.cwd() },
+  );
+  for (const line of put.lines) io.out(line);
+  if (put.secret === null) return 0;
   io.out("");
-  io.out(`Its secret, shown this once: ${secret}`);
+  io.out(`Its secret, shown this once: ${put.secret}`);
   io.out("");
   io.out("tropero listens on this machine only. Carry GitHub's deliveries to that address in one of two ways. Use one, not both: two webhooks deliver each event twice.");
   io.out("  a. A tunnel or proxy of yours, and a webhook you add in the repository (Settings, Webhooks):");
-  io.out(`       Payload URL   the address at which your tunnel exposes ${url}`);
+  io.out(`       Payload URL   the address at which your tunnel exposes ${put.url}`);
   io.out("       Content type  application/json");
   io.out("       Secret        the secret above");
-  io.out(`       Events        ${types(source).join(", ")}`);
+  io.out(`       Events        ${put.types.join(", ")}`);
   io.out("  b. GitHub's own forwarder, which adds a webhook of its own while it runs (an extension of gh, made for trying things out):");
-  io.out(`       gh webhook forward --repo=${source.repo} --events=${types(source).join(",")} --url=${url} --secret=<the secret>`);
+  io.out(`       gh webhook forward --repo=${put.source.repo} --events=${put.types.join(",")} --url=${put.url} --secret=<the secret>`);
   return 0;
 }
 
@@ -866,8 +777,6 @@ async function resume(args: Parsed, io: CliIo): Promise<number> {
   return 0;
 }
 
-const LOGIN_LABEL = { room: "its own", shared: "this machine's", missing: "none" } as const;
-
 async function room(args: Parsed, io: CliIo): Promise<number> {
   const home = troperoHome();
   const action = args.positional[1];
@@ -888,11 +797,10 @@ async function room(args: Parsed, io: CliIo): Promise<number> {
     io.out(JSON.stringify(rooms, null, 2));
     return 0;
   }
-  io.out(table([["ROOM", "LOGIN", "DIRECTORY"], ...rooms.map((entry) => [entry.provider, LOGIN_LABEL[entry.login], entry.dir])]));
-  for (const entry of rooms) for (const note of entry.notes) io.out(`\n${entry.provider}: ${note}`);
-  io.out("\nAgents started by tropero use these directories instead of your own agent configuration.");
-  io.out("Anything you put in a room (instructions, settings, skills) applies to every tropero agent of that kind.");
-  io.out('The skills named "tropero-..." in a room are tropero\'s own playbooks: the daemon writes them again at every start.');
+  const listed = roomsShown(rooms);
+  io.out(table([["ROOM", "LOGIN", "DIRECTORY"], ...listed.rooms.map((entry) => [entry.provider, entry.login, entry.dir])]));
+  for (const entry of listed.rooms) for (const note of entry.notes) io.out(`\n${entry.provider}: ${note}`);
+  io.out(`\n${listed.notes.join("\n")}`);
   return 0;
 }
 

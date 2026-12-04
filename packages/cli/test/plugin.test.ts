@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -284,7 +285,7 @@ describe("tropero's Paseo plugin, against a running tropero", () => {
       const first = await read();
       assert.deepEqual(first.seat, { provider: "fake/model", mode: "flexible", modes: ["flexible", "orchestrate"] });
       assert.deepEqual(first.acts, ["lead", "manager", "chief", "trust"]);
-      assert.deepEqual(first.projects.map((project) => [project.name, project.root, project.kind, project.trusted, project.seats.map((seat) => seat.handle), project.acts]), [[path.basename(root), root, "folder", false, ["lead-1"], ["trust", "lead", "manager", "chief"]]]);
+      assert.deepEqual(first.projects.map((project) => [project.name, project.root, project.kind, project.trusted, project.seats.map((seat) => seat.handle), project.acts]), [[path.basename(root), root, "folder", false, ["lead-1"], ["trust", "lead", "manager", "chief", "types"]]]);
 
       const opened = await said("seat.open", { role: "lead", cwd: root, mode: "orchestrate", title: "Shop", prompt: "Say hello." });
       assert.match(opened.said, /^lead-2 is ready on fake\/model in \S+ \(orchestrate: it reads and delegates, and cannot change files or run commands\)\nPaseo agent: fake_2\n/);
@@ -292,7 +293,7 @@ describe("tropero's Paseo plugin, against a running tropero", () => {
       assert.ok((await s.received("fake_2")).some((text) => text.includes("Say hello.")), "the first message reaches the new session");
       assert.deepEqual(await said("seat.open", { role: "lead", cwd: root, mode: "fast" }), { ok: false, said: 'Unknown Lead mode "fast". Use one of: flexible, orchestrate.' });
       assert.match((await said("seat.open", { role: "chief", cwd: root })).said, /^chief-1 is ready on fake\/model .*\nIt supervises: lead-1, lead-2$/s);
-      assert.deepEqual((await read()).projects[0]?.acts, ["trust", "lead", "manager"], "there is one Chief, so no second one is offered");
+      assert.deepEqual((await read()).projects[0]?.acts, ["trust", "lead", "manager", "types"], "there is one Chief, so no second one is offered");
 
       assert.deepEqual(await said("project.trust", { dir: root, trusted: true }), { ok: true, said: (await s.cli("trust", root)).out });
       assert.deepEqual([(await read()).projects[0]?.trusted, (await read()).projects[0]?.acts[0]], [true, "untrust"]);
@@ -334,6 +335,46 @@ describe("tropero's Paseo plugin, against a running tropero", () => {
       assert.deepEqual(await said("restart", {}), { ok: true, said: "tropero is restarting. It reads its settings again, and every session goes on where it was. The screens read again in a few seconds." });
       await until(() => restarts === 1, "tropero asks its supervisor for the restart");
       assert.deepEqual(s.log.filter((line) => line.startsWith("error")), []);
+    } finally {
+      await s.cleanup();
+    }
+  });
+
+  it("shows the triggers, the rooms and a project's agent types as their commands print them, and changes and removes a trigger without a secret ever reaching the app", async () => {
+    const s = await sandbox();
+    try {
+      const repo = realpathSync(mkdtempSync(path.join(os.tmpdir(), "tropero-plugin-trigger-")));
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
+      await s.start();
+      const added = await s.cli("trigger", "add", "issues", "--repo", "acme/shop", "--project", repo, "--on", "issues.opened", "--say", "Reproduce it.", "--provider", "fake/model");
+      const secret = /shown this once: ([0-9a-f]{64})/.exec(added.out)?.[1] as string;
+      const p = await plugin(s);
+      type Read = { ok: true; data: { shown: Array<{ name: string; lines: string[]; form: { say: string }; acts: string[] }>; notes: string[]; problem: string | null; add: string } };
+      const read = async () => (await p.rpc<Read>("triggers.read")).data;
+      const said = (name: string, input: unknown) => p.rpc<{ ok: boolean; said: string }>(name, input);
+      const first = await read();
+      assert.deepEqual([first.shown.map((trigger) => [trigger.name, trigger.form.say, trigger.acts]), first.problem], [[["issues", "Reproduce it.", ["auto", "change", "remove"]]], null]);
+      assert.ok(first.shown[0]?.lines.includes('  Each event:  waits for your approval in "tropero inbox"'));
+      assert.equal(JSON.stringify(first).includes(secret), false, "the secret is not in what the screen reads");
+
+      const changed = await said("trigger.change", { name: "issues", say: "Reproduce it, then propose a fix.", perDay: "5", tokensPerDay: "1M", from: "alice" });
+      assert.ok(changed.ok && changed.said.startsWith('Changed the trigger "issues".\n') && changed.said.includes('\n  You said:    "Reproduce it, then propose a fix."\n') && !changed.said.includes(secret), changed.said);
+      assert.deepEqual(await said("trigger.change", { name: "issues", auto: true, tokensPerDay: "lots" }), { ok: false, said: '"lots" is not a number of tokens; write for example 5000000, 500k or 5M' });
+      assert.equal((await said("trigger.change", { name: "issues", auto: true })).ok, true);
+      assert.deepEqual((await read()).shown[0]?.acts, ["ask", "change", "remove"]);
+      assert.deepEqual(await said("trigger.remove", { name: "issues" }), { ok: true, said: 'Removed the trigger "issues" and its secret. Deliveries to its address are refused from now on, and an event from it that still waits in "tropero inbox" is not passed on if you approve it.\nRemove the webhook in the repository\'s settings as well, or stop the forwarder: GitHub keeps sending until then.' });
+      assert.deepEqual([(await read()).shown, (await read()).notes.length], [[], 1]);
+
+      type Rooms = { ok: true; data: { rooms: Array<{ provider: string; login: string; command: string }>; notes: string[] } };
+      const rooms = (await p.rpc<Rooms>("rooms.read")).data;
+      assert.deepEqual(rooms.rooms.map((room) => [room.provider, room.command]), [["claude", "tropero room login claude"], ["pi", "tropero room login pi"]]);
+      assert.equal(rooms.notes.length, 3);
+      type Types = { ok: true; data: { rows: string[][]; notes: string[] } } | { ok: false; why: string };
+      const types = await p.rpc<Types>("definitions.read", { cwd: repo });
+      assert.ok(types.ok && types.data.rows.some((row) => row[0] === "generalist") && types.data.notes.at(-1)?.startsWith("project and private layers skipped: "));
+      const missing = await p.rpc<Types>("definitions.read", { cwd: path.join(repo, "no-such-folder") });
+      assert.ok(!missing.ok && missing.why !== "", "a folder that is gone is answered with tropero's reason, not with a broken screen");
+      rmSync(repo, { recursive: true, force: true });
     } finally {
       await s.cleanup();
     }

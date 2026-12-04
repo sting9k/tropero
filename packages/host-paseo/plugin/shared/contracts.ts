@@ -185,6 +185,43 @@ export const configWrite = defineRpc({ name: "config.write", input: z.object({ k
 
 export const restart = defineRpc({ name: "restart", input: z.object({}), output: outcome });
 
+/** `GET /control/triggers`: `lines` are the lines "tropero trigger list" prints for the trigger; `form` is what its form starts with. */
+export const trigger = z.object({
+  name: z.string(),
+  url: z.string(),
+  lines: z.array(z.string()),
+  form: z.object({ say: z.string(), perDay: z.string(), tokensPerDay: z.string(), from: z.string() }),
+  acts: z.array(z.string()),
+});
+
+export const triggersRead = defineRpc({
+  name: "triggers.read",
+  input: z.object({}),
+  output: reading(z.object({ shown: z.array(trigger), notes: z.array(z.string()), problem: z.string().nullable(), add: z.string() })),
+});
+
+// `tropero trigger add <name> --replace`, with what it changes without a new secret. Each text is as the user typed it.
+export const triggerChange = defineRpc({
+  name: "trigger.change",
+  input: z.object({ name: z.string(), auto: z.boolean().optional(), say: z.string().optional(), perDay: z.string().optional(), tokensPerDay: z.string().optional(), from: z.string().optional() }),
+  output: outcome,
+});
+
+export const triggerRemove = defineRpc({ name: "trigger.remove", input: z.object({ name: z.string() }), output: outcome });
+
+export const roomsRead = defineRpc({
+  name: "rooms.read",
+  input: z.object({}),
+  output: reading(z.object({ rooms: z.array(z.object({ provider: z.string(), login: z.string(), dir: z.string(), notes: z.array(z.string()), command: z.string() })), notes: z.array(z.string()) })),
+});
+
+// `tropero definitions --cwd <dir>`. A row: name, enabled, provider, capabilities, agents, layers.
+export const definitionsRead = defineRpc({
+  name: "definitions.read",
+  input: z.object({ cwd: z.string() }),
+  output: reading(z.object({ rows: z.array(z.array(z.string())), notes: z.array(z.string()) })),
+});
+
 export const attachAnswer = z.discriminatedUnion("attach", [
   z.object({ attach: z.literal(true), url: z.string(), token: z.string(), prompt: z.string() }),
   z.object({ attach: z.literal(false), why: z.string() }),
@@ -196,6 +233,7 @@ export type InboxItem = z.infer<typeof inboxItem>;
 export type Overview = z.infer<typeof overview>;
 export type Project = z.infer<typeof project>;
 export type Projects = z.infer<typeof projects>;
+export type Trigger = z.infer<typeof trigger>;
 export type Setting = z.infer<typeof setting>;
 export type Said = z.infer<typeof outcome>;
 export type TreeEvent = z.infer<(typeof treeWatch)["event"]>;

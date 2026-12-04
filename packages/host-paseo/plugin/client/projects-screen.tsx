@@ -4,9 +4,9 @@ import { Loading, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { View } from "react-native";
-import { projectTrust, projectsRead, seatOpen, type Project, type Projects } from "../shared/contracts.ts";
+import { definitionsRead, projectTrust, projectsRead, seatOpen, type Project, type Projects } from "../shared/contracts.ts";
 import { age } from "../shared/text.ts";
-import { Button, Card, Confirm, Heading, Line, Notice, TROPERO, useAct, type Asking } from "./parts.tsx";
+import { Button, Card, Confirm, Heading, Line, Notice, TROPERO, useAct, type Asking, type Theme } from "./parts.tsx";
 
 const KIND: Record<string, string> = { git: "Git repository", folder: "folder, not a Git repository", missing: "the folder no longer exists" };
 const ROLE: Record<string, string> = { lead: "Lead", manager: "Manager", chief: "Chief" };
@@ -17,6 +17,26 @@ const OPEN: Record<string, { label: string; title: string; lines: string[] }> = 
   chief: { label: "Open the Chief", title: "Open the Chief", lines: ["The Chief supervises the Managers, and the Leads of projects without one. There is one Chief; it reads, and cannot change files or run commands."] },
 };
 
+/** `tropero definitions --cwd <folder>`: the agent types a session in that folder can delegate to. Read when the user asks for it. */
+function AgentTypes({ theme, cwd }: { theme: Theme; cwd: string }) {
+  const read = useRpc(definitionsRead);
+  const listed = useQuery({ queryKey: [TROPERO, "definitions", cwd], queryFn: () => read({ cwd }) });
+  if (listed.data === undefined) return <Line theme={theme} muted>{listed.isError ? listed.error.message : "Reading the agent types."}</Line>;
+  if (!listed.data.ok) return <Line theme={theme} muted>{listed.data.why}</Line>;
+  return (
+    <View style={{ gap: 4 }}>
+      {listed.data.data.rows.map(([name, enabled, provider, capabilities, agents, layers]) => (
+        <Line key={name} theme={theme}>{`${name}${enabled === "yes" ? "" : " (off)"}: on ${provider}; capabilities ${capabilities}; may start ${agents}; from ${layers}`}</Line>
+      ))}
+      {listed.data.data.notes.map((note) => (
+        <Line key={note} theme={theme} muted>
+          {note}
+        </Line>
+      ))}
+    </View>
+  );
+}
+
 /**
  * `tropero status --environment` with its buttons (D128): every project Paseo or tropero knows, the sessions and the work in each,
  * trusting it, and opening a Lead, the Manager or the Chief there. A button is drawn only for an action tropero lists in `acts`.
@@ -25,6 +45,7 @@ export function ProjectsScreen({ theme, layout }: PluginScreenProps) {
   const read = useRpc(projectsRead);
   const listed = useQuery({ queryKey: [TROPERO, "projects"], queryFn: () => read({}), refetchInterval: 10_000 });
   const [asking, setAsking] = useState<Asking | null>(null);
+  const [types, setTypes] = useState<string | null>(null);
   const close = (ok: boolean) => (ok ? setAsking(null) : undefined);
   const trusting = useAct(useRpc(projectTrust), close);
   const opening = useAct(useRpc(seatOpen), close);
@@ -72,6 +93,7 @@ export function ProjectsScreen({ theme, layout }: PluginScreenProps) {
       ))}
       {acts.includes("trust") ? <Button theme={theme} small tone="plain" label="Trust" onPress={() => setAsking(trust(project))} /> : null}
       {project && acts.includes("untrust") ? <Button theme={theme} small tone="plain" label="Stop trusting" onPress={() => setAsking(untrust(project))} /> : null}
+      {project && acts.includes("types") ? <Button theme={theme} small tone="plain" label={types === project.root ? "Hide agent types" : "Agent types"} onPress={() => setTypes(types === project.root ? null : project.root)} /> : null}
     </View>
   );
 
@@ -104,6 +126,7 @@ export function ProjectsScreen({ theme, layout }: PluginScreenProps) {
             </Line>
           ))}
           {buttons(project.acts, project)}
+          {types === project.root ? <AgentTypes theme={theme} cwd={project.root} /> : null}
         </Card>
       ))}
       {now.moreProjects > 0 ? <Line theme={theme} muted>{`${now.moreProjects} more project(s) are not shown. "tropero status --environment <part of a name>" finds one.`}</Line> : null}
