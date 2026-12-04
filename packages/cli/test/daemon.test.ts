@@ -431,7 +431,9 @@ describe("tropero daemon", () => {
 
       await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
       const lead = await s.mcpFor("fake_1");
-      await lead.callTool({ name: "delegate_agent", arguments: { agent_type: "scout", acceptance: ["The task is done."], title: "Needs a decision", task: "[[sleep:30]] Reply with exactly WAITING and nothing else." } });
+      // The agent asks during its first turn, as a real one does. A turn that ended at once would be nudged until the task fails and
+      // its token is revoked, which a slow machine reaches before the question.
+      await lead.callTool({ name: "delegate_agent", arguments: { agent_type: "scout", acceptance: ["The task is done."], title: "Needs a decision", task: "[[sleep:2000]] Reply with exactly WAITING and nothing else." } });
       const agent = await s.mcpFor("fake_2");
       assert.deepEqual((await agent.listTools()).tools.map((tool) => tool.name), ["report_result", "await_owner", "notify_owner", "attach_handoff", "read_evidence"]);
       const asked = await agent.callTool({ name: "await_owner", arguments: { question: "Tabs or spaces?" } });
