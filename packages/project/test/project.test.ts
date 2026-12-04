@@ -23,6 +23,16 @@ async function waitFor(holds: () => boolean): Promise<void> {
   }
 }
 
+/** Signal 0 only asks. A killed process still answers it until it is reaped, so wait for it to stop answering. */
+const ended = (pid: number) => () => {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch {
+    return true;
+  }
+};
+
 const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
 const FULL = {
@@ -146,7 +156,7 @@ describe("a declared command", () => {
     assert.equal(outcome.verdict, "timed_out");
     assert.ok(Date.now() - started < 10_000);
     const child = Number(readFileSync(path.join(cwd, "child.pid"), "utf8"));
-    assert.throws(() => process.kill(child, 0), "the process it left in the background is gone too");
+    await waitFor(ended(child));
   });
 
   it("does not see variables of tropero's own process that carry credentials or steer Git", async () => {
@@ -168,18 +178,7 @@ describe("a declared command", () => {
     const left = await run(cwd, "sleep 30 & echo $!; exit 0");
     assert.deepEqual([left.verdict, left.exitCode], ["pass", 0]);
     assert.ok(left.durationMs < 5_000, `judged after ${left.durationMs} ms`);
-    // A killed process can linger for a moment until it is reaped (on Linux it still answers signal 0 then): allow it that moment.
-    const alive = () => {
-      try {
-        process.kill(Number(left.excerpt), 0);
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    const deadline = Date.now() + 2_000;
-    while (alive() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.equal(alive(), false, "the process it left in the background is gone");
+    await waitFor(ended(Number(left.excerpt)));
 
     // What every tool that puts itself in the background does: a child in its own group that still holds the command's stdout.
     const leaver = `node -e "require('child_process').spawn('sleep',['8'],{detached:true,stdio:'inherit'}).unref()"; echo started; exit 0`;
@@ -218,14 +217,7 @@ describe("a declared command", () => {
       process.kill(-group, 0);
       runner.kill("SIGKILL");
       // A negative pid: asks about the command's whole process group, including the `sleep` it started.
-      await waitFor(() => {
-        try {
-          process.kill(-group, 0);
-          return false;
-        } catch {
-          return true;
-        }
-      });
+      await waitFor(ended(-group));
     } finally {
       runner.kill("SIGKILL");
     }
