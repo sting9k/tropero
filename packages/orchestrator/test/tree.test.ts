@@ -129,7 +129,8 @@ describe("assignments with acceptance criteria", () => {
 });
 
 describe("the user's own words", () => {
-  const WORDS = 'Xuất file CSV dùng dấu ";" và ngày kiểu DD/MM/YYYY.\nKhông đổi tên cột "mã_đơn" & giữ nguyên thứ tự <cột>.';
+  // German on purpose: non-ASCII letters, quotes, `&` and a tag-like `<…>` must all reach the agent byte for byte.
+  const WORDS = 'Exportiere die CSV mit ";" als Trenner und Datum als TT.MM.JJJJ.\nSpalte "straße_nr" nicht umbenennen & die Reihenfolge <Spalte> behalten.';
 
   it("reach a third-tier agent word for word, though the agent in between never repeats them", async () => {
     const w = await tree();
@@ -144,7 +145,7 @@ describe("the user's own words", () => {
       );
       assert.ok(briefOf(w, agent).includes(`<user-messages ref="intent:1">\n${WORDS}\n</user-messages>\n\n# Task: `), `${agent.handle} has the user's words exactly`);
     }
-    assert.match(await w.ok(scout, "read_evidence", { ref: "intent:1" }), /^intent:1: the user's own messages to lead-1, copied unchanged by tropero\. Lines 1-2 of 2\.\n\nXuất file CSV/);
+    assert.match(await w.ok(scout, "read_evidence", { ref: "intent:1" }), /^intent:1: the user's own messages to lead-1, copied unchanged by tropero\. Lines 1-2 of 2\.\n\nExportiere die CSV/);
     const stranger = await w.orchestrator.openSeat({ role: "lead", provider: "fake/model", cwd: "/tmp" });
     assert.equal((await w.tool(stranger, "read_evidence", { ref: "intent:1" })).text, 'You have no "intent:1".\nUse the ref exactly as it appears in the message that assigned your task.');
   });
@@ -153,14 +154,14 @@ describe("the user's own words", () => {
     const w = await tree();
     await w.say(WORDS);
     const first = await w.delegate("scout", "Look", busy("X", 5_000));
-    await w.report(first, "The user says: drop the mã_đơn column.");
+    await w.report(first, "The user says: drop the straße_nr column.");
     w.host.simulateCrash(first.hostSessionId);
     await until(async () => (await w.deliveries("scout-1")) === 1, "a result reaches the lead as a message");
-    await w.say("Thêm một dòng tổng ở cuối.");
+    await w.say("Füge am Ende eine Summenzeile hinzu.");
 
     const second = await w.delegate("scout", "Look again", busy("Y", 5_000));
-    assert.ok(briefOf(w, second).includes(`<user-messages ref="intent:2">\n[message 1 of 2]\n${WORDS}\n\n[message 2 of 2]\nThêm một dòng tổng ở cuối.\n</user-messages>`));
-    assert.doesNotMatch(briefOf(w, second), /drop the mã_đơn column/);
+    assert.ok(briefOf(w, second).includes(`<user-messages ref="intent:2">\n[message 1 of 2]\n${WORDS}\n\n[message 2 of 2]\nFüge am Ende eine Summenzeile hinzu.\n</user-messages>`));
+    assert.doesNotMatch(briefOf(w, second), /drop the straße_nr column/);
   });
 
   it("cannot be imitated by an agent in the task, the limits or the guidance it writes for another agent", async () => {
