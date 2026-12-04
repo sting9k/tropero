@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { configRead, configWrite, restart, type Setting } from "../shared/contracts.ts";
-import { Button, Card, Confirm, Heading, Line, Notice, TROPERO, field, useAct, type Asking, type Theme } from "./parts.tsx";
+import { Button, Card, Confirm, Heading, Line, Notice, TROPERO, field, unreachable, useAct, type Asking, type Theme } from "./parts.tsx";
 
 const GROUP: Record<string, string> = { "": "The daemon", lead: "New sessions", retention: "Records", attach: "Sessions you open yourself", peers: "Messages between sessions", delegate: "Delegation", limits: "Limits" };
 const groupOf = (key: string) => (key.includes(".") ? key.slice(0, key.indexOf(".")) : "");
@@ -17,7 +17,7 @@ function Row({ theme, setting, open, toggle, press }: { theme: Theme; setting: S
         <Text style={{ color: theme.colors.foreground, fontWeight: "600", flexShrink: 1 }}>{setting.key}</Text>
         <Text selectable style={{ color: setting.waits ? theme.colors.statusWarning : theme.colors.foreground, flexShrink: 1, textAlign: "right" }}>{setting.value}</Text>
       </Pressable>
-      {setting.waits ? <Line theme={theme}>{`Waits for a restart: tropero runs with ${setting.running}.`}</Line> : null}
+      {setting.waits ? <Line theme={theme}>{`Waits for a restart. Running with ${setting.running}.`}</Line> : null}
       {open ? (
         <>
           <Line theme={theme} muted>{setting.describe}</Line>
@@ -45,7 +45,7 @@ export function SettingsScreen({ theme, layout }: PluginScreenProps) {
   const close = (ok: boolean) => (ok ? setAsking(null) : undefined);
   const writing = useAct(useRpc(configWrite), close);
   const restarting = useAct(useRpc(restart), close);
-  if (listed.isError) return <Notice theme={theme}>{`The tropero plugin stopped answering: ${listed.error.message}. Reload it with "paseo plugin reload tropero".`}</Notice>;
+  if (listed.isError) return <Notice theme={theme}>{unreachable(listed.error.message)}</Notice>;
   if (listed.data === undefined) return <Loading />;
   if (!listed.data.ok) return <Notice theme={theme}>{listed.data.why}</Notice>;
   const now = listed.data.data;
@@ -74,8 +74,8 @@ export function SettingsScreen({ theme, layout }: PluginScreenProps) {
     },
   });
   const again: Asking = {
-    title: "Restart tropero",
-    lines: ["tropero stops and starts again, and reads its settings. Every session goes on where it was: what tropero knows is in its records.", "For a few seconds the screens say that tropero is not running."],
+    title: "Restart Tropero",
+    lines: ["Tropero starts again and reads its settings. Every session goes on where it was."],
     label: "Restart",
     tone: "danger",
     run: () => restarting.mutate({}),
@@ -89,7 +89,7 @@ export function SettingsScreen({ theme, layout }: PluginScreenProps) {
         <Line theme={theme}>{now.said}</Line>
         {now.acts.includes("restart") ? (
           <View style={{ flexDirection: "row" }}>
-            <Button theme={theme} tone={now.waiting > 0 ? "main" : "plain"} label="Restart tropero" onPress={() => setAsking(again)} />
+            <Button theme={theme} tone={now.waiting > 0 ? "main" : "plain"} label="Restart Tropero" onPress={() => setAsking(again)} />
           </View>
         ) : null}
         <TextInput accessibilityLabel="Find a setting" autoCapitalize="none" autoCorrect={false} value={find} onChangeText={setFind} placeholder="Find a setting" placeholderTextColor={theme.colors.foregroundMuted} style={field(theme)} />

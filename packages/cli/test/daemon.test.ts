@@ -177,8 +177,8 @@ describe("tropero daemon", () => {
       type Shown = { file: string; settings: Array<{ key: string; value: string; running: string; waits: boolean }>; waiting: number; said: string; acts: string[] };
       const shown = () => controlRequest<Shown>(s.home, "GET", "config");
       const post = (route: string, body: unknown) => controlRequest<{ said: string }>(s.home, "POST", route, body).then((done) => done.said, (error: TroperoError) => `refused: ${error.message}${error.nextAction ? ` ${error.nextAction}` : ""}`);
-      const unsupervised = 'This tropero was started with --no-supervise, so it cannot restart itself: stop it, and run "tropero serve" again.';
-      assert.deepEqual([(await shown()).waiting, (await shown()).said, (await shown()).acts], [0, `tropero runs with the settings shown here. ${unsupervised}`, []]);
+      const unsupervised = 'Started with --no-supervise, so it cannot restart itself: stop it, and run "tropero serve" again.';
+      assert.deepEqual([(await shown()).waiting, (await shown()).said, (await shown()).acts], [0, `Tropero runs with these settings. ${unsupervised}`, []]);
 
       const file = path.join(s.home, "config.json");
       const restartNote = 'The daemon reads the file when it starts: restart "tropero serve" to apply this.';
@@ -187,7 +187,7 @@ describe("tropero daemon", () => {
       assert.equal(await post("config", { key: "attach.providers", value: "" }), `attach.providers = - in ${file}\n${restartNote}`);
       const now = await shown();
       assert.deepEqual(now.settings.filter((setting) => setting.waits).map(({ key, value, running }) => [key, value, running]), [["attach.providers", "-", "claude"], ["limits.taskMaxTurns", "80", String(DEFAULT_LIMITS.taskMaxTurns)]]);
-      assert.equal(now.said, `2 changes wait for a restart of tropero: attach.providers, limits.taskMaxTurns. ${unsupervised}`);
+      assert.equal(now.said, `2 changes wait for a restart: attach.providers, limits.taskMaxTurns. ${unsupervised}`);
       assert.equal(await post("config", { key: "attach.providers", value: null }), `attach.providers removed from ${file}; the default is claude\n${restartNote}`);
       assert.equal((await shown()).waiting, 1);
 
@@ -200,7 +200,7 @@ describe("tropero daemon", () => {
       // A new daemon, as "tropero serve" starts it under its supervisor: it reads the file, so nothing waits any more.
       await first.close();
       await s.start(0, { onRestart: () => void restarts++ });
-      assert.deepEqual([(await shown()).waiting, (await shown()).said, (await shown()).acts], [0, "tropero runs with the settings shown here.", ["restart"]]);
+      assert.deepEqual([(await shown()).waiting, (await shown()).said, (await shown()).acts], [0, "Tropero runs with these settings.", ["restart"]]);
       assert.equal(await post("restart", {}), "tropero is restarting. It reads its settings again, and every session goes on where it was. The screens read again in a few seconds.");
       await until(() => restarts === 1, "the daemon asks its supervisor for a restart, after it has answered");
       assert.deepEqual(s.log.filter((line) => line.startsWith("error")), []);
@@ -1103,7 +1103,7 @@ describe("tropero daemon", () => {
       await s.cli("trigger", "add", "issues", "--repo", "acme/shop", "--project", repo, "--on", "issues.opened", "--say", "Reproduce it.", "--provider", "fake/model", "--from", "alice");
       const secrets = () => readFileSync(path.join(s.home, "trigger-secrets.json"), "utf8");
       const before = secrets();
-      type Listed = { shown: Array<{ name: string; url: string; lines: string[]; form: unknown; acts: string[] }>; notes: string[]; problem: string | null; add: string };
+      type Listed = { shown: Array<{ name: string; url: string; lines: string[]; facts: string[][]; form: unknown; acts: string[] }>; notes: string[]; problem: string | null; add: string };
       const listed = () => controlRequest<Listed>(s.home, "GET", "triggers");
       const post = (route: string, body: unknown) => controlRequest<{ said: string }>(s.home, "POST", route, body).then((done) => done.said, (error: Error) => `refused: ${error.message}`);
 
@@ -1113,7 +1113,19 @@ describe("tropero daemon", () => {
       const printed = (await s.cli("trigger", "list")).out.split("\n");
       assert.deepEqual(first?.lines, printed.slice(1, printed.indexOf("")));
       assert.ok(first?.lines.some((line) => line.startsWith("  Today:       0 passed the checks")), "what the running daemon counted is there");
-      assert.match((await listed()).add, /^A trigger is added at the command line, which prints its secret once: tropero trigger add <name> /);
+      assert.deepEqual(first?.facts, [
+        ["Listens to", "issues.opened in acme/shop"],
+        ["Written by", "alice"],
+        ["Project", `${repo} (not trusted: events are held)`],
+        ["Instruction", "Reproduce it."],
+        ["Each event", "Waits for your approval"],
+        ["Limits", "20 events a day, 20.0M tokens a day"],
+        ["Manager", "Opened on fake/model when none is open"],
+        ["Today", "0 passed, 0 held"],
+        ["Next event", "Opens a Manager"],
+        ["Deliveries", "None since the start"],
+      ]);
+      assert.match((await listed()).add, /^New trigger, at the command line: tropero trigger add <name> /);
 
       const changed = await post("trigger/change", { name: "issues", auto: true, perDay: "3", tokensPerDay: "0", from: "" });
       assert.deepEqual(changed.split("\n").filter((line) => !line.startsWith("  Listens") && !line.startsWith("  Project") && !line.startsWith("  You said") && !line.startsWith("  Manager")), [

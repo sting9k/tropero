@@ -139,7 +139,7 @@ function tokensOf(value: unknown): unknown {
   }
 }
 
-const TRIGGER_ADD = 'A trigger is added at the command line, which prints its secret once: tropero trigger add <name> --repo <owner/name> --on <event> --say "<your standing instruction>"';
+const TRIGGER_ADD = 'New trigger, at the command line: tropero trigger add <name> --repo <owner/name> --on <event> --say "<your instruction>"';
 
 const megabytes = (bytes: number) => Math.round(bytes / 1024 / 1024);
 
@@ -489,8 +489,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             ...view,
             waiting: waiting.length,
             said: [
-              waiting.length === 0 ? "tropero runs with the settings shown here." : `${waiting.length === 1 ? "1 change waits" : `${waiting.length} changes wait`} for a restart of tropero: ${waiting.join(", ")}.`,
-              ...(options.onRestart ? [] : ['This tropero was started with --no-supervise, so it cannot restart itself: stop it, and run "tropero serve" again.']),
+              waiting.length === 0 ? "Tropero runs with these settings." : `${waiting.length === 1 ? "1 change waits" : `${waiting.length} changes wait`} for a restart: ${waiting.join(", ")}.`,
+              ...(options.onRestart ? [] : ['Started with --no-supervise, so it cannot restart itself: stop it, and run "tropero serve" again.']),
             ].join(" "),
             acts: options.onRestart ? ["restart"] : [],
           });

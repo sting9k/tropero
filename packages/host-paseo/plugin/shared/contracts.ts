@@ -185,11 +185,12 @@ export const configWrite = defineRpc({ name: "config.write", input: z.object({ k
 
 export const restart = defineRpc({ name: "restart", input: z.object({}), output: outcome });
 
-/** `GET /control/triggers`: `lines` are the lines "tropero trigger list" prints for the trigger; `form` is what its form starts with. */
+/** `GET /control/triggers`: `lines` are the lines "tropero trigger list" prints for the trigger, `facts` the same in few words; `form` is what its form starts with. */
 export const trigger = z.object({
   name: z.string(),
   url: z.string(),
   lines: z.array(z.string()),
+  facts: z.array(z.tuple([z.string(), z.string()])),
   form: z.object({ say: z.string(), perDay: z.string(), tokensPerDay: z.string(), from: z.string() }),
   acts: z.array(z.string()),
 });

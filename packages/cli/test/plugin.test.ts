@@ -321,7 +321,7 @@ describe("tropero's Paseo plugin, against a running tropero", () => {
       const changed = await said("config.write", { key: "lead.mode", value: "orchestrate" });
       assert.deepEqual(changed, { ok: true, said: (await s.cli("config", "set", "lead.mode", "orchestrate")).out });
       assert.deepEqual([(await one("lead.mode"))?.value, (await one("lead.mode"))?.running, (await one("lead.mode"))?.waits, (await one("lead.mode"))?.acts], ["orchestrate", "flexible", true, ["set", "unset"]]);
-      assert.equal((await read()).said, '1 change waits for a restart of tropero: lead.mode. This tropero was started with --no-supervise, so it cannot restart itself: stop it, and run "tropero serve" again.');
+      assert.equal((await read()).said, '1 change waits for a restart: lead.mode. Started with --no-supervise, so it cannot restart itself: stop it, and run "tropero serve" again.');
       assert.deepEqual(await said("config.write", { key: "lead.mode", value: "solo" }), { ok: false, said: 'Setting "lead.mode" must be one of flexible, orchestrate; got "solo".' });
       assert.deepEqual(await said("config.write", { key: "paseoUrl", value: "ws://elsewhere/ws" }), { ok: false, said: "paseoUrl is changed at the command line only: a wrong value would leave tropero unable to start, with no screen to put it right. Run: tropero config set paseoUrl <value>" });
       assert.deepEqual(await said("config.write", { key: "lead.mode", value: null }), { ok: true, said: (await s.cli("config", "unset", "lead.mode")).out });

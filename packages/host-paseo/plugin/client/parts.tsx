@@ -10,6 +10,9 @@ export type Theme = PluginHostProps["theme"];
 /** Every read of a screen sits under this key, so one action makes them all read again. */
 export const TROPERO = "tropero";
 
+/** What a screen says when the plugin's own server half does not answer. */
+export const unreachable = (message: string): string => `The Tropero plugin stopped answering: ${message}. Reload it: paseo plugin reload tropero`;
+
 export function Notice({ theme, children }: { theme: Theme; children: string }) {
   return (
     <View style={{ flex: 1, padding: 24, justifyContent: "center", backgroundColor: theme.colors.surface0 }}>
@@ -115,6 +118,22 @@ export function Confirm({ theme, asking, pending, close }: { theme: Theme; askin
         </View>
       </Modal.Content>
     </Modal>
+  );
+}
+
+/** Pairs of a label and its value, the labels in one column. */
+export function Facts({ theme, rows }: { theme: Theme; rows: ReadonlyArray<readonly [string, string]> }) {
+  return (
+    <View style={{ gap: 4 }}>
+      {rows.map(([label, value]) => (
+        <View key={label} style={{ flexDirection: "row", gap: 12 }}>
+          <Text style={{ color: theme.colors.foregroundMuted, width: 92, lineHeight: 20 }}>{label}</Text>
+          <Text selectable style={{ color: theme.colors.foreground, flex: 1, lineHeight: 20 }}>
+            {value}
+          </Text>
+        </View>
+      ))}
+    </View>
   );
 }
 

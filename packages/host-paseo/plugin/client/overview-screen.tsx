@@ -5,8 +5,8 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { View } from "react-native";
 import { dayRaise, halt, overviewRead, resume, type Overview } from "../shared/contracts.ts";
-import { age, tokens } from "../shared/text.ts";
-import { Button, Card, Confirm, Heading, Line, Notice, TROPERO, useAct, type Asking, type Theme } from "./parts.tsx";
+import { age, cap, tokens } from "../shared/text.ts";
+import { Button, Card, Confirm, Facts, Heading, Line, Notice, TROPERO, unreachable, useAct, type Asking, type Theme } from "./parts.tsx";
 
 function Day({ theme, day }: { theme: Theme; day: Overview["day"] }) {
   if (day.limit === null) return null;
@@ -31,7 +31,7 @@ export function OverviewScreen({ theme, layout }: PluginScreenProps) {
   const halting = useAct(useRpc(halt), close);
   const resuming = useAct(useRpc(resume), close);
   const raising = useAct(useRpc(dayRaise), close);
-  if (overview.isError) return <Notice theme={theme}>{`The tropero plugin stopped answering: ${overview.error.message}. Reload it with "paseo plugin reload tropero".`}</Notice>;
+  if (overview.isError) return <Notice theme={theme}>{unreachable(overview.error.message)}</Notice>;
   if (overview.data === undefined) return <Loading />;
   if (!overview.data.ok) return <Notice theme={theme}>{overview.data.why}</Notice>;
   const now = overview.data.data;
@@ -41,28 +41,28 @@ export function OverviewScreen({ theme, layout }: PluginScreenProps) {
   const asks: Record<string, Asking> = {
     halt_all: {
       title: "Halt every session",
-      lines: ["Running turns are cancelled, the agents are stopped, and nothing runs until you resume. Nothing is deleted.", "Triggers that act on their own hold their events until then."],
+      lines: ["Stops every session until you resume. Nothing is deleted."],
       label: "Halt everything",
       tone: "danger",
       run: () => halting.mutate({ all: true }),
     },
     halt_staff: {
       title: "Halt every session under the Chief",
-      lines: ["Running turns are cancelled, their agents are stopped, and nothing there runs until you resume it. Nothing is deleted."],
+      lines: ["Stops every session under the Chief until you resume. Nothing is deleted."],
       label: "Halt the Chief's staff",
       tone: "danger",
       run: () => halting.mutate({ staff: true }),
     },
     resume_all: {
       title: "Resume every session",
-      lines: ["Each halted session is told it was halted, then gets what was kept for it."],
+      lines: ["Halted sessions run again."],
       label: "Resume everything",
       tone: "main",
       run: () => resuming.mutate({ all: true }),
     },
     raise_day: {
       title: "Allow more tokens today",
-      lines: ["The limit for all sessions together is raised for today only. Type how many tokens to add."],
+      lines: ["Raises today's limit for all sessions together."],
       label: "Add",
       tone: "main",
       input: { label: "Tokens to add", placeholder: "For example 5M" },
@@ -74,11 +74,16 @@ export function OverviewScreen({ theme, layout }: PluginScreenProps) {
   return (
     <ScrollView style={{ flex: 1, backgroundColor: theme.colors.surface0 }} contentContainerStyle={{ padding: layout.compact ? 12 : 24, gap: 12 }} keyboardShouldPersistTaps="handled">
       <Card theme={theme}>
-        <Heading theme={theme}>{`tropero ${now.version}`}</Heading>
-        <Line theme={theme}>{`Running for ${age(now.uptimeMs)}, memory ${now.memory.rssMb} MB.`}</Line>
-        <Line theme={theme}>{`${now.host.name} ${now.host.version ?? "of an unknown version"}: ${now.host.connected ? "connected" : "not connected; tropero reads its state again when it is back"}.`}</Line>
-        <Line theme={theme} muted>{`${now.trees.length} tree(s) of sessions, ${now.openRequests} task(s) in progress, ${now.unconfirmedMessages} message(s) awaiting receipt.`}</Line>
-        {waiting > 0 ? <Line theme={theme}>{waiting === 1 ? "1 thing is waiting for you." : `${waiting} things are waiting for you.`}</Line> : null}
+        <Heading theme={theme}>{`Tropero ${now.version}`}</Heading>
+        <Facts
+          theme={theme}
+          rows={[
+            ["Running", age(now.uptimeMs)],
+            [cap(now.host.name), `${now.host.version ?? "Unknown version"}, ${now.host.connected ? "connected" : "not connected"}`],
+            ["Sessions", `${now.trees.length} ${now.trees.length === 1 ? "tree" : "trees"}, ${now.openRequests} ${now.openRequests === 1 ? "task" : "tasks"} in progress`],
+            ...(waiting > 0 ? [["Waiting", `${waiting} for you`] as const] : []),
+          ]}
+        />
         {now.notes.map((note) => (
           <Line key={note} theme={theme} muted>
             {note}
@@ -88,7 +93,7 @@ export function OverviewScreen({ theme, layout }: PluginScreenProps) {
       <Card theme={theme}>
         <Heading theme={theme}>Today</Heading>
         <Day theme={theme} day={now.day} />
-        <Line theme={theme}>{now.daySaid}</Line>
+        <Line theme={theme}>{now.day.limit !== null && now.day.state === "open" ? `${tokens(now.day.used)} of ${tokens(now.day.limit)} tokens` : now.daySaid}</Line>
         {can("raise_day") ? (
           <View style={{ flexDirection: "row" }}>
             <Button theme={theme} tone="plain" label="Allow more today" onPress={() => open("raise_day")} />
@@ -96,7 +101,7 @@ export function OverviewScreen({ theme, layout }: PluginScreenProps) {
         ) : null}
       </Card>
       <Card theme={theme}>
-        <Heading theme={theme}>Every session at once</Heading>
+        <Heading theme={theme}>All sessions</Heading>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
           {can("resume_all") ? <Button theme={theme} tone="main" label="Resume everything" onPress={() => open("resume_all")} /> : null}
           {can("halt_staff") ? <Button theme={theme} tone="plain" label="Halt the Chief's staff" onPress={() => open("halt_staff")} /> : null}

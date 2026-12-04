@@ -19,24 +19,24 @@ function Rows({ theme, currentScreen, openScreen }: PluginSidebarItemProps) {
   );
   return (
     <>
-      {row("overview", "Activity", "tropero")}
+      {row("overview", "Activity", "Tropero")}
       {row("trees", "Network", "Sessions")}
       {row("projects", "Folder", "Projects")}
       {row("inbox", "Inbox", "Waiting for you", waiting > 0 ? <Text style={{ color: theme.colors.statusWarning, fontWeight: "700" }}>{waiting}</Text> : undefined)}
       {row("setup", "Webhook", "Triggers and rooms")}
-      {row("settings", "SlidersHorizontal", "tropero settings")}
+      {row("settings", "SlidersHorizontal", "Tropero settings")}
     </>
   );
 }
 
 /** The half that runs in the app (D120, D128): the screens and their sidebar rows. All data and every action go through the plugin's server half. */
 export default function contribute(client: PluginClientContext) {
-  client.addScreen({ id: "overview", title: "tropero", Component: OverviewScreen });
+  client.addScreen({ id: "overview", title: "Tropero", Component: OverviewScreen });
   client.addScreen({ id: "trees", title: "Sessions", Component: TreeScreen });
   client.addScreen({ id: "projects", title: "Projects", Component: ProjectsScreen });
   client.addScreen({ id: "inbox", title: "Waiting for you", Component: InboxScreen });
   client.addScreen({ id: "setup", title: "Triggers and rooms", Component: SetupScreen });
-  client.addScreen({ id: "settings", title: "tropero settings", Component: SettingsScreen });
-  client.addSidebarHeaderItem({ id: "tropero", title: "tropero", Component: Rows });
+  client.addScreen({ id: "settings", title: "Tropero settings", Component: SettingsScreen });
+  client.addSidebarHeaderItem({ id: "tropero", title: "Tropero", Component: Rows });
   return () => {};
 }

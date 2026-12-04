@@ -66,6 +66,8 @@ export interface TriggerShown {
   name: string;
   url: string;
   lines: string[];
+  /** The same in few words, as label and value, for a screen. For example `["Limits", "5 events a day"]`. */
+  facts: Array<[string, string]>;
   /** What the form of the plugin starts with, each as the user would type it. */
   form: { say: string; perDay: string; tokensPerDay: string; from: string };
   /** Any of `ask` (each event waits for the user), `auto`, `change`, `remove`. Without a usable secret only `remove`. */
@@ -83,6 +85,16 @@ export function listTriggers(home: string, seen: TriggerSeen | null, port: numbe
     const place = placeOf(home, source.project);
     const lines = describeTrigger(source, place.trusted, place.root);
     const secret = problem !== null || files.secretOf(source.name) !== null;
+    const facts: Array<[string, string]> = [
+      ["Listens to", `${source.on.join(", ")} in ${source.repo}`],
+      ["Written by", source.from.length > 0 ? source.from.join(", ") : "Owner, members, collaborators"],
+      ["Project", `${place.root}${place.trusted ? "" : " (not trusted: events are held)"}`],
+      ["Instruction", source.say],
+      ["Each event", source.auto ? "Goes to the Manager without asking" : "Waits for your approval"],
+      ["Limits", `${source.perDay} ${source.perDay === 1 ? "event" : "events"} a day${source.tokensPerDay > 0 ? `, ${tokens(source.tokensPerDay)} tokens a day` : ""}`],
+      ["Manager", `Opened on ${source.provider} when none is open`],
+    ];
+    if (!secret) facts.push(["Secret", "Not usable: remove the trigger and add it again"]);
     if (!secret) {
       lines.push(`  Secret:      none that can be used in ${files.secretsPath} (missing, or shorter than 16 characters), so every delivery is refused. Run "tropero trigger remove ${source.name}", add the trigger again, and set its new secret in the webhook.`);
     }
@@ -95,11 +107,17 @@ export function listTriggers(home: string, seen: TriggerSeen | null, port: numbe
         `  Next event:  ${seen?.stopped && source.auto ? 'is held: you halted every session with "tropero halt --all"; "tropero resume --all" lifts that' : entry.manager ? `goes to ${entry.manager}` : "opens a Manager"}`,
         `  Deliveries since the daemon started: ${describeAnswers(entry.answers) || "none"}`,
       );
+      facts.push(
+        ["Today", `${took} passed, ${today.held} held${entry.tokensToday > 0 ? `, ${tokens(entry.tokensToday)} tokens used` : ""}`],
+        ["Next event", seen?.stopped && source.auto ? "Held: every session is halted" : entry.manager ? `Goes to ${entry.manager}` : "Opens a Manager"],
+        ["Deliveries", describeAnswers(entry.answers) || "None since the start"],
+      );
     }
     return {
       name: source.name,
       url: `http://127.0.0.1:${port}/hooks/${source.name}`,
       lines,
+      facts,
       form: { say: source.say, perDay: String(source.perDay), tokensPerDay: source.tokensPerDay === 0 ? "0" : tokens(source.tokensPerDay), from: source.from.join(",") },
       acts: secret && problem === null ? [source.auto ? "ask" : "auto", "change", "remove"] : problem === null ? ["remove"] : [],
     };

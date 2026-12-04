@@ -5,8 +5,8 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { inboxAnswer, inboxDecide, inboxList, type InboxItem } from "../shared/contracts.ts";
-import { age } from "../shared/text.ts";
-import { Button, Card, Notice, TROPERO, field, useAct } from "./parts.tsx";
+import { age, cap } from "../shared/text.ts";
+import { Button, Card, Notice, TROPERO, field, unreachable, useAct } from "./parts.tsx";
 
 type Theme = PluginScreenProps["theme"];
 const INBOX = [TROPERO, "inbox"];
@@ -40,7 +40,7 @@ function Decide({ theme, item, approve, close }: { theme: Theme; item: InboxItem
       <Modal.Content>
         <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>{item.what}</Text>
         {needs !== null ? <Text selectable style={{ color: theme.colors.foreground }}>{`This cannot be undone. Type ${needs} to approve.`}</Text> : null}
-        {!approve ? <Text style={{ color: theme.colors.foregroundMuted }}>A Chief that asked for this is told your reason, in your words; for other items no reason is passed on.</Text> : null}
+        {!approve ? <Text style={{ color: theme.colors.foregroundMuted }}>A Chief that asked is told your reason.</Text> : null}
         {needs !== null || !approve ? (
           <TextInput accessibilityLabel={approve ? `Type ${needs} to approve` : "Your reason"} autoCapitalize="none" autoCorrect={false} value={typed} onChangeText={setTyped} placeholder={approve ? (needs ?? "") : "Reason (optional)"} placeholderTextColor={theme.colors.foregroundMuted} style={field(theme)} />
         ) : null}
@@ -58,7 +58,7 @@ function Item({ theme, item, decide }: { theme: Theme; item: InboxItem; decide(a
   return (
     <Card theme={theme}>
       <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>{item.what}</Text>
-      <Text style={{ color: theme.colors.foregroundMuted }}>{`${item.kind}, waiting ${age(item.waitingMs)}`}</Text>
+      <Text style={{ color: theme.colors.foregroundMuted }}>{`${cap(item.kind)} · ${age(item.waitingMs)}`}</Text>
       <Text selectable style={{ color: theme.colors.foreground, lineHeight: 20 }}>
         {item.text.trim()}
       </Text>
@@ -90,14 +90,14 @@ export function InboxScreen({ theme, layout }: PluginScreenProps) {
   const list = useRpc(inboxList);
   const inbox = useQuery({ queryKey: INBOX, queryFn: () => list({}), refetchInterval: 5_000 });
   const [draft, setDraft] = useState<Draft>(null);
-  if (inbox.isError) return <Notice theme={theme}>{`The tropero plugin stopped answering: ${inbox.error.message}. Reload it with "paseo plugin reload tropero".`}</Notice>;
+  if (inbox.isError) return <Notice theme={theme}>{unreachable(inbox.error.message)}</Notice>;
   if (inbox.data === undefined) return <Loading />;
   if (!inbox.data.ok) return <Notice theme={theme}>{inbox.data.why}</Notice>;
   const mine = inbox.data.data.inbox.filter((item) => item.needsYou);
   const deciding = draft ? mine.find((item) => item.key === draft.key) : undefined;
   const below = inbox.data.data.inbox.length - mine.length;
-  const more = below > 0 ? `${below} open question(s) or alert(s) are with the agents' owners, not yours yet: "tropero inbox --all" shows them.` : "";
-  if (mine.length === 0) return <Notice theme={theme}>{more === "" ? "Nothing is waiting for you, and no question or alert is open." : `Nothing is waiting for you. ${more}`}</Notice>;
+  const more = below > 0 ? `${below} more with the agents' owners: tropero inbox --all` : "";
+  if (mine.length === 0) return <Notice theme={theme}>{more === "" ? "Nothing is waiting for you." : `Nothing is waiting for you. ${more}`}</Notice>;
   return (
     <ScrollView style={{ flex: 1, backgroundColor: theme.colors.surface0 }} contentContainerStyle={{ padding: layout.compact ? 12 : 24, gap: 12 }} keyboardShouldPersistTaps="handled">
       {mine.map((item) => (

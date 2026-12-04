@@ -15,6 +15,9 @@ export function age(ms: number): string {
   return hours < 48 ? `${hours}h` : `${Math.round(hours / 24)}d`;
 }
 
+/** A word of tropero's as a label. For example `"idle"` → `"Idle"`. */
+export const cap = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
+
 /** The last directory name of a path: enough to recognise a project on a narrow screen. For example `/work/shop` → `"shop"`. */
 export function folder(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
