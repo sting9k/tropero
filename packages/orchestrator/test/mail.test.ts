@@ -364,11 +364,12 @@ describe("peers", () => {
         "When you change your plan because of it, tell the user and name the sender. " +
         "Answer with message_peer when you have something it needs; do not answer only to confirm that you received it.",
     ]);
-    // The reading turn lasts 15 real seconds: the resend must arrive while the mail is still being read, even on a slow machine (3
-    // seconds was not enough).
-    await w.ok(w.lead, "message_peer", { peer: "lead-2", message: "[[sleep:15000]] One more thing." });
-    await until(async () => (await inbox(w, other)).length === 2, "the second message to be picked up");
-    assert.equal(await refused(w, w.lead, "message_peer", { peer: "lead-2", message: "[[sleep:15000]] One more thing." }), "lead-2 has not read that same message yet.\nDo not send it again: it is already queued for lead-2.");
+    // A message counts as read once it enters a turn. So the peer is kept in a long turn first: the next message waits behind it,
+    // unread, for as long as the test needs.
+    await w.ok(w.lead, "message_peer", { peer: "lead-2", message: "[[sleep:15000]] Hold on." });
+    await until(async () => (await inbox(w, other)).length === 2, "the peer to start reading");
+    await w.ok(w.lead, "message_peer", { peer: "lead-2", message: "One more thing." });
+    assert.equal(await refused(w, w.lead, "message_peer", { peer: "lead-2", message: "One more thing." }), "lead-2 has not read that same message yet.\nDo not send it again: it is already queued for lead-2.");
 
     await open(w, "manager", there);
     assert.equal(await refused(w, manager, "message_staff", { staff: "manager-2", message: "A word." }), "You do not supervise manager-2. It answers to chief-1.\nmanager-2 is a peer of yours: write to it with message_peer.");
