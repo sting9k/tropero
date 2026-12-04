@@ -1,37 +1,22 @@
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useRpc } from "@getpaseo/plugin/client";
 import { copyText, Loading, Modal, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { inboxAnswer, inboxDecide, inboxList, type InboxItem } from "../shared/contracts.ts";
 import { age } from "../shared/text.ts";
-import { Button, Card, Notice } from "./parts.tsx";
+import { Button, Card, Notice, TROPERO, field, useAct } from "./parts.tsx";
 
 type Theme = PluginScreenProps["theme"];
-const INBOX = ["tropero", "inbox"];
+const INBOX = [TROPERO, "inbox"];
 
 /** The item the user is deciding on, by key: its content is always read from the newest queue, and the dialog closes when the item leaves the queue. */
 type Draft = { key: string; approve: boolean } | null;
 
-/** The outcome of an action, in tropero's own sentence; then the queue is read again. */
-function useOutcome() {
-  const toast = useToast();
-  const queries = useQueryClient();
-  return (done: { ok: boolean; said: string }) => {
-    toast.show(done.said, { variant: done.ok ? "success" : "error", durationMs: 8_000 });
-    void queries.invalidateQueries({ queryKey: INBOX });
-  };
-}
-
-function field(theme: Theme) {
-  return { borderWidth: 1, borderColor: theme.colors.border, borderRadius: 8, padding: 10, color: theme.colors.foreground, backgroundColor: theme.colors.surface0 } as const;
-}
-
 function Answer({ theme, agent, item }: { theme: Theme; agent: string; item: string }) {
   const [text, setText] = useState("");
-  const outcome = useOutcome();
-  const send = useMutation({ mutationFn: useRpc(inboxAnswer), onSuccess: outcome, onError: (error) => outcome({ ok: false, said: error.message }) });
+  const send = useAct(useRpc(inboxAnswer));
   return (
     <View style={{ gap: 8 }}>
       <TextInput accessibilityLabel={`Your answer to ${agent}`} multiline value={text} onChangeText={setText} placeholder="Your answer" placeholderTextColor={theme.colors.foregroundMuted} style={[field(theme), { minHeight: 64 }]} />
@@ -45,15 +30,7 @@ function Answer({ theme, agent, item }: { theme: Theme; agent: string; item: str
 /** The confirming step of an approval or a denial: retype the string tropero asks for to approve, or give a reason (optional) to deny. */
 function Decide({ theme, item, approve, close }: { theme: Theme; item: InboxItem; approve: boolean; close(): void }) {
   const [typed, setTyped] = useState("");
-  const outcome = useOutcome();
-  const send = useMutation({
-    mutationFn: useRpc(inboxDecide),
-    onSuccess: (done: { ok: boolean; said: string }) => {
-      outcome(done);
-      if (done.ok) close();
-    },
-    onError: (error) => outcome({ ok: false, said: error.message }),
-  });
+  const send = useAct(useRpc(inboxDecide), (ok) => (ok ? close() : undefined));
   if (item.act?.kind !== "decide") return null;
   const { id, confirm } = item.act;
   const needs = approve ? confirm : null;

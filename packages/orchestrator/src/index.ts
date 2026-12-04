@@ -1,7 +1,8 @@
 export type { AttachInput, AttachReply } from "./attach.ts";
 export { renderAudit } from "./audit.ts";
 export { describeAnswer, describeDecision, describeLanding } from "./describe.ts";
-export { describeHalt } from "./halts.ts";
+export { describeHalt, haltedAll } from "./halts.ts";
+export { overviewActs } from "./views.ts";
 export * from "./messages.ts";
 export * from "./orchestrator.ts";
 export { describeLoaded, describePrepared, planPreparation, prepareRepository, untrustedAround } from "./prepare.ts";

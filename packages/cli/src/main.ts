@@ -5,6 +5,7 @@ import { isTroperoError, printable } from "@tropero/core";
 import { TrustStore, keyOf, loadRoster, locateProject, projectRoot, resolveRosterDirs, troperoHome, type AgentDefinition } from "@tropero/definitions";
 import { Rooms, loginCommand } from "@tropero/rooms";
 
+import { age, dayBudgetLines, parseTokens, remoteLines, tokens } from "./say.ts";
 import { VERSION } from "./version.ts";
 
 const USAGE = `Usage: tropero <command> [options]
@@ -648,26 +649,6 @@ function supervision(tree: import("@tropero/orchestrator").TreeView): string {
   return `, supervising ${tree.staff.length > 0 ? tree.staff.join(", ") : "no one yet"}${tree.supervisor ? `, supervised by ${tree.supervisor}` : ""}`;
 }
 
-/**
- * For example:
- * `other machines (this one calls itself "oZE1vb"): devbox, 2 sessions, heard 12 seconds ago; B, 1 session, not heard for 3 hours, 1 message waiting for it`.
- */
-export function remoteLines(remote: import("@tropero/orchestrator").RemoteLinks): string[] {
-  if (!remote.enabled) return [];
-  const self = remote.name === null ? "" : ` (this one calls itself "${remote.name}")`;
-  if (remote.machines.length === 0) return [`other machines${self}: none found yet. A tropero with peers.remote on, behind a Paseo host this machine's Paseo is connected with, shows here.`];
-  const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-  const machines = remote.machines.map((machine) =>
-    [
-      machine.name,
-      count(machine.seats, "session", "sessions"),
-      machine.heardMs === null ? "not heard from yet" : machine.quiet ? `not heard from for ${age(machine.heardMs)}` : `heard ${age(machine.heardMs)} ago`,
-      ...(machine.waiting > 0 ? [`${count(machine.waiting, "message", "messages")} waiting for it`] : []),
-    ].join(", "),
-  );
-  return [`other machines${self}: ${machines.join("; ")}`];
-}
-
 async function status(args: Parsed, io: CliIo): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
   if (args.flags.has("environment")) {
@@ -732,30 +713,16 @@ const WORK_STATE: Record<import("@tropero/orchestrator").ProjectWorkView["work"]
   ending: "ended, worktree not removed yet",
 };
 
-/** `1234` → `1.2k`, `2_500_000` → `2.5M`. */
-function tokens(count: number): string {
-  if (count < 1000) return String(count);
-  return count < 1_000_000 ? `${(count / 1000).toFixed(count < 10_000 ? 1 : 0)}k` : `${(count / 1_000_000).toFixed(1)}M`;
-}
-
 const used = (row: { turns: number; tokens: number }) => `${row.turns} turn${row.turns === 1 ? "" : "s"}, ${tokens(row.tokens)} tokens`;
 
 type TreeBudget = import("@tropero/orchestrator").TreeBudget;
-type DayBudgetView = import("@tropero/orchestrator").DayBudgetView;
+type DayBudgetView = import("@tropero/orchestrator").DayBudgetView & { said?: string };
 
 /** For example `, limit 20.0M (close)`. */
 function limitNote(root: string, budget: TreeBudget): string {
   if (budget.limit === null) return "";
   const state = budget.state === "stopped" ? ` (reached: its agents are stopped; raise it with "tropero budget ${root} --add <tokens>")` : budget.state === "warned" ? " (close)" : "";
   return `, limit ${tokens(budget.limit)}${state}`;
-}
-
-/** `5M` → 5 000 000, `500k` → 500 000, `1200000` → 1 200 000. */
-function parseTokens(text: string): number {
-  const match = /^(\d+(?:\.\d+)?)([kKmM]?)$/.exec(text.trim());
-  const count = match ? Math.round(Number(match[1]) * (match[2] === "" ? 1 : match[2]?.toLowerCase() === "k" ? 1_000 : 1_000_000)) : Number.NaN;
-  if (!Number.isSafeInteger(count) || count <= 0) throw new Error(`"${text}" is not a number of tokens; write for example 5000000, 500k or 5M`);
-  return count;
 }
 
 async function budget(args: Parsed, io: CliIo): Promise<number> {
@@ -767,8 +734,8 @@ async function budget(args: Parsed, io: CliIo): Promise<number> {
       add === undefined
         ? await controlRequest<DayBudgetView>(troperoHome(), "GET", "budget/environment")
         : await controlRequest<DayBudgetView>(troperoHome(), "POST", "budget/environment", { add: parseTokens(String(add)) });
-    if (add !== undefined) io.out("Limit raised for today.");
-    for (const line of dayBudgetLines(now)) io.out(line);
+    if (add !== undefined && now.said !== undefined) io.out(now.said);
+    else for (const line of dayBudgetLines(now)) io.out(line);
     return add !== undefined && now.state === "closed" ? 1 : 0;
   }
   if (!session) throw new Error("budget needs a session or --environment, for example: tropero budget lead-1, tropero budget lead-1 --add 5M, or tropero budget --environment");
@@ -792,16 +759,6 @@ async function budget(args: Parsed, io: CliIo): Promise<number> {
   io.out(`${root} can start and continue agents. An agent that was stopped at the limit stays stopped until ${root} continues it.`);
   if (now.state === "warned") io.out("The tree is still close to the new limit.");
   return 0;
-}
-
-function dayBudgetLines(now: DayBudgetView): string[] {
-  if (now.limit === null) return [`All sessions together have used ${tokens(now.used)} tokens today (${now.day}). There is no daily limit (limits.environmentTokensPerDay is 0).`];
-  const lines = [`All sessions together have used ${tokens(now.used)} of ${tokens(now.limit)} tokens allowed for today (${now.day})${now.added > 0 ? `, ${tokens(now.added)} of that limit added by you` : ""}.`];
-  const running = now.exposure === null ? "Agents already at work have no token limit of their own." : now.exposure === 0 ? "No agent is at work." : `Agents already at work may still use up to ${tokens(now.exposure)} more.`;
-  const midnight = `midnight (in ${age(Math.max(0, now.reopensAt - Date.now()))})`;
-  if (now.state === "closed") lines.push(`No new work is taken until ${midnight}. ${running} Allow more for today with: tropero budget --environment --add <tokens>`);
-  else if (now.state === "warned") lines.push(`That is close to the limit; at the limit no new work is taken until ${midnight}. ${running}`);
-  return lines;
 }
 
 async function stats(args: Parsed, io: CliIo): Promise<number> {
@@ -876,16 +833,6 @@ async function intent(args: Parsed, io: CliIo): Promise<number> {
     io.out(`This is the part that fits in an assignment. Agents read the rest with read_evidence on ${view.ref}.`);
   }
   return 0;
-}
-
-/** For example `45_000` → `45s`, `360_000` → `6m`, `7_200_000` → `2h`. */
-function age(ms: number): string {
-  const seconds = Math.max(0, Math.round(ms / 1000));
-  if (seconds < 90) return `${seconds}s`;
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 90) return `${minutes}m`;
-  const hours = Math.round(minutes / 60);
-  return hours < 48 ? `${hours}h` : `${Math.round(hours / 24)}d`;
 }
 
 async function inbox(args: Parsed, io: CliIo): Promise<number> {
@@ -968,15 +915,13 @@ async function stop(args: Parsed, io: CliIo): Promise<number> {
 /** D102. Nothing in them runs until `tropero resume`. */
 async function halt(args: Parsed, io: CliIo): Promise<number> {
   const { controlRequest } = await import("./daemon.ts");
-  const { describeHalt } = await import("@tropero/orchestrator");
   const session = args.positional[1];
   const staff = args.flags.has("staff");
   const all = args.flags.has("all");
   if ([session !== undefined, staff, all].filter(Boolean).length !== 1) throw new Error("halt needs exactly one of a session, --staff or --all, for example: tropero halt manager-1");
-  const report = await controlRequest<import("@tropero/orchestrator").HaltReport>(troperoHome(), "POST", "halt", session !== undefined ? { session } : staff ? { staff: true } : { all: true });
+  const report = await controlRequest<import("@tropero/orchestrator").HaltReport & { said: string }>(troperoHome(), "POST", "halt", session !== undefined ? { session } : staff ? { staff: true } : { all: true });
   const left = report.nodes.some((node) => node.running.length > 0 || node.turnKept !== null);
-  (left ? io.err : io.out)(describeHalt(report, true));
-  if (all) io.out('Until "tropero resume --all", no trigger with --auto opens a session or writes to one: its events are held, and "tropero inbox" says so.');
+  (left ? io.err : io.out)(report.said);
   return left ? 1 : 0;
 }
 
@@ -986,9 +931,8 @@ async function resume(args: Parsed, io: CliIo): Promise<number> {
   const session = args.positional[1];
   const all = args.flags.has("all");
   if ((session !== undefined) === all) throw new Error("resume needs a session or --all, for example: tropero resume manager-1");
-  const { resumed } = await controlRequest<import("@tropero/orchestrator").ResumeReport>(troperoHome(), "POST", "resume", session !== undefined ? { session } : { all: true });
-  if (resumed.length === 0) io.out('No session was halted any more. Triggers with --auto act on their events again.');
-  else io.out(`Resumed ${resumed.join(", ")}. ${resumed.length === 1 ? "It reads" : "Each reads"} first that it was halted, then what was kept for it.`);
+  const { said } = await controlRequest<import("@tropero/orchestrator").ResumeReport & { said: string }>(troperoHome(), "POST", "resume", session !== undefined ? { session } : { all: true });
+  io.out(said);
   return 0;
 }
 

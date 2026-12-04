@@ -1,12 +1,25 @@
 # The Paseo plugin
 
-tropero comes with one plugin for Paseo. It changes nothing about how sessions are coordinated: remove it, and everything works the same from the command line. Only the sessions you open in the app no longer get tropero's tools (D8, D120).
+tropero comes with one plugin for Paseo, and it is the main way to use tropero: you watch and drive the sessions from the Paseo app (D128). It changes nothing about how sessions are coordinated: remove it, and everything works the same from the command line. Only the sessions you open in the app no longer get tropero's tools (D8, D120).
 
 ## What it does
 
-- **The trees.** A screen named "tropero" with the trees of `tropero status`: who works for whom, the state and tokens of each session, whether it has asked a question. Press a session to open it in the app.
+The plugin adds rows to the sidebar of the Paseo app, one for each screen.
+
+- **tropero.** What `tropero status` prints above the trees: the daemon, the connection to Paseo, the tasks in progress. Today's tokens against the daily limit, with a button to allow more for today. And the actions on every session at once: halt everything, halt the Chief's staff, resume everything.
+- **Sessions.** The trees of `tropero status`: who works for whom, the state and tokens of each session, whether it has asked a question. Press a session to open it in the app.
 - **Waiting for you.** A screen with the items of `tropero inbox`. You approve, deny and answer there, and the screen shows the sentence the command line would print. An answer goes to the item you were reading, and is refused if that item was closed meanwhile. An approval that deletes something asks you to type the same text `tropero approve` asks for. For every other item the screen shows the command to run (D123).
 - **tropero's tools in a session you open yourself.** A Claude session you start in the app gets tropero's tools and the rules of a Lead. The first time it calls one of the tools, it becomes a Lead: it gets a name, such as `lead-3`, and from then on it is in `tropero status` and behaves like a Lead opened with `tropero lead` (D122). It is a `flexible` Lead: `orchestrate` is not available, because the plugin cannot limit a session's built-in tools. Tokens it used before it became a Lead are not charged to it.
+
+## What a button does
+
+- **The same as the command.** A button sends tropero what the command would send, and the screen shows the sentence the command would print. For example "Resume everything" is `tropero resume --all`.
+- **Only what is possible now.** tropero says with every answer which actions make sense, and the screen draws a button for those only. When nothing is halted, there is no "Resume everything".
+- **It asks first** when the action is hard to undo, such as halting every session. The dialog says what will happen.
+- **The plugin checks nothing itself.** A value you type, such as `5M`, goes to tropero as you typed it; when it is wrong, you read tropero's own refusal.
+- **No secret passes through the app.** Adding a trigger prints a secret, and logging a room in runs the agent's own login: both stay at the command line, and the screen shows the command.
+
+Everyone who may use the Paseo app on this Paseo daemon can press these buttons, from a phone too. With the plugin installed, they can do what the command line does, except read a secret.
 
 ## Installing
 
@@ -18,7 +31,7 @@ paseo plugin install "$(tropero plugin path)"
 
 Paseo runs the server half of a plugin without a sandbox, and says so when you install one. The plugin is a folder of the tropero you installed, and the two are of one version. When they differ, the plugin says so, and relays and attaches nothing until `tropero serve` is restarted and the plugin reloaded. After an upgrade of tropero, see [operations.md](operations.md#upgrading).
 
-The plugin finds tropero through its data directory: `TROPERO_HOME` in the environment of the Paseo daemon, or `~/.tropero`. While tropero is not running, both screens say so and every session opens as if the plugin were not there. The plugin keeps no data of its own.
+The plugin finds tropero through its data directory: `TROPERO_HOME` in the environment of the Paseo daemon, or `~/.tropero`. While tropero is not running, every screen says so and every session opens as if the plugin were not there. The plugin keeps no data of its own.
 
 ## Sessions you open yourself
 

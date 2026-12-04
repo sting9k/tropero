@@ -10,11 +10,12 @@ import { MIN_GIT, gitVersion } from "@tropero/git";
 import type { HostAdapter } from "@tropero/host";
 import { Ledger, SEAT_ROLES, type LeadMode, type SeatRole } from "@tropero/ledger";
 import { createMcpHandler } from "@tropero/mcp";
-import { MCP_SERVER_NAME, Orchestrator, TRIGGER_BODY_MAX, describeAnswer, describeDecision, type DayBudgetView, type InboxItem, type OrchestratorOptions, type ProjectWorkView, type RemoteLinks, type TreeView, type WorkOptions } from "@tropero/orchestrator";
+import { MCP_SERVER_NAME, Orchestrator, TRIGGER_BODY_MAX, describeAnswer, describeDecision, haltedAll, overviewActs, type DayBudgetView, type InboxItem, type OrchestratorOptions, type ProjectWorkView, type RemoteLinks, type TreeView, type WorkOptions } from "@tropero/orchestrator";
 import { Rooms } from "@tropero/rooms";
 import { Runtime } from "@tropero/runtime";
 
 import { DEFAULT_MAX_RSS_MB, DEFAULT_PORT } from "./config.ts";
+import { dayBudgetLines, parseTokens, remoteLines, saidDayRaised, saidHalt, saidResume } from "./say.ts";
 import { TriggerFiles } from "./triggers.ts";
 import { VERSION } from "./version.ts";
 
@@ -74,6 +75,12 @@ export interface StatusReport {
   work: ProjectWorkView[];
   day: DayBudgetView;
   remote: RemoteLinks;
+  version: string;
+  /** What `tropero status` prints under its first lines: why Managers cannot give work, and the other machines. */
+  notes: string[];
+  daySaid: string;
+  /** What the user can do with everything at once right now (D128): any of `halt_all`, `halt_staff`, `resume_all`, `raise_day`. */
+  acts: string[];
 }
 
 const infoFile = (home: string) => path.join(home, "daemon.json");
@@ -115,6 +122,16 @@ async function readBody(req: http.IncomingMessage): Promise<unknown> {
   }
   const text = Buffer.concat(chunks).toString("utf8");
   return text === "" ? {} : JSON.parse(text);
+}
+
+/** Text such as "5M" comes from the plugin, which checks no value itself (D128); a number comes from the command line. */
+function tokensOf(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  try {
+    return parseTokens(value);
+  } catch (error) {
+    throw new TroperoError({ category: "invalid_request", operation: "control.budget", message: (error as Error).message });
+  }
 }
 
 const megabytes = (bytes: number) => Math.round(bytes / 1024 / 1024);
@@ -293,6 +310,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const mcp = createMcpHandler({ version: VERSION, resolveToken: (token) => ledger.resolveToken(token), surface: orchestrator, onList: (token, names) => ledger.noteListed(token, names) });
     const status = (): StatusReport => {
       const trees = orchestrator.trees();
+      const day = orchestrator.environmentBudget();
+      const remote = orchestrator.remoteLinks();
       return {
         pid: process.pid,
         host: { name: options.host.info().host, version: options.host.info().version, connected: options.host.isConnected() },
@@ -312,8 +331,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         },
         workOff,
         work: orchestrator.workOverview(),
-        day: orchestrator.environmentBudget(),
-        remote: orchestrator.remoteLinks(),
+        day,
+        remote,
+        version: VERSION,
+        notes: [...(workOff ? [`Managers cannot give work to Leads on this machine: ${workOff}.`] : []), ...remoteLines(remote)],
+        daySaid: dayBudgetLines(day).join(" "),
+        acts: overviewActs(trees, haltedAll(ledger), day),
       };
     };
     /**
@@ -384,10 +407,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         if (req.method === "GET" && route === "budget/environment") return send(200, orchestrator.environmentBudget());
         if (req.method === "POST" && route === "budget/environment") {
           const body = (await readBody(req)) as { add?: unknown };
-          if (typeof body.add !== "number") throw new TroperoError({ category: "invalid_request", operation: "control.budget", message: 'A number of tokens in "add" is required.' });
-          const raised = orchestrator.addEnvironmentBudget(body.add);
-          log(`the user added ${body.add} tokens to today's limit of the environment (now ${raised.used} of ${raised.limit} used)`);
-          return send(200, raised);
+          const add = tokensOf(body.add);
+          if (typeof add !== "number") throw new TroperoError({ category: "invalid_request", operation: "control.budget", message: 'A number of tokens in "add" is required.' });
+          const raised = orchestrator.addEnvironmentBudget(add);
+          log(`the user added ${add} tokens to today's limit of the environment (now ${raised.used} of ${raised.limit} used)`);
+          return send(200, { ...raised, said: saidDayRaised(raised) });
         }
         if (req.method === "GET" && route === "budget") return send(200, orchestrator.budgetOfTree(query.get("session") ?? ""));
         if (req.method === "POST" && route === "budget") {
@@ -471,7 +495,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           const fresh = report.nodes.filter((node) => node.state === "halted").map((node) => node.handle);
           const left = report.nodes.flatMap((node) => node.running);
           log(`the user halted ${fresh.join(", ") || "nothing new"} (${report.nodes.reduce((count, node) => count + node.stopped.length, 0)} agent(s) stopped${left.length > 0 ? `; still running: ${left.join(", ")}` : ""})`);
-          return send(200, report);
+          return send(200, { ...report, said: saidHalt(report, scope !== null && "all" in scope) });
         }
         if (req.method === "POST" && route === "resume") {
           const body = (await readBody(req)) as { session?: unknown; all?: unknown };
@@ -479,7 +503,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           if (target === null) throw new TroperoError({ category: "invalid_request", operation: "control.resume", message: 'One of "session" or "all": true is required.' });
           const report = orchestrator.resumeSeats(target);
           log(`the user resumed ${report.resumed.join(", ")}`);
-          return send(200, report);
+          return send(200, { ...report, said: saidResume(report) });
         }
         if (req.method === "POST" && route === "attach") {
           const body = (await readBody(req)) as { session?: unknown; provider?: unknown; cwd?: unknown };

@@ -322,7 +322,8 @@ Use: [docs/triggers.md](docs/triggers.md).
 Use: [docs/plugin.md](docs/plugin.md).
 
 - **Exactly one, thin, optional** (D8, D120). It ships inside `@tropero/host-paseo`, keeps no data, and reaches tropero only through the control API. Removing it leaves everything working from the command line.
-- **Two screens**: the trees of the ledger, and your queue with its decisions (D123). There is no second queue in the plugin.
+- **The main way to use tropero** (D128). Screens: the daemon and today's tokens with the actions on every session at once; the trees of the ledger; your queue with its decisions (D123). There is no second queue in the plugin.
+- **A button is a command.** Each call from the app is one request to the control API, and the screen shows tropero's own sentence, the one the command line prints. A button is drawn only for an action tropero lists; the plugin checks no value and holds no rule (D128).
 - **Tools for a session you open yourself** (D121). The hook runs on every session that opens, so it skips tropero's own sessions by label, asks tropero, and tropero decides. It fails open: whatever goes wrong, your session opens as if the plugin were not there.
 - **Such a session becomes a Lead at its first tropero tool call**, not when the tools are attached (D122).
 - **The plugin and tropero are one version.** When they differ the plugin says so, and relays and attaches nothing until `tropero serve` is restarted and the plugin reloaded.
@@ -551,7 +552,7 @@ Totals for version `1.0.0-rc.1` (ledger format 32):
 
 | Suite | Result |
 | --- | --- |
-| Fake host (`npm run check`) | 791 cases, green |
+| Fake host (`npm run check`) | 792 cases, green |
 | Real Paseo (`npm run test:paseo`) | 13 suites, 98 cases, green on Paseo 0.18.2 and on 0.19.1, with Claude Code 2.1.317 and Pi 1.7.0 |
 | Simulated long run | 44 days, 163 sessions, 88 tasks: every in-memory table back to zero or to the number of open sessions; ledger grows 40 kB a day in outline rows, and all text leaves after the retention time |
 | Real long run | 3 hours, 45 tasks, 0 reminders, 0 error lines; daemon memory 126 MB at minute 15 and 142 MB at the end; ledger 644 kB to 1 104 kB, about 10 kB a task |
@@ -579,7 +580,7 @@ By area. "Fake host" names the test files under `packages/*/test/`; "Real Paseo"
 
 Not verified:
 
-- The plugin's two screens have not been looked at in the Paseo app, on a desktop or a phone. Real Paseo compiles and loads them, and their calls return the right data.
+- The plugin's screens have not been looked at in the Paseo app on a phone. Real Paseo compiles and loads them, and their calls return the right data.
 - No test for five paths: the message when tropero answers an approval from the plugin later than 120 s; a data directory whose mode cannot be changed; forgetting a timeline registration that failed; the 10 s limit of the synchronous Git command that finds a project; the operating system refusing the rename that places a prepared repository.
 - No three-hour real run on the release commit, and no run of all thirteen real suites on one commit.
 - The memory growth of the real long run is outside the JavaScript heap (52 to 57 MB throughout) and was not traced.

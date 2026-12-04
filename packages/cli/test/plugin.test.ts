@@ -8,7 +8,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { asHostSessionId } from "@tropero/core";
 import type { StatusReport } from "../src/daemon.ts";
-import { sandbox, textOf, until } from "./sandbox.ts";
+import { TUNING, sandbox, textOf, until } from "./sandbox.ts";
 
 type Sandbox = Awaited<ReturnType<typeof sandbox>>;
 interface Schema {
@@ -180,6 +180,41 @@ describe("tropero's Paseo plugin, against a running tropero", () => {
       assert.deepEqual((second.events[0] as Extract<Trees, { ok: true }>).trees.map((tree) => tree.root), ["manager-1"]);
       second.stop();
       await manager.close();
+      assert.deepEqual(s.log.filter((line) => line.startsWith("error")), []);
+    } finally {
+      await s.cleanup();
+    }
+  });
+
+  it("shows on its first screen what the command line says about the daemon and today's tokens, draws only the actions tropero lists, and halts, resumes and raises today's limit in the command line's words", async () => {
+    const s = await sandbox();
+    try {
+      const daemon = await s.start(0, { orchestrator: { ...TUNING.orchestrator, limits: { environmentTokensPerDay: 20_000 } } });
+      await s.cli("lead", "--provider", "fake/model", "--cwd", s.home);
+      const p = await plugin(s);
+      type Overview = { ok: true; data: { version: string; host: { connected: boolean }; trees: unknown[]; day: { limit: number | null; used: number; state: string }; daySaid: string; acts: string[] } };
+      const read = async () => (await p.rpc<Overview>("overview.read")).data;
+      const first = await read();
+      assert.deepEqual([first.version, first.host.connected, first.trees.length, first.day, first.acts], [(await s.cli("version")).out, true, 1, { limit: 20_000, used: 0, state: "open" }, ["halt_all", "raise_day"]]);
+      assert.equal(first.daySaid, (await s.cli("budget", "--environment")).out.replaceAll("\n", " "));
+      assert.equal(JSON.stringify(first).includes(daemon.info.adminToken), false, "the admin token never reaches the app");
+
+      await s.cli("chief", "--provider", "fake/model", "--cwd", s.home);
+      assert.deepEqual((await read()).acts, ["halt_all", "halt_staff", "raise_day"]);
+      assert.deepEqual(await p.rpc("halt", { staff: true }), { ok: true, said: 'Halted 1 session: nothing in it runs until you run "tropero resume <name>", or "tropero resume --all". Nothing was deleted.\n- lead-1 (Lead): halted' });
+      assert.deepEqual((await read()).acts, ["halt_all", "halt_staff", "resume_all", "raise_day"]);
+      const all = await p.rpc<{ ok: boolean; said: string }>("halt", { all: true });
+      assert.ok(all.ok && all.said.endsWith('\nUntil "tropero resume --all", no trigger with --auto opens a session or writes to one: its events are held, and "tropero inbox" says so.'), all.said);
+      assert.deepEqual((await read()).acts, ["halt_staff", "resume_all", "raise_day"], "everything is halted: there is nothing left to halt");
+      // The same order from the command line, at the same moment, gets the same words.
+      assert.equal((await p.rpc<{ said: string }>("halt", { all: true })).said, (await s.cli("halt", "--all")).out);
+      assert.deepEqual(await p.rpc("resume", { all: true }), { ok: true, said: "Resumed chief-1, lead-1. Each reads first that it was halted, then what was kept for it." });
+      assert.deepEqual(await p.rpc("halt", {}), { ok: false, said: 'One of "session", "staff": true or "all": true is required.' });
+
+      assert.deepEqual(await p.rpc("day.raise", { add: "lots" }), { ok: false, said: '"lots" is not a number of tokens; write for example 5000000, 500k or 5M' });
+      const raised = await p.rpc<{ ok: boolean; said: string }>("day.raise", { add: "5k" });
+      assert.match(raised.said, /^Limit raised for today\.\nAll sessions together have used 0 of 25k tokens allowed for today \(.+\), 5\.0k of that limit added by you\.$/);
+      assert.equal((await read()).day.limit, 25_000);
       assert.deepEqual(s.log.filter((line) => line.startsWith("error")), []);
     } finally {
       await s.cleanup();

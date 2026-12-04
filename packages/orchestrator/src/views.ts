@@ -5,7 +5,7 @@ import type { TreeBudgets } from "./budget.ts";
 import { plural, type NoticeView } from "./messages.ts";
 import type { RootHealth } from "./root-health.ts";
 import { staffOf, supervisorOf } from "./supervision.ts";
-import type { AgentState, AgentView, InboxItem, TreeNodeView, TreeView } from "./types.ts";
+import type { AgentState, AgentView, DayBudgetView, InboxItem, TreeNodeView, TreeView } from "./types.ts";
 
 export interface ViewDeps {
   host: HostAdapter;
@@ -30,6 +30,21 @@ function byProject(roots: SessionRow[]): SessionRow[] {
   const projects = [...new Set(roots.filter((seat) => seat.role !== "chief").map((seat) => seat.project))];
   const group = (seat: SessionRow) => (seat.role === "chief" ? -1 : projects.indexOf(seat.project));
   return roots.map((seat, index) => ({ seat, index })).sort((a, b) => group(a.seat) - group(b.seat) || rank(a.seat) - rank(b.seat) || a.index - b.index).map((entry) => entry.seat);
+}
+
+/**
+ * What the user can do with every session at once (D128): the plugin shows a button only for what is listed here.
+ * For example, after `tropero halt --all` with a daily limit set: `["resume_all", "raise_day"]`.
+ */
+export function overviewActs(trees: TreeView[], stoppedAll: boolean, day: DayBudgetView): string[] {
+  const seats = trees.flatMap((tree) => (tree.nodes[0] && tree.nodes[0].state !== "closed" ? [tree.nodes[0]] : []));
+  const halted = seats.filter((seat) => seat.state === "halted").length;
+  return [
+    ...(stoppedAll && halted === seats.length ? [] : ["halt_all"]),
+    ...(trees.some((tree) => tree.role === "chief" && tree.staff.length > 0) ? ["halt_staff"] : []),
+    ...(stoppedAll || halted > 0 ? ["resume_all"] : []),
+    ...(day.limit !== null ? ["raise_day"] : []),
+  ];
 }
 
 export class Views {

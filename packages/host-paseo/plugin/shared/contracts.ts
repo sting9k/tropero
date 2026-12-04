@@ -76,6 +76,35 @@ export const inboxAnswer = defineRpc({
   output: outcome,
 });
 
+/** The first screen: `GET /control/status`, of which this is what is drawn. */
+export const overview = z.object({
+  version: z.string(),
+  uptimeMs: z.number(),
+  memory: z.object({ rssMb: z.number() }),
+  host: z.object({ name: z.string(), version: z.string().nullable(), connected: z.boolean() }),
+  openRequests: z.number(),
+  unconfirmedMessages: z.number(),
+  trees: z.array(z.object({ root: z.string() })),
+  inbox: z.array(z.object({ needsYou: z.boolean() })),
+  day: z.object({ limit: z.number().nullable(), used: z.number(), state: z.string() }),
+  daySaid: z.string(),
+  notes: z.array(z.string()),
+  acts: z.array(z.string()),
+});
+
+export const overviewRead = defineRpc({ name: "overview.read", input: z.object({}), output: reading(overview) });
+
+export const halt = defineRpc({
+  name: "halt",
+  input: z.object({ session: z.string().optional(), staff: z.literal(true).optional(), all: z.literal(true).optional() }),
+  output: outcome,
+});
+
+export const resume = defineRpc({ name: "resume", input: z.object({ session: z.string().optional(), all: z.literal(true).optional() }), output: outcome });
+
+// `add` is what the user typed, such as "5M": tropero reads it, as it does for `tropero budget --add`.
+export const dayRaise = defineRpc({ name: "day.raise", input: z.object({ add: z.string().min(1) }), output: outcome });
+
 export const attachAnswer = z.discriminatedUnion("attach", [
   z.object({ attach: z.literal(true), url: z.string(), token: z.string(), prompt: z.string() }),
   z.object({ attach: z.literal(false), why: z.string() }),
@@ -84,4 +113,6 @@ export const attachAnswer = z.discriminatedUnion("attach", [
 export type Tree = z.infer<typeof tree>;
 export type TreeNode = z.infer<typeof treeNode>;
 export type InboxItem = z.infer<typeof inboxItem>;
+export type Overview = z.infer<typeof overview>;
+export type Said = z.infer<typeof outcome>;
 export type TreeEvent = z.infer<(typeof treeWatch)["event"]>;
