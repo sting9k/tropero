@@ -12,7 +12,6 @@ export interface RuntimeOptions {
   onError?: (error: unknown) => void;
 }
 
-/** Gắn sổ cái vào một host: theo dõi sự kiện, tự đối soát lúc khởi động và mỗi lần nối lại. */
 export class Runtime {
   readonly outbox: Outbox;
   readonly reconciler: Reconciler;
@@ -26,7 +25,6 @@ export class Runtime {
     this.reconciler = new Reconciler({ host: options.host, ledger: options.ledger, outbox: this.outbox });
   }
 
-  /** Bắt đầu theo dõi và chạy lần đối soát đầu tiên. */
   async start(): Promise<ReconcileReport> {
     const { host, ledger } = this.options;
     this.detach.push(attachTracker(host, ledger));
@@ -38,7 +36,7 @@ export class Runtime {
     return this.reconcile();
   }
 
-  /** Xếp một lần đối soát sau các lần đang chạy; không bao giờ chạy chồng nhau. */
+  /** Two reconciliations never overlap: this one is queued behind those running. */
   reconcile(): Promise<ReconcileReport> {
     const next = this.chain.then(async () => {
       const report = await this.reconciler.run();
@@ -49,7 +47,6 @@ export class Runtime {
     return next;
   }
 
-  /** Chờ mọi lần đối soát đã xếp hàng chạy xong. */
   async settled(): Promise<void> {
     let seen: Promise<unknown>;
     do {

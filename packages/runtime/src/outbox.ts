@@ -6,15 +6,10 @@ export interface OutboxDeps {
   host: HostAdapter;
   ledger: Ledger;
   clock?: Clock;
-  /** Hạn chờ một lệnh gửi. Hết hạn không phải thất bại. */
   deliverTimeoutMs?: number;
-  /** Số mục transcript đọc lại khi tìm dấu tin. */
   transcriptLimit?: number;
-  /** Số mục đọc thêm một lần trước khi gửi lại một tin, phòng khi dấu đã trôi khỏi cửa sổ thường. */
   deepTranscriptLimit?: number;
-  /** Chờ tối thiểu sau lần gửi gần nhất rồi mới coi tin là đã mất. */
   resendGraceMs?: number;
-  /** Tin `steer` và `interrupt` không được gửi lại: chờ chừng này mà chưa thấy trong transcript thì coi là thất bại. */
   confirmGraceMs?: number;
 }
 
@@ -23,24 +18,23 @@ export interface FlushReport {
   resent: MessageId[];
   failed: Array<{ id: MessageId; reason: string }>;
   deferred: Array<{ id: MessageId; reason: string }>;
-  /** Tin gửi một ghế đã chạm trần gửi mà chưa có biên nhận (D67): nó nằm yên, giữ nguyên id và thứ nó mang. */
   stalled: MessageId[];
 }
 
 type RecipientView = { session: HostSession | null; transcript: TranscriptEntry[] };
 
 /**
- * Hộp thư đi: sổ cái là sổ gốc, hàng đợi của host chỉ là kênh giao.
+ * The outbox: the ledger is the record, the host's queue is only the channel (D6).
  *
- * 1. Biên nhận = mục user chứa dấu của tin **và đã vào một lượt**: có `turnId`, hoặc ngay sau nó là đầu ra của agent
- *    (host khởi động lại thì mọi `turnId` cũ đều mất). Một mục `turnId: null` đứng cuối transcript chưa phải biên nhận.
- * 2. Mỗi lần gửi dùng id mới phía host: `msg_1.1`, `msg_1.2`… Sau restart, id cũ bị host bỏ qua.
- * 3. Chỉ gửi lại khi người nhận không còn chạy lượt nào và đã hết thời gian ân hạn.
- *    Ân hạn gấp đôi sau mỗi lần gửi, tối đa 10 phút, để một người nhận hỏng không bị dội tin liên tục.
- * 4. Số lần gửi có trần (D62): gửi đủ `maxDeliveries` lần mà không lần nào có biên nhận thì tropero thôi gửi.
- *    Lần chưa rời tiến trình (mất kết nối), lúc chờ sau một lượt và lúc bị giữ không tính.
- *    Người nhận là agent thì tin hỏng. Là ghế thì tin nằm yên (D67): ghế đọc muộn vẫn được nhận ra bằng đúng dấu của tin đó,
- *    và trần đếm lại từ `attemptsBase` khi ghế chạy xong một lượt hoặc đổi phiên host.
+ * 1. A receipt is a user entry that holds the message's marker **and has entered a turn**: it has a `turnId`, or agent output
+ *    follows it (after a host restart every old `turnId` is gone). An entry with `turnId: null` at the end of the transcript is not yet a receipt.
+ * 2. Each send uses a new id on the host side: `msg_1.1`, `msg_1.2`… After a restart the host ignores an old id.
+ * 3. A message is sent again only when the reader runs no turn and the grace time is over.
+ *    The grace doubles after each send, up to 10 minutes, so a broken reader is not flooded.
+ * 4. Sends are capped (D62): after `maxDeliveries` sends without a receipt tropero stops sending.
+ *    A send that never left the process (no connection), a wait after a turn, and a held message do not count.
+ *    For an agent the message fails. For a seat it stays (D67): a seat that reads late is still recognised by that message's marker,
+ *    and the count starts again from `attemptsBase` when the seat finishes a turn or moves to a new host session.
  */
 const MAX_RESEND_GRACE_MS = 10 * 60_000;
 
@@ -68,19 +62,19 @@ export class Outbox {
   }
 
   /**
-   * Đặt luật giữ tin: `why` trả về lý do (ví dụ `"recipient is moving to a new host session"`) thì tin đó của người nhận đó
-   * nằm yên, không gửi, không xác nhận, không đánh hỏng, cho tới khi `why` trả về `null`.
+   * Sets the hold rule: while `why` returns a reason (for example `"recipient is moving to a new host session"`), that message of that
+   * reader stays untouched: not sent, not confirmed, not failed, until `why` returns `null`. The rule lives here because the outbox
+   * resends before the orchestrator has looked at the session (D55).
    */
   holdWhile(why: (recipient: SessionRow, message: OutboxRow) => string | null): void {
     this.heldWhy = why;
   }
 
-  /** Đặt trần số lần gửi một tin `queue` (D62). */
   capDeliveries(max: number): void {
     this.maxDeliveries = max;
   }
 
-  /** Ghi tin vào sổ cái rồi thử gửi ngay. Lỗi gửi không ném ra; tin chờ `flush`. */
+  /** A send error is not thrown; the message waits for `flush`. */
   async send(input: NewMessage): Promise<MessageId> {
     const row = this.ledger.enqueueMessage(input);
     await this.attempt(row);
@@ -88,15 +82,15 @@ export class Outbox {
   }
 
   /**
-   * Gửi lần đầu một tin đã được ghi sẵn vào sổ cái. Tin đã từng gửi thì bỏ qua; việc gửi lại thuộc về `flush`.
-   * `"failed"`: host từ chối hẳn tin này, và nó đã bị đánh hỏng.
+   * First send of a message already written to the ledger. A message sent before is skipped; sending again belongs to `flush`.
+   * `"failed"`: the host refused this message for good, and it has been marked failed.
    */
   async deliverPending(id: MessageId): Promise<"sent" | "deferred" | "failed" | null> {
     const row = this.ledger.getMessage(id);
     return row && row.state === "pending" && row.attempts === 0 ? this.attempt(row) : null;
   }
 
-  /** Xác nhận tin đã có biên nhận, gửi lại tin đã mất. Chỉ tin `queue` được tự gửi lại. */
+  /** Only `queue` messages are sent again by themselves. */
   async flush(recipientId?: SessionId): Promise<FlushReport> {
     const report: FlushReport = { confirmed: [], resent: [], failed: [], deferred: [], stalled: [] };
     const views = new Map<SessionId, RecipientView | Error>();
@@ -144,12 +138,12 @@ export class Outbox {
         continue;
       }
 
-      // Số lần gửi tính vào trần và ân hạn: kể từ lúc người nhận sống lại hoặc đổi phiên host.
+      // Sends that count towards the cap and the grace: those since the reader came back to life or moved to a new host session.
       const tries = message.attempts - message.attemptsBase;
       if (message.attempts > 0) {
         if (message.behavior !== "queue") {
-          // Không gửi lại: một interrupt lặp lại sẽ huỷ luôn lượt mới. Nhưng host cần một quãng để ghi tin vào transcript.
-          // Lần gửi báo lỗi sau khi đã rời tiến trình (hết hạn chờ) cũng được quãng đó: host có thể đã nhận nó.
+          // Not sent again: a repeated interrupt would cancel the new turn too. But the host needs a moment to write the message to the transcript.
+          // A send that failed after it left the process (it timed out) gets the same moment: the host may have taken it.
           if (this.clock.now() - (message.lastAttemptAt ?? 0) < this.confirmGraceMs) {
             report.deferred.push({ id: message.id, reason: `${message.behavior} sent; waiting for it to show up in the transcript` });
             continue;
@@ -162,15 +156,15 @@ export class Outbox {
           report.deferred.push({ id: message.id, reason: "waiting behind the recipient's current turn" });
           continue;
         }
-        // Lần gửi lỗi sau khi đã rời tiến trình cũng chờ hết ân hạn: tin có thể đã tới, và host đang lỗi không bị dội liên tục.
+        // A send that failed after leaving the process also waits out the grace: the message may have arrived, and a failing host is not flooded.
         const grace = Math.min(this.resendGraceMs * 2 ** Math.max(0, tries - 1), MAX_RESEND_GRACE_MS);
         if (tries > 0 && this.clock.now() - (message.lastAttemptAt ?? 0) < grace) {
           report.deferred.push({ id: message.id, reason: sent ? "sent recently; still within the resend grace period" : `the last delivery failed (${message.lastError ?? "unknown error"}); waiting before the next one` });
           continue;
         }
         if (sent) {
-          // Sắp gửi lại. Người nhận có thể đã chạy một lượt rất dài lúc tropero tắt, đẩy dấu ra khỏi cửa sổ thường:
-          // đọc sâu hơn một lần, để không giao trùng một tin đã được xử lý.
+          // About to send again. The reader may have run a very long turn while tropero was down, pushing the marker out of the usual window:
+          // read deeper once, so a message already handled is not delivered twice.
           if (view.transcript.length >= this.transcriptLimit) {
             try {
               const deep = await this.host.readTranscript(session.hostSessionId, { limit: this.deepTranscriptLimit });
@@ -207,8 +201,8 @@ export class Outbox {
   }
 
   /**
-   * Người nhận không còn trên host. Agent thì tin hỏng: nhiệm vụ của nó sắp được kết thúc. Phiên gốc thì tin chờ:
-   * người dùng đổi phiên cho nó (D51), hoặc host tìm lại được phiên, và tin tới nơi lúc đó.
+   * The reader is gone from the host. For an agent the message fails: its task is about to be ended. For a root session it waits:
+   * the user gives it a new session (D51), or the host finds the session again, and the message arrives then.
    */
   private gone(message: OutboxRow, session: SessionRow, report: FlushReport): void {
     const reason = "recipient is gone from the host";
@@ -234,7 +228,7 @@ export class Outbox {
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       if (isTroperoError(error) && error.category === "target_not_found" && session.role !== "agent") {
-        // Phiên gốc mất khỏi host: tin chờ phiên host mới, như trong `flush`.
+        // A root session gone from the host: the message waits for a new host session, as in `flush`.
         this.ledger.noteDeliveryError(message.id, reason);
         return "deferred";
       }
@@ -242,8 +236,8 @@ export class Outbox {
         this.ledger.failMessage(message.id, reason);
         return "failed";
       }
-      // Chưa hề rời tiến trình này (đang mất kết nối): không tính là một lần gửi, nên cả `steer` lẫn `interrupt`
-      // được thử lại khi nối lại, mà không sợ giao hai lần.
+      // It never left this process (no connection): it does not count as a send, so even `steer` and `interrupt`
+      // are tried again after reconnecting, with no risk of a double delivery.
       if (neverSent(error)) {
         this.ledger.noteDeliveryError(message.id, reason);
         return "deferred";

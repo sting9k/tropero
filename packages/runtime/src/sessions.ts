@@ -2,22 +2,22 @@ import { TroperoError, isTroperoError, toTroperoError, type HostSessionId, type 
 import type { HostAdapter, HostSession, SessionSpec } from "@tropero/host";
 import type { Ledger, LeadMode, SessionKind, SessionRole, SessionRow } from "@tropero/ledger";
 
-/** Nhãn trên phiên host để tìm lại nó khi tropero chết giữa lúc tạo phiên. */
+/** The label on a host session by which it is found again when tropero dies while creating it. */
 export const OPERATION_LABEL = "tropero.op";
 export const CREATE_SESSION = "create_session";
 export const RENEW_SESSION = "renew_session";
 
 /**
- * Ý định mà chính tiến trình này đang thực hiện dở. Bộ đối soát bỏ qua chúng: một lần nối lại host giữa lúc tạo phiên
- * không phải là tiến trình chết giữa chừng, và phiên host vừa tạo không phải phiên mồ côi.
+ * Intents this very process is in the middle of. The reconciler skips them: a reconnect while a session is being created
+ * is not a process that died midway, and the host session just created is not an orphan.
  */
 const inFlight = new Set<OperationId>();
 export const isInFlight = (id: OperationId): boolean => inFlight.has(id);
 
 /**
- * Phiên đang được tạo trên một host, và lượt hỏng của những phiên host mà sổ cái chưa biết trong quãng đó. Host báo lượt mở hỏng
- * (hết quota, mất đăng nhập) có khi trước cả lúc lời gọi tạo phiên trả về: sự kiện tới trước dòng phiên, và không được phát lại.
- * Dòng phiên ghi xong thì nhận cờ của lượt hỏng đó. Không phiên nào còn đang tạo thì bảng trống.
+ * Sessions being created on a host, and failed turns of host sessions the ledger does not know yet. A host can report a failed
+ * first turn (no quota, no login) before the create call has even returned: the event arrives before the session row and is not
+ * replayed. When the row is written it takes the flag of that failed turn. With no session being created the table is empty.
  */
 interface Arrivals {
   pending: number;
@@ -29,7 +29,6 @@ function arriving(host: HostAdapter): { landed(ledger: Ledger, row: SessionId, h
   arrivals.set(host, now);
   now.pending++;
   return {
-    /** Chạy trong giao dịch ghi phiên. */
     landed: (ledger, row, hostSession) => {
       const error = now.failed.get(hostSession);
       if (error === undefined) return;
@@ -47,23 +46,16 @@ export interface TrackedSessionMeta {
   kind?: SessionKind;
   definition?: string | null;
   ownerId?: SessionId;
-  /** Id cấp trước, ví dụ để cấp token cho phiên trước khi nó tồn tại. */
   id?: SessionId;
   handle?: string | null;
-  /** Dự án của một ghế (D57). */
   project?: string | null;
   mode?: LeadMode | null;
   definitionHash?: string | null;
-  /**
-   * Khi tropero chết giữa lúc tạo phiên và bộ đối soát tìm thấy phiên trên host:
-   * `adopt` (mặc định) nhận phiên về; `discard` dừng nó, vì người gọi chưa từng được báo thành công.
-   */
   recovery?: "adopt" | "discard";
-  /** Chạy trong cùng giao dịch ghi phiên, ví dụ để ghi yêu cầu giao việc. Ném lỗi thì phiên bị dừng. `live`: phiên host vừa tạo. */
   onCommit?: (row: SessionRow, live: HostSession) => void;
 }
 
-/** Ý định ghi trước khi chạm vào host; đủ để dựng lại bản ghi phiên. */
+/** The intent written before the host is touched; enough to rebuild the session's record. */
 export interface CreateSessionIntent {
   host: string;
   provider: string;
@@ -80,7 +72,10 @@ export interface CreateSessionIntent {
   recovery?: "adopt" | "discard";
 }
 
-/** Tạo phiên theo ba bước: ghi ý định → tạo trên host → ghi phiên và quan hệ sở hữu trong một giao dịch. */
+/**
+ * Three steps, in this order, so a crash at any point can be recovered: write the intent → create on the host →
+ * write the session and its ownership in one transaction. `onCommit` runs in that transaction; if it throws, the session is stopped.
+ */
 export async function createTrackedSession(
   deps: { host: HostAdapter; ledger: Ledger },
   spec: SessionSpec,
@@ -129,7 +124,7 @@ export async function createTrackedSession(
         return ledger.getSession(row.id) as SessionRow;
       });
     } catch (error) {
-      // Phiên đã có trên host nhưng không ghi được vào sổ cái: dừng nó để không để lại phiên mồ côi.
+      // The session exists on the host but could not be written to the ledger: stop it so no orphan is left.
       const failure = toTroperoError(error, "runtime.createTrackedSession");
       let rolledBack = false;
       try {
@@ -137,7 +132,7 @@ export async function createTrackedSession(
         rollBack(error);
         rolledBack = true;
       } catch {
-        // Ý định còn mở; bộ đối soát sẽ xử lý phiên này.
+        // The intent stays open; the reconciler will deal with this session.
       }
       throw new TroperoError({
         category: failure.category,
@@ -154,7 +149,7 @@ export async function createTrackedSession(
   }
 }
 
-/** Ghi phiên và quan hệ sở hữu từ một ý định. Gọi trong giao dịch. */
+/** Call inside a transaction. */
 export function insertFromIntent(ledger: Ledger, intent: CreateSessionIntent, hostSessionId: HostSessionId): SessionRow {
   const row = ledger.insertSession({
     ...intent,
@@ -166,11 +161,10 @@ export function insertFromIntent(ledger: Ledger, intent: CreateSessionIntent, ho
   return row;
 }
 
-/** Ý định đổi phiên host của một phiên đang mở. Chỉ dấu băm của token mới được ghi lại. */
+/** Only the hash of the new token is recorded. */
 export interface RenewSessionIntent {
   host: string;
   sessionId: SessionId;
-  /** Phiên host mà phiên đang trỏ vào lúc ghi ý định. */
   from: HostSessionId;
   mode: LeadMode | null;
   definitionHash: string | null;
@@ -178,17 +172,13 @@ export interface RenewSessionIntent {
 }
 
 /**
- * Đổi phiên host của một phiên đang mở (D50): ghi ý định → tạo phiên host mới → một giao dịch chuyển phiên sang nó → dừng phiên host cũ.
- * Lỗi trước bước chuyển thì không có gì đổi. Đã chuyển mà chưa dừng được phiên cũ thì ý định còn mở, và bộ đối soát dừng nó sau.
+ * Moves an open session to a new host session (D50): write the intent → create the new host session → one transaction moves the session → stop the old host session.
+ * An error before the move changes nothing. Moved but the old one not yet stopped: the intent stays open, and the reconciler stops it later.
  */
 export async function renewTrackedSession(
   deps: { host: HostAdapter; ledger: Ledger },
   row: SessionRow,
   spec: SessionSpec,
-  /**
-   * `onMove`: chạy trong cùng giao dịch chuyển phiên; `live`: phiên host mới. `refusal`: hỏi trong chính giao dịch đó, ngay trước
-   * khi chuyển; trả về một lỗi thì phiên không được chuyển, phiên host mới bị dừng, và lỗi đó được ném.
-   */
   meta: Pick<RenewSessionIntent, "mode" | "definitionHash" | "tokenHash"> & { onMove?: (live: HostSession) => void; refusal?: () => TroperoError | null },
 ): Promise<SessionRow> {
   const { host, ledger } = deps;
@@ -219,7 +209,7 @@ export async function renewTrackedSession(
     try {
       await settleRenewal(deps, operation.id, intent, hostSession.id);
     } catch (error) {
-      // Phiên host thừa (cũ hoặc mới) chưa dừng được: ý định còn mở, bộ đối soát sẽ dừng nó.
+      // A spare host session (old or new) could not be stopped yet: the intent stays open, and the reconciler will stop it.
       if (!moved) throw toTroperoError(error, "runtime.renewTrackedSession");
     }
     if (!moved) {
@@ -232,7 +222,6 @@ export async function renewTrackedSession(
   }
 }
 
-/** Phiên đã không còn trên host thì việc cần làm với nó coi như xong. */
 async function unlessGone(step: Promise<void>): Promise<void> {
   try {
     await step;
@@ -242,16 +231,16 @@ async function unlessGone(step: Promise<void>): Promise<void> {
 }
 
 /**
- * Kết thúc một ý định đổi phiên, lúc vừa làm xong hoặc sau khi tiến trình chết giữa chừng. Phiên đã chuyển sang phiên host mới
- * thì cắt các phiên con khỏi phiên cũ rồi dừng phiên cũ; chưa chuyển thì dừng phiên mới (`created`, nếu host đã tạo) và thu hồi token của nó.
- * Trả về phiên đã chuyển hay chưa. Ném lỗi khi phiên host thừa chưa dừng được: ý định còn mở để thử lại.
+ * Finishes a renewal intent, right after the work or after the process died midway. If the session has moved to the new host
+ * session, its children are detached from the old one and the old one is stopped; if not, the new one (`created`, if the host made it)
+ * is stopped and its token revoked. Returns whether the session moved. Throws when the spare host session could not be stopped: the intent stays open for another try.
  */
 export async function settleRenewal(deps: { host: HostAdapter; ledger: Ledger }, operationId: OperationId, intent: RenewSessionIntent, created: HostSessionId | null): Promise<boolean> {
   const { host, ledger } = deps;
   const moved = (ledger.getSession(intent.sessionId)?.hostSessionId ?? intent.from) !== intent.from;
   const leftover = moved ? intent.from : created;
   if (moved) {
-    // Host dừng một phiên thì dừng luôn các phiên mở dưới nó (D54): agent của phiên cũ phải được cắt ra trước, kẻo chết theo.
+    // A host that stops a session also stops the sessions opened under it (D54): the old session's agents are detached first, or they die with it.
     for (const live of await host.listSessions()) {
       if (live.parentId === intent.from) await unlessGone(host.detach(live.id));
     }
@@ -264,7 +253,7 @@ export async function settleRenewal(deps: { host: HostAdapter; ledger: Ledger },
   return moved;
 }
 
-/** Dừng hẳn một phiên. Đóng trong sổ cái trước, để bộ theo dõi không hiểu nhầm thành mất lượt. */
+/** Closed in the ledger first, so the tracker does not take the stop for a lost turn. */
 export async function terminateTrackedSession(deps: { host: HostAdapter; ledger: Ledger }, id: SessionId): Promise<void> {
   const row = deps.ledger.getSession(id);
   if (!row) return;
@@ -275,7 +264,6 @@ export async function terminateTrackedSession(deps: { host: HostAdapter; ledger:
   await deps.host.terminate(row.hostSessionId);
 }
 
-/** Nối sự kiện của host vào sổ cái. */
 export function attachTracker(host: HostAdapter, ledger: Ledger): () => void {
   const hostName = host.info().host;
   return host.subscribe((event) => {
@@ -285,7 +273,7 @@ export function attachTracker(host: HostAdapter, ledger: Ledger): () => void {
       const status = event.session.status;
       ledger.transaction(() => {
         ledger.recordObservation(row.id, status);
-        // `running` → `closed` không kèm sự kiện lượt: Claude khi daemon khởi động lại.
+        // `running` → `closed` with no turn event: Claude when the daemon restarts.
         if (row.turnState === "running" && status === "closed") {
           ledger.setTurnState(row.id, "idle");
           ledger.flagAttention(row.id, "turn_lost", "session closed without a turn-ended event");
@@ -302,7 +290,7 @@ export function attachTracker(host: HostAdapter, ledger: Ledger): () => void {
       if (row.closedAt !== null) return;
       ledger.transaction(() => {
         ledger.setTurnState(row.id, "idle");
-        // Pi báo `failed` khi daemon khởi động lại.
+        // Pi reports `failed` when the daemon restarts.
         if (outcome.kind === "failed") ledger.flagAttention(row.id, "turn_failed", outcome.error);
       });
     }

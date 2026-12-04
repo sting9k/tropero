@@ -56,7 +56,7 @@ describe("tracked session creation", () => {
     const intent: CreateSessionIntent = { host: "fake", provider: spec.provider, cwd: spec.cwd, role: "agent", kind: "ordinary", definition: "scout", ownerId: owner.id };
     const operation = ledger.beginOperation(CREATE_SESSION, intent);
     const orphan = await host.createSession({ ...spec, labels: { [OPERATION_LABEL]: operation.id } });
-    // Tiến trình "chết" ở đây: không có bước ghi phiên vào sổ cái.
+    // The process "dies" here: the step that writes the session to the ledger never runs.
 
     const report = await runtime.reconcile();
     assert.deepEqual(report.operations.adopted, [operation.id]);
@@ -122,7 +122,6 @@ describe("tracked session creation", () => {
 });
 
 describe("moving a session to a new host session", () => {
-  /** Một Lead có token, và những gì một lần đổi phiên cần: token mới và ý định tương ứng. */
   async function leadWithToken() {
     const s = await setup();
     const id = newSessionId();
@@ -153,7 +152,7 @@ describe("moving a session to a new host session", () => {
     assert.equal(ledger.resolveToken(newToken), lead.id);
     assert.deepEqual(ledger.openOperations(), []);
     assert.deepEqual(ledger.check(), []);
-    // Sự kiện của phiên host mới vào đúng phiên này.
+    // Events of the new host session reach this same session.
     await until(() => ledger.getSession(lead.id)?.observedStatus === "idle", "the first turn of the new host session to end");
   });
 
@@ -195,7 +194,7 @@ describe("moving a session to a new host session", () => {
     const next = await host.createSession({ ...spec, labels: { [OPERATION_LABEL]: operation.id } });
     assert.equal(ledger.renewSession(lead.id, { from: lead.hostSessionId, to: next.id, mode: intent.mode, definitionHash: intent.definitionHash, keepTokenHash: intent.tokenHash }), true);
 
-    // Chưa cắt được phiên con thì phiên cũ chưa bị dừng: dừng nó lúc này là dừng luôn phiên con.
+    // Until the children are detached the old session is not stopped: stopping it now would stop them too.
     const detach = host.detach.bind(host);
     host.detach = async () => {
       throw new TroperoError({ category: "host_unavailable", operation: "host.detach", message: "The host is restarting." });
@@ -216,7 +215,7 @@ describe("moving a session to a new host session", () => {
   it("leaves a session alone that is still being created when the host connection comes back", async () => {
     const { host, ledger, runtime, deps, spec } = await setup();
     const lead = await createTrackedSession(deps, spec, { role: "lead" });
-    // Host đã tạo phiên nhưng lời đáp chưa về tới tropero: đúng lúc đó bộ đối soát chạy.
+    // The host has created the session but its answer has not reached tropero: the reconciler runs at exactly that moment.
     const create = host.createSession.bind(host);
     let arrive!: () => void;
     const answer = new Promise<void>((resolve) => (arrive = resolve));
@@ -299,7 +298,7 @@ describe("reconciliation with the host", () => {
   it("a turn that ended while disconnected is recorded as turn_ended_unobserved", async () => {
     const { host, ledger, runtime, deps, spec } = await setup();
     const lead = await createTrackedSession(deps, { ...spec, prompt: busy("DONE", 80) }, { role: "lead" });
-    runtime.stop(); // ngừng nghe sự kiện, như khi tropero không chạy
+    runtime.stop();
     await host.waitForTurn(lead.hostSessionId, 1_000);
     assert.equal(ledger.getSession(lead.id)?.turnState, "running");
     const report = await runtime.reconcile();
@@ -347,8 +346,8 @@ describe("outbox", () => {
     const id = await runtime.outbox.send({ recipientId: lead.id, kind: "result", body: reply("AFTERRESTART"), behavior: "queue" });
     assert.equal(ledger.getMessage(id)?.state, "sent", "the host accepted the message into its queue");
 
-    await host.simulateRestart(); // hàng đợi của host mất, tin chưa từng vào transcript
-    await runtime.settled(); // đối soát tự chạy khi nối lại và gửi lại tin
+    await host.simulateRestart(); // the host's queue is lost; the message never entered the transcript
+    await runtime.settled();
     await host.waitForTurn(lead.hostSessionId, 1_000);
     await runtime.outbox.flush();
 
@@ -364,7 +363,7 @@ describe("outbox", () => {
     const lead = await createTrackedSession(deps, spec, { role: "lead" });
     const id = await runtime.outbox.send({ recipientId: lead.id, kind: "result", body: reply("GOTIT"), behavior: "queue" });
     await host.waitForTurn(lead.hostSessionId, 1_000);
-    // Người nhận chạy tiếp nhiều lượt trước khi tropero kịp ghi biên nhận, ví dụ lúc tropero tắt.
+    // The reader runs several more turns before tropero records the receipt, for example while tropero is down.
     for (let turn = 0; turn < 4; turn++) {
       await host.deliver(lead.hostSessionId, { messageId: `user-${turn}`, text: reply("MORE"), behavior: "queue" });
       await host.waitForTurn(lead.hostSessionId, 1_000);
@@ -472,7 +471,7 @@ describe("outbox", () => {
     const { host, ledger, runtime, deps, spec } = await setup({}, { clock, confirmGraceMs: 60_000 });
     const lead = await createTrackedSession(deps, { ...spec, prompt: busy("OLD", 5_000) }, { role: "lead" });
     const id = await runtime.outbox.send({ recipientId: lead.id, kind: "interrupt", body: busy("NEW", 5_000), behavior: "interrupt" });
-    // Host khởi động lại giữa lượt: tin đã gửi nhưng không còn dấu vết nào cho biết agent đã nhận.
+    // The host restarts in the middle of a turn: the message was sent, and nothing shows whether the agent got it.
     await host.simulateRestart();
     await runtime.settled();
     const first = await runtime.outbox.flush(lead.id);
@@ -489,7 +488,7 @@ describe("outbox", () => {
   it("does not fail an interrupt whose send timed out while the host was still taking it: it is confirmed when it shows up", async () => {
     const { host, ledger, runtime, deps, spec } = await setup();
     const lead = await createTrackedSession(deps, { ...spec, prompt: busy("OLD", 5_000) }, { role: "lead" });
-    // Lệnh gửi hết hạn chờ ở phía này; host nhận tin đó muộn hơn một chút.
+    // The send times out on this side; the host takes the message a little later.
     const deliver = host.deliver.bind(host);
     let late: (() => Promise<unknown>) | null = null;
     host.deliver = async (id, delivery) => {
@@ -525,7 +524,7 @@ describe("a queued message that no delivery ever gets a receipt for", () => {
     runtime.outbox.capDeliveries(3);
     const lead = await createTrackedSession(deps, spec, { role: "lead" });
     const agent = await createTrackedSession(deps, { ...spec, parentId: lead.hostSessionId }, { role: "agent", ownerId: lead.id, definition: "scout" });
-    // Host nhận tin rồi làm rơi: phiên vẫn rảnh, và không lượt nào đọc tin.
+    // The host takes the message and drops it: the session stays idle and no turn reads it.
     host.deliver = async () => ({ accepted: true });
     const id = await runtime.outbox.send({ recipientId: agent.id, kind: "result", body: reply("LOST"), behavior: "queue" });
 
@@ -547,7 +546,7 @@ describe("a queued message that no delivery ever gets a receipt for", () => {
     const { host, ledger, runtime, deps, spec } = await setup({}, { clock, resendGraceMs: 1_000 });
     runtime.outbox.capDeliveries(2);
     const lead = await createTrackedSession(deps, spec, { role: "lead" });
-    // Host nhận từng bản nhưng phiên chưa đọc bản nào: chúng nằm trong hàng đợi của host.
+    // The host takes each copy but the session has read none: they sit in the host's queue.
     const deliver = host.deliver.bind(host);
     const queued: Array<() => Promise<unknown>> = [];
     const sentAs: string[] = [];
@@ -565,12 +564,12 @@ describe("a queued message that no delivery ever gets a receipt for", () => {
     now += 60_000;
     assert.deepEqual((await runtime.outbox.flush()).resent, [], "and it is not sent a third time");
 
-    // Phiên đọc muộn: một lượt xử lý bản đã xếp hàng. Tin được nhận ra bằng chính dấu của nó.
+    // The session reads late: one turn handles the queued copy. The message is recognised by its own marker.
     await (queued[0] as () => Promise<unknown>)();
     await host.waitForTurn(lead.hostSessionId, 2_000);
     assert.deepEqual((await runtime.outbox.flush()).confirmed, [late]);
 
-    // Tin thứ hai không bao giờ được đọc: nằm yên ở trần, rồi đi tiếp khi ghế được đếm lại, với id phía host chưa từng dùng.
+    // The second message is never read: it stays at the cap, then goes on once the seat's count restarts, with a host-side id never used before.
     const lost = await runtime.outbox.send({ recipientId: lead.id, kind: "result", body: reply("LOST"), behavior: "queue" });
     now += 1_001;
     await runtime.outbox.flush();

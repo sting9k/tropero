@@ -5,30 +5,20 @@ import type { FlushReport, Outbox } from "./outbox.ts";
 import { CREATE_SESSION, OPERATION_LABEL, RENEW_SESSION, insertFromIntent, isInFlight, settleRenewal, type CreateSessionIntent, type RenewSessionIntent } from "./sessions.ts";
 
 export interface ReconcileReport {
-  /** `false`: host đang mất kết nối, không có gì được đối soát. */
   ran: boolean;
-  /**
-   * `discarded`: phiên tìm thấy trên host nhưng bị dừng, vì người gọi chưa từng được báo thành công.
-   * Ý định đổi phiên: `adopted` là phiên đã chuyển sang phiên host mới (phiên cũ bị dừng), `rolledBack` là chưa chuyển (phiên mới bị dừng).
-   */
   operations: { adopted: OperationId[]; rolledBack: OperationId[]; discarded: OperationId[]; unresolved: OperationId[] };
   sessions: {
-    /** Đang chạy một lượt, giờ `closed` mà không có sự kiện kết thúc. */
     lost: SessionId[];
-    /** Lượt kết thúc lúc tropero không nghe. */
     endedUnobserved: SessionId[];
-    /** Có trong sổ cái nhưng không còn trên host. */
     missing: SessionId[];
     checked: number;
   };
-  /** Phiên trên host mang nhãn của tropero nhưng không có trong sổ cái. */
   unknownHostSessions: HostSessionId[];
   outbox: FlushReport;
 }
 
 const emptyFlush = (): FlushReport => ({ confirmed: [], resent: [], failed: [], deferred: [], stalled: [] });
 
-/** Đưa sổ cái về khớp với host. Chạy lúc khởi động và sau mỗi lần nối lại. */
 export class Reconciler {
   private readonly host: HostAdapter;
   private readonly ledger: Ledger;
@@ -72,7 +62,7 @@ export class Reconciler {
     return report;
   }
 
-  /** Ý định tạo phiên còn dở: thấy phiên trên host thì nhận về (hoặc dừng, tuỳ `recovery`), không thấy thì huỷ. */
+  /** Unfinished intents to create a session: a session found on the host is adopted (or stopped, by `recovery`); none found, the intent is cancelled. */
   private async recoverOperations(hostSessions: HostSession[], report: ReconcileReport): Promise<void> {
     for (const operation of this.ledger.openOperations()) {
       if (isInFlight(operation.id)) continue;
